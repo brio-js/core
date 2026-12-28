@@ -81,7 +81,7 @@ export class WebGPUResources {
     /** Textures and render target versions that the device cannot hold, reported once. */
     readonly #failedTextures = new WeakSet<BrioTexture>();
     readonly #failedTargets = new WeakMap<BrioRenderTarget, number>();
-    readonly #samplers = new Map<string, GPUSampler>();
+    readonly #samplers = new Map<number, GPUSampler>();
     readonly #mipmapPipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
     #mipmapModule: GPUShaderModule | undefined;
 
@@ -111,7 +111,12 @@ export class WebGPUResources {
         mipmaps: boolean,
         anisotropic: boolean = false,
     ): GPUSampler {
-        const key = `${filter}/${wrap}/${mipmaps}/${anisotropic}`;
+        // A number: a string key would be built again for every plane of every frame
+        const key =
+            (filter === "linear" ? 1 : 0) |
+            (wrap === "repeat" ? 2 : wrap === "mirror-repeat" ? 4 : 0) |
+            (mipmaps ? 8 : 0) |
+            (anisotropic ? 16 : 0);
         let sampler = this.#samplers.get(key);
         if (!sampler) {
             sampler = this.#device.createSampler({

@@ -15,6 +15,7 @@ import {
     RenderPassParameters,
     SHADOW_CAST,
     SHADOW_RECEIVE,
+    type RasterPlaneDraw,
     type SpriteDraw,
 } from "./contracts/RenderBackend";
 import { CanvasComposite, copyCanvasRect } from "./gpu/CanvasComposite";
@@ -58,6 +59,7 @@ import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
+import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
 import { WebGL2SpriteBatcher } from "./WebGL2SpriteBatcher";
 import {
     buildLightingEnvironment,
@@ -1005,6 +1007,9 @@ export class WebGL2Backend implements RenderBackend {
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
     readonly #sprites = new WebGL2SpriteBatcher();
+    readonly #planes = new WebGL2PlaneRenderer();
+    /** Raster planes drawn in the open run. */
+    #planeDraws = 0;
     /** Canvas rectangle of the open sprite run and what was drawn in it. */
     readonly #spriteRect = new SpriteRunRect();
     #spriteRunOpen = false;
@@ -1315,13 +1320,7 @@ export class WebGL2Backend implements RenderBackend {
      * @returns `false` without a usable context or with a presentation target (sprites then draw through the 2D
      * canvas)
      */
-    public beginSprites(
-        x: number,
-        y: number,
-        width: number,
-        height: number,
-        smooth: boolean,
-    ): boolean {
+    public beginSprites(x: number, y: number, width: number, height: number): boolean {
         const gl = this.#gl;
         const surface = this.#surface;
         const glCanvas = this.#glCanvas;
@@ -1336,7 +1335,7 @@ export class WebGL2Backend implements RenderBackend {
         }
         const rect = this.#spriteRect;
         if (!rect.open(x, y, width, height, w, h)) return false;
-        if (!this.#sprites.begin(gl, w, h, smooth)) {
+        if (!this.#sprites.begin(gl, w, h)) {
             this.#forgetBindings();
             return false;
         }
@@ -1351,6 +1350,7 @@ export class WebGL2Backend implements RenderBackend {
         gl.disable(gl.DEPTH_TEST);
         this.#setBlend(true);
         this.#setCull(false);
+        this.#planeDraws = 0;
         this.#spriteRunOpen = true;
         return true;
     }
@@ -1366,6 +1366,22 @@ export class WebGL2Backend implements RenderBackend {
         if (!this.#spriteRunOpen || !gl) return false;
         if (!this.#sprites.add(gl, sprite)) return false;
         this.#spriteRect.include(sprite);
+        return true;
+    }
+
+    /**
+     * Draws a raster plane in the open run, after the sprites queued before it.
+     *
+     * @returns `false` when no run is open or the plane cannot be drawn on the GPU
+     */
+    public drawRasterPlane(plane: Readonly<RasterPlaneDraw>): boolean {
+        const gl = this.#gl;
+        const canvas = this.#glCanvas;
+        if (!this.#spriteRunOpen || !gl || !canvas) return false;
+        this.#sprites.flush(gl);
+        if (!this.#planes.draw(gl, plane, canvas.width, canvas.height)) return false;
+        this.#planeDraws++;
+        this.#spriteRect.includeRect(plane.x, plane.y, plane.width, plane.height);
         return true;
     }
 
@@ -1390,7 +1406,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#sprites.flush(gl);
         gl.enable(gl.DEPTH_TEST);
         this.#forgetBindings();
-        const drawCalls = this.#sprites.drawCalls;
+        const drawCalls = this.#sprites.drawCalls + this.#planeDraws;
         this.#drawCalls = drawCalls;
         this.#trianglesRendered = 0;
         this.#stats.drawCalls = drawCalls;
@@ -1896,6 +1912,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const query of this.#pendingQueries) gl.deleteQuery(query);
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
             this.#sprites.dispose(gl);
+            this.#planes.dispose(gl);
         }
         this.#resetResources();
         this.#gl = null;
@@ -1973,6 +1990,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#failedTargets = new WeakMap();
         this.#passFramebuffer = null;
         this.#sprites.reset();
+        this.#planes.reset();
         this.#spriteRunOpen = false;
         this.#programs.clear();
         this.#lightsUbo = null;

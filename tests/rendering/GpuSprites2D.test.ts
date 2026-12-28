@@ -7,9 +7,10 @@ import { BrioObject2D } from "../../src/objects/BrioObject2D";
 import { BrioText } from "../../src/objects/BrioText";
 import { BrioGame } from "../../src/game/BrioGame";
 import { BrioLayer } from "../../src/core/BrioLayer";
+import { BrioCamera2D } from "../../src/cameras/BrioCamera2D";
 import { BrioRenderer } from "../../src/rendering/BrioRenderer";
 import { WebGL2Backend } from "../../src/rendering/WebGL2Backend";
-import { SPRITE_BATCH_CAPACITY } from "../../src/rendering/gpu/SpritePacking";
+import { SPRITE_BATCH_CAPACITY, SPRITE_TEXTURE_SLOTS } from "../../src/rendering/gpu/SpritePacking";
 import { BrioCompositor, MAX_SPRITE_RUNS_PER_FRAME } from "../../src/rendering/BrioCompositor";
 import type {
     RenderBackend,
@@ -37,6 +38,8 @@ function emptyDraw(): SpriteDraw {
         sw: 0,
         sh: 0,
         opacity: 1,
+        version: -1,
+        smooth: true,
     };
 }
 
@@ -252,7 +255,7 @@ describe("WebGL2Backend sprite runs", () => {
         const backend = await createBackend();
         expect(backend.capabilities.sprites2D).toBe(true);
         const img = image();
-        expect(backend.beginSprites(10, 20, 100, 50, true)).toBe(true);
+        expect(backend.beginSprites(10, 20, 100, 50)).toBe(true);
         for (let i = 0; i < 3; i++)
             expect(backend.drawSprite(sprite(img, 10 + i * 16, 20))).toBe(true);
         backend.endSprites();
@@ -277,7 +280,7 @@ describe("WebGL2Backend sprite runs", () => {
     it("composites the sprites' bounding box clipped to the run, rotated corners included", async () => {
         const backend = await createBackend();
         const img = loadedImage();
-        backend.beginSprites(10, 20, 100, 50, true);
+        backend.beginSprites(10, 20, 100, 50);
         // Rotated 90 degrees around its origin: covers x 92..100, y 15..31; the run clips the top
         backend.drawSprite({ ...sprite(img, 100, 15), ux: 0, uy: 16, vx: -8, vy: 0 });
         backend.endSprites();
@@ -287,7 +290,7 @@ describe("WebGL2Backend sprite runs", () => {
 
     it("draws an image larger than MAX_TEXTURE_SIZE through the caller", async () => {
         const backend = await createBackend();
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         expect(backend.drawSprite(sprite(image(4097, 8)))).toBe(false);
         expect(backend.drawSprite(sprite(image(16, 8)))).toBe(true);
         backend.endSprites();
@@ -300,7 +303,7 @@ describe("WebGL2Backend sprite runs", () => {
         const picture = loadedImage();
         const canvas = image();
         for (let run = 0; run < 2; run++) {
-            backend.beginSprites(0, 0, 320, 240, true);
+            backend.beginSprites(0, 0, 320, 240);
             backend.drawSprite(sprite(picture));
             backend.drawSprite(sprite(canvas));
             backend.drawSprite(sprite(canvas));
@@ -319,10 +322,10 @@ describe("WebGL2Backend sprite runs", () => {
     it("drops a run that was never ended instead of compositing it", async () => {
         const backend = await createBackend();
         const img = loadedImage();
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         backend.drawSprite(sprite(img));
         // An exception skipped endSprites(): the next run starts clean
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         expect(gl.count("drawArraysInstanced")).toBe(0);
         expect(rec.count("drawImage")).toBe(0);
         backend.drawSprite(sprite(img, 30));
@@ -331,21 +334,22 @@ describe("WebGL2Backend sprite runs", () => {
         expect(rec.count("drawImage")).toBe(1);
     });
 
-    it("splits batches on an image change and on a full buffer, uploading each image once", async () => {
+    it("mixes images in one batch, and splits it on a full buffer and past the texture slots", async () => {
         const backend = await createBackend();
         const a = loadedImage();
         const b = loadedImage();
-        backend.beginSprites(0, 0, 320, 240, true);
-        backend.drawSprite(sprite(a));
-        backend.drawSprite(sprite(b));
-        backend.drawSprite(sprite(b));
-        backend.drawSprite(sprite(a));
+        backend.beginSprites(0, 0, 320, 240);
+        for (const img of [a, b, b, a]) backend.drawSprite(sprite(img));
         backend.endSprites();
-        expect(gl.callsOf("drawArraysInstanced").map((args) => args[3])).toEqual([1, 2, 1]);
+        expect(gl.callsOf("drawArraysInstanced").map((args) => args[3])).toEqual([4]);
         expect(gl.count("texImage2D")).toBe(2);
+        // The slot of each sprite travels in its last float
+        const [, data] = gl.callsOf("bufferData").at(-1) ?? [];
+        const values = data as Float32Array;
+        expect([11, 23, 35, 47].map((i) => values[i])).toEqual([0, 1, 1, 0]);
 
         gl.clear();
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         for (let i = 0; i < SPRITE_BATCH_CAPACITY + 5; i++) backend.drawSprite(sprite(a));
         backend.endSprites();
         expect(gl.callsOf("drawArraysInstanced").map((args) => args[3])).toEqual([
@@ -353,11 +357,58 @@ describe("WebGL2Backend sprite runs", () => {
             5,
         ]);
         expect(gl.count("texImage2D")).toBe(0);
+
+        gl.clear();
+        backend.beginSprites(0, 0, 320, 240);
+        for (let i = 0; i < SPRITE_TEXTURE_SLOTS + 1; i++)
+            backend.drawSprite(sprite(loadedImage()));
+        backend.endSprites();
+        expect(gl.callsOf("drawArraysInstanced").map((args) => args[3])).toEqual([
+            SPRITE_TEXTURE_SLOTS,
+            1,
+        ]);
+    });
+
+    it("uploads a versioned canvas only when its version changes, after the sprites that need it", async () => {
+        const backend = await createBackend();
+        const canvas = image();
+        const draw = (version: number): void => {
+            backend.drawSprite({ ...sprite(canvas), version });
+        };
+        backend.beginSprites(0, 0, 320, 240);
+        draw(1);
+        draw(1);
+        backend.endSprites();
+        backend.beginSprites(0, 0, 320, 240);
+        draw(1);
+        expect(gl.count("texImage2D")).toBe(1);
+        expect(gl.count("drawArraysInstanced")).toBe(1);
+        draw(2);
+        // The waiting sprite was drawn with the old pixels before the upload
+        expect(gl.count("drawArraysInstanced")).toBe(2);
+        backend.endSprites();
+        expect(gl.count("texImage2D")).toBe(2);
+        expect(gl.count("drawArraysInstanced")).toBe(3);
+    });
+
+    it("filters each sprite as it asks, splitting the batch when one image needs both", async () => {
+        const backend = await createBackend();
+        const img = loadedImage();
+        backend.beginSprites(0, 0, 320, 240);
+        backend.drawSprite({ ...sprite(img), smooth: false });
+        // Pixelated sprites need no mipmaps
+        backend.drawSprite({ ...sprite(img), smooth: true });
+        expect(gl.count("drawArraysInstanced")).toBe(1);
+        expect(gl.count("generateMipmap")).toBe(0);
+        backend.endSprites();
+        expect(gl.count("drawArraysInstanced")).toBe(2);
+        expect(gl.count("generateMipmap")).toBe(1);
+        expect(gl.count("texImage2D")).toBe(1);
     });
 
     it("maps the source rectangle to texture coordinates and keeps opacity", async () => {
         const backend = await createBackend();
-        backend.beginSprites(0, 0, 320, 240, false);
+        backend.beginSprites(0, 0, 320, 240);
         backend.drawSprite({
             ...sprite(image(64, 32)),
             sx: 16,
@@ -365,6 +416,7 @@ describe("WebGL2Backend sprite runs", () => {
             sw: 16,
             sh: 8,
             opacity: 0.5,
+            smooth: false,
         });
         backend.endSprites();
         // A new store per batch (orphaning), sized to the sprites in it
@@ -385,7 +437,7 @@ describe("WebGL2Backend sprite runs", () => {
     it("draws nothing for an image still loading, and composites nothing for an empty run", async () => {
         const backend = await createBackend();
         const loading = new Image();
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         backend.drawSprite(sprite(loading));
         backend.endSprites();
         expect(gl.count("texImage2D")).toBe(0);
@@ -395,9 +447,9 @@ describe("WebGL2Backend sprite runs", () => {
 
     it("refuses runs with a presentation target or an empty rectangle", async () => {
         const backend = await createBackend();
-        expect(backend.beginSprites(0, 0, 0, 10, true)).toBe(false);
+        expect(backend.beginSprites(0, 0, 0, 10)).toBe(false);
         backend.setPresentationTarget({ framebuffer: null, width: 10, height: 10 });
-        expect(backend.beginSprites(0, 0, 10, 10, true)).toBe(false);
+        expect(backend.beginSprites(0, 0, 10, 10)).toBe(false);
     });
 
     it("hands the context back to the 3D passes with their program bound again", async () => {
@@ -429,7 +481,7 @@ describe("WebGL2Backend sprite runs", () => {
             passBackend.endPass();
         };
         draw();
-        backend.beginSprites(0, 0, 320, 240, true);
+        backend.beginSprites(0, 0, 320, 240);
         backend.drawSprite(sprite(img));
         backend.endSprites();
         const programsBefore = gl.count("useProgram");
@@ -594,6 +646,8 @@ describe("compositor with the GPU 2D renderer", () => {
         const a = new BrioObject2D("obj_a", "spr", 1);
         const text = new BrioText("txt_mid", "MID");
         text.transform.depth = 2;
+        // A turned text draws on the 2D canvas
+        text.transform.rotation = 0.1;
         const b = new BrioObject2D("obj_b", "spr", 3);
         const c = new BrioObject2D("obj_c", "spr", 4);
         game.addObject(a);
@@ -623,7 +677,32 @@ describe("compositor with the GPU 2D renderer", () => {
         ]);
     });
 
-    it("ends the run before a static layer's cache and opens one for ui layers", async () => {
+    it("draws upright text in the run, rasterized once while it does not change", async () => {
+        const game = await game2D();
+        const text = new BrioText("txt_mid", "MID");
+        text.transform.depth = 2;
+        game.addObject(new BrioObject2D("obj_a", "spr", 1));
+        game.addObject(text);
+        game.addObject(new BrioObject2D("obj_b", "spr", 3));
+        const glyphDraws = (): number =>
+            contexts.reduce((sum, rec) => sum + rec.count("fillText"), 0);
+        game.renderFrame();
+        game.renderFrame();
+        const run = ["beginSprites", "drawSprite", "drawSprite", "drawSprite", "endSprites"];
+        expect(timeline()).toEqual([...run, ...run]);
+        expect(game.renderStats.gpuSprites2D).toBe(3);
+        expect(glyphDraws()).toBe(1);
+        text.transform.position = { x: 40, y: 12 };
+        game.renderFrame();
+        expect(glyphDraws()).toBe(1);
+        text.text = "NEW";
+        game.renderFrame();
+        text.color = "#ff0000";
+        game.renderFrame();
+        expect(glyphDraws()).toBe(3);
+    });
+
+    it("draws a resting static layer's cache in the run, and its content while the camera moves", async () => {
         const game = await game2D();
         game.addLayer(new BrioLayer({ name: "bg", order: -1, policy: "dynamic" }));
         game.addLayer(new BrioLayer({ name: "props", order: 1, policy: "static" }));
@@ -632,16 +711,26 @@ describe("compositor with the GPU 2D renderer", () => {
         game.addObject(new BrioObject2D("obj_prop", "spr"), "props");
         game.addObject(new BrioObject2D("obj_hud", "spr"), "hud");
         game.renderFrame();
-        // bg sprite (GPU), static cache (2D canvas drawImage), hud sprite (GPU, its own run)
-        expect(timeline()).toEqual([
-            "beginSprites",
-            "drawSprite",
-            "endSprites",
-            "drawImage",
-            "beginSprites",
-            "drawSprite",
-            "endSprites",
-        ]);
+        // bg sprite, static cache and hud sprite share one run
+        const run = ["beginSprites", "drawSprite", "drawSprite", "drawSprite", "endSprites"];
+        expect(timeline()).toEqual(run);
+        expect(game.renderStats.staticRedraws).toBe(1);
+
+        const camera = new BrioCamera2D("cam");
+        game.addCamera(camera);
+        game.renderFrame();
+        const redraws: number[] = [];
+        for (let i = 0; i < 4; i++) {
+            camera.position = { x: -i - 1, y: 0 };
+            game.renderFrame();
+            redraws.push(game.renderStats.staticRedraws);
+        }
+        game.renderFrame();
+        redraws.push(game.renderStats.staticRedraws);
+        game.renderFrame();
+        redraws.push(game.renderStats.staticRedraws);
+        // One redraw as it starts to move, none on the way, one when it rests
+        expect(redraws).toEqual([1, 0, 0, 0, 1, 0]);
     });
 
     it("draws a sprite the backend refuses on the 2D canvas, between runs", async () => {
@@ -674,6 +763,7 @@ describe("compositor with the GPU 2D renderer", () => {
         for (let i = 0; i < pairs; i++) {
             game.addObject(new BrioObject2D(`obj_${i}`, "spr", i * 2));
             const text = new BrioText(`txt_${i}`, "T");
+            text.transform.rotation = 0.1;
             text.transform.depth = i * 2 + 1;
             game.addObject(text);
         }

@@ -143,8 +143,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-01 slice 2**: `"static"` layers into render targets, tile maps and text through the batcher, several textures
-   per batch. Then slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
+1. **T-01** slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
 2. **R-09** level of detail and **R-10** visibility (distance, layers, sectors), which build on R-08's instance groups
    and grid cells (levels per cell).
 3. **R-12** lights at scale.
@@ -653,7 +652,7 @@ Accept: a jointed 2D character plays a blended clip with one draw call.
 
 The letter T (two-dimensional) is used because `D-nn` already names the defects of the earlier study.
 
-#### T-01 GPU 2D renderer `[~]` (slice 1: `feat/t-01-sprite-batcher`)
+#### T-01 GPU 2D renderer `[~]` (slices 1 and 2)
 
 P1, L. Depends on R-01, F-04. Design: WP-35 and the `canvas` domain of WP-23. Stones: `rendering`, `objects`.
 
@@ -688,7 +687,18 @@ Done (slice 1, branch `feat/t-01-sprite-batcher`):
   limited to the sprites' bounding box, a run left open by an exception dropped, `end()` turns the path off; the
   browser test gained a pixel ratio 2, two-camera, parallax and ui variant.
 
-#### T-02 2D visual set, fonts, tile map remainder `[ ]`
+Done (slice 2):
+- 8 textures per batch, tile map chunks and upright `BrioText` as sprites, `"static"` caches drawn as one sprite and
+  bypassed while the camera moves, and one run per frame when nothing is drawn on the 2D canvas in between. Text that is
+  turned, skewed, mirrored or over 2,048 pixels still uses the 2D canvas.
+- WebGPU and WebGL2 share the packing; WebGPU keeps the bind group of each batch of the last frame, and replaces a
+  texture whose pixels queued sprites still need, since its uploads run before every draw of the run.
+- The static cache is still rasterized on a 2D canvas, not in a render target.
+- SwiftShader, 120 frames, waiting for the GPU after each (median of 3 runs, before and after this slice): `tilemap-text`
+  112.7 and 47.5 ms on WebGL2, 236.3 and 156.6 ms on WebGPU; `sprites-10k` 52.2 and 53.5 ms on WebGL2, 206.5 and 210.6
+  ms on WebGPU. `benchmarks/run.mjs` does not wait, so its WebGPU medians of 2D scenes show CPU work only.
+
+#### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -704,6 +714,11 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 - Per-scanline parameter tables readable in `canvas` shaders (raster effects).
 - Palette-indexed sprites with palette swaps and color cycling.
 - Sprite scaling with nearest sampling that matches Canvas2D `"pixelated"` on the GPU path (T-01).
+
+Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
+through `canvas` shaders, which T-01 slice 3 still has to bring) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
+`filter`). Open: palettes. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+part of checkpoints.
 
 #### T-03 Particles `[ ]`
 
