@@ -86,7 +86,7 @@ jobs:
           ref: ${{ steps.branch.outputs.ref }}
           persist-credentials: false
       - uses: brio-js/.github/actions/setup@main
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: core
           path: ${{ runner.temp }}/core
