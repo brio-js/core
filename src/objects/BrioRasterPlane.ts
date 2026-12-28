@@ -127,7 +127,7 @@ const PLACED: RasterPlanePoint = { x: 0, y: 0, scale: 1, distance: 0 };
  * });
  * waterLayer.addPlane(sea);
  *
- * game.onUpdate((dt) => {
+ * game.update((updater, dt) => {
  *     sea.angle += steering * dt;
  *     sea.moveForward(speed * dt);
  *     sea.place(buoy, { x: 900, y: 320 });

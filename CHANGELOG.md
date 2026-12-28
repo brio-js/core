@@ -27,6 +27,8 @@ While the major version is `0`, minor releases may include breaking changes.
   object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.
 - **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`.
   `renderStats` gains `objects3DTooFar`, `objects3DMasked`, `lodLevels` and `rasterPlanes`.
+- Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade` and `3d-lod-forest`, and a page that lists every
+  example.
 
 ### Changed
 
