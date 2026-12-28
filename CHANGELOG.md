@@ -34,6 +34,19 @@ While the major version is `0`, minor releases may include breaking changes.
 - `renderStats.triangles3D` on WebGL2 counts the triangles of every object drawn into the shadow map. Objects drawn
   one by one were missing, while instanced ones were counted.
 
+## [0.4.1] - 2026-12-28
+
+No change in the engine: the code is that of 0.4.0.
+
+### Changed
+
+- New README, with a cover, a gallery of the demo games and the BrioJS family of repositories, and a shorter package
+  description.
+- The repository is now [`brio-js/core`](https://github.com/brio-js/core). The package metadata and the links point to it,
+  and the old addresses redirect. The WebXR package, the MCP server, the playground, the website and the benchmark site
+  have their own repositories in the [`brio-js`](https://github.com/brio-js) organization (ADR 0009).
+- Releases are published through npm trusted publishing, without a stored token.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
@@ -675,7 +688,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/brio-js/core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/brio-js/core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/brio-js/core/releases/tag/v0.2.0
