@@ -9,23 +9,14 @@
         "types": [
             "node"
         ],
-        "moduleResolution": "bundler",
-        "paths": {
-            "@brio-js/core": [
-                "./src/index.ts"
-            ]
-        }
+        "moduleResolution": "bundler"
     },
     "include": [
         "src/**/*.ts",
-        "packages/*/src/**/*.ts",
-        "packages/*/tests/**/*.ts",
         "src/**/*.js",
         "tests/**/*.ts",
         "e2e/**/*.ts",
         "vitest.config.ts",
-        "playwright.config.ts",
-        "showcase/e2e/**/*.ts",
-        "showcase/playwright.config.ts"
+        "playwright.config.ts"
     ]
 }

@@ -1,7 +1,7 @@
 {
     "name": "@brio-js/core",
-    "version": "0.4.0",
-    "description": "Zero-dependency 2D and 3D web game engine in TypeScript: an approachable object-oriented API over a data-oriented ECS core, with WebGL2 rendering, Canvas2D fallback, Web Audio, scenes, and binary save states.",
+    "version": "0.4.1",
+    "description": "Zero-dependency 2D and 3D web game engine in TypeScript: a friendly API over an ECS core, with WebGL2, audio, input and save states.",
     "keywords": [
         "game-engine",
         "gamedev",
@@ -20,13 +20,13 @@
         "zero-dependency",
         "education"
     ],
-    "homepage": "https://github.com/brio-js/brio-js#readme",
+    "homepage": "https://github.com/brio-js/core#readme",
     "bugs": {
-        "url": "https://github.com/brio-js/brio-js/issues"
+        "url": "https://github.com/brio-js/core/issues"
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/brio-js/brio-js.git"
+        "url": "git+https://github.com/brio-js/core.git"
     },
     "license": "MIT",
     "author": {
@@ -66,8 +66,7 @@
         "access": "public"
     },
     "scripts": {
-        "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && ts-add-js-extension --dir=dist && npm run build:xr",
-        "build:xr": "node -e \"require('fs').rmSync('packages/xr/dist',{recursive:true,force:true})\" && tsc -p packages/xr && ts-add-js-extension --dir=packages/xr/dist",
+        "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && ts-add-js-extension --dir=dist",
         "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json && node scripts/check-type-escapes.mjs",
         "test": "vitest run",
         "test:watch": "vitest",
