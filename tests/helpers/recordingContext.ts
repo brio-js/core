@@ -64,6 +64,10 @@ export function createRecordingContext(): {
             calls.push({ name, args, fillStyle: ctx.fillStyle, strokeStyle: ctx.strokeStyle });
         });
     }
+    ctx.createPattern = vi.fn((...args: unknown[]) => {
+        calls.push({ name: "createPattern", args, fillStyle: "", strokeStyle: "" });
+        return {};
+    });
     // Monospace estimate, enough for layout code that sizes boxes around text
     ctx.measureText = vi.fn((text: string) => ({ width: String(text).length * 6 }));
     return {
