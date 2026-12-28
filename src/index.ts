@@ -29,6 +29,7 @@ import { GLTFLoader } from "./assets/loaders/GLTFLoader";
 import { BrioObject2D as Object2D } from "./objects/BrioObject2D";
 import { BrioObject3D as Object3D } from "./objects/BrioObject3D";
 import { BrioInstancedMesh as InstancedMesh } from "./objects/BrioInstancedMesh";
+import { BrioLOD as LOD } from "./assets/BrioLOD";
 import { BrioRasterPlane as RasterPlane } from "./objects/BrioRasterPlane";
 import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
@@ -359,6 +360,7 @@ export type {
 } from "./physics/BrioCharacterBody";
 export type { CameraBounds2D, CameraScreenSpace2D } from "./cameras/BrioCamera2D";
 export type { LayerProjection2D } from "./cameras/layerView";
+export type { BrioLODLevel, BrioLODOptions } from "./assets/BrioLOD";
 export type {
     CameraProjection3D,
     BrioCamera3DOptions,
@@ -460,6 +462,7 @@ export {
     Object2D as BrioObject2D,
     Object3D as BrioObject3D,
     InstancedMesh as BrioInstancedMesh,
+    LOD as BrioLOD,
     RasterPlane as BrioRasterPlane,
     SkinnedMesh as BrioSkinnedMesh,
     StaticBatch as BrioStaticBatch,
@@ -577,6 +580,7 @@ const Brio = {
     Object2D,
     Object3D,
     InstancedMesh,
+    LOD,
     RasterPlane,
     SkinnedMesh,
     StaticBatch,

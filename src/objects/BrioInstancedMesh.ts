@@ -33,6 +33,13 @@ interface InstanceSet extends SubmittedInstances {
     version: number;
 }
 
+/** The instances drawn at one level of detail. */
+interface LevelSet {
+    readonly set: InstanceSet;
+    readonly cells: Uint8Array;
+    packed: number;
+}
+
 /**
  * One mesh and material drawn many times by a single object (package R-08): trees of a forest, rocks, grass tufts,
  * crowds of identical props. Each instance has its own transform, relative to the object, and an optional color
@@ -97,6 +104,11 @@ export class BrioInstancedMesh extends BrioObject3D {
     /** World-space sphere of each cell (center, radius; radius `< 0`: never culled). */
     readonly #cellBounds: Float64Array;
     readonly #cellFlags: Uint8Array;
+    /** Largest instance radius of each cell, and the level of detail it was drawn with (`-1`: none yet). */
+    readonly #cellRadius: Float64Array;
+    readonly #cellLevels: Int8Array;
+    /** Sets of the levels of detail past the first, created when a level is first drawn. */
+    #levelSets: LevelSet[] | undefined;
     /** Scratch of the grid build: raw cell to cell, write cursors, per-cell boxes. */
     readonly #cellIndex: Int16Array;
     readonly #cursor: Int32Array;
@@ -156,6 +168,8 @@ export class BrioInstancedMesh extends BrioObject3D {
         this.#cellFront = new Int32Array(maxCells);
         this.#cellBounds = new Float64Array(maxCells * 4);
         this.#cellFlags = new Uint8Array(maxCells);
+        this.#cellRadius = new Float64Array(maxCells);
+        this.#cellLevels = new Int8Array(maxCells).fill(-1);
         this.#cellIndex = new Int16Array(maxCells);
         this.#cursor = new Int32Array(maxCells * 2);
         this.#cellBox = new Float32Array(maxCells * 6);
@@ -296,6 +310,15 @@ export class BrioInstancedMesh extends BrioObject3D {
     }
 
     /**
+     * Instance data of the levels of detail past the first. Released with `instanceData`.
+     *
+     * @internal
+     */
+    public *levelInstanceData(): Generator<SubmittedInstances> {
+        for (const level of this.#levelSets ?? []) yield level.set;
+    }
+
+    /**
      * World-space center and radius of the sphere around every instance, as of the last `updateInstances()`
      * (`radius < 0` when the mesh has no vertices). Written by the call; read by the compositor right after it.
      *
@@ -345,6 +368,24 @@ export class BrioInstancedMesh extends BrioObject3D {
      */
     public get cellFlags(): Uint8Array {
         return this.#cellFlags;
+    }
+
+    /**
+     * Radius of the largest instance in each cell, which the level of detail of the cell is chosen from.
+     *
+     * @internal
+     */
+    public get cellRadius(): Float64Array {
+        return this.#cellRadius;
+    }
+
+    /**
+     * Level of detail of each cell (`-1`: not chosen yet), written by the compositor before `selectLevel()`.
+     *
+     * @internal
+     */
+    public get cellLevels(): Int8Array {
+        return this.#cellLevels;
     }
 
     /**
@@ -426,6 +467,38 @@ export class BrioInstancedMesh extends BrioObject3D {
         return set;
     }
 
+    /**
+     * Same as `selectInstances(CELL_IN_VIEW)` for the cells drawn at one level of detail; each level has instance
+     * data of its own.
+     *
+     * @internal
+     * @param level Level, matched against `cellLevels`
+     * @returns The instance data of the level
+     */
+    public selectLevel(level: number): SubmittedInstances {
+        if (level === 0) {
+            if (this.#select(this.#setCells, this.#setVersion, CELL_IN_VIEW, 0)) {
+                this.#setVersion = this.#allVersion;
+                this.#pack(this.#set, this.#setCells);
+            }
+            return this.#set;
+        }
+        const sets = (this.#levelSets ??= []);
+        while (sets.length < level) {
+            sets.push({
+                set: BrioInstancedMesh.#createSet(this.#capacity),
+                cells: new Uint8Array(this.#maxCells),
+                packed: -1,
+            });
+        }
+        const entry = sets[level - 1];
+        if (this.#select(entry.cells, entry.packed, CELL_IN_VIEW, level)) {
+            entry.packed = this.#allVersion;
+            this.#pack(entry.set, entry.cells);
+        }
+        return entry.set;
+    }
+
     /** Copies the instances (transforms, colors, count) into a copy made by `BrioObject3D.clone()`. */
     protected override createCopy(name: string): BrioObject3D {
         const copy = new BrioInstancedMesh(
@@ -451,13 +524,14 @@ export class BrioInstancedMesh extends BrioObject3D {
 
     /**
      * Records in `cells` which cells hold `bit` now; returns whether that differs from what the set holds (or the data
-     * was rebuilt since it was packed).
+     * was rebuilt since it was packed). `level` keeps only the cells of one level of detail (`-1`: any).
      */
-    #select(cells: Uint8Array, packedVersion: number, bit: number): boolean {
+    #select(cells: Uint8Array, packedVersion: number, bit: number, level: number = -1): boolean {
         const flags = this.#cellFlags;
         let changed = packedVersion !== this.#allVersion;
         for (let c = 0; c < this.#cellCount; c++) {
-            const chosen = (flags[c] & bit) !== 0 ? 1 : 0;
+            const chosen =
+                (flags[c] & bit) !== 0 && (level < 0 || this.#cellLevels[c] === level) ? 1 : 0;
             if (cells[c] !== chosen) {
                 cells[c] = chosen;
                 changed = true;
@@ -659,6 +733,9 @@ export class BrioInstancedMesh extends BrioObject3D {
             cells++;
         }
         start[cells] = offset;
+        // Other cells than before: their levels are chosen afresh
+        if (this.#cellCount !== cells) this.#cellLevels.fill(-1);
+        this.#cellRadius.fill(0);
         this.#cellCount = cells;
         // Write cursors: front-facing from the cell start, mirrored after them
         for (let c = 0; c < cells; c++) {
@@ -689,6 +766,7 @@ export class BrioInstancedMesh extends BrioObject3D {
             }
             const s = i * 4;
             const r = spheres[s + 3];
+            if (r > this.#cellRadius[cell]) this.#cellRadius[cell] = r;
             const o = cell * 6;
             if (spheres[s] - r < box[o]) box[o] = spheres[s] - r;
             if (spheres[s + 1] - r < box[o + 1]) box[o + 1] = spheres[s + 1] - r;

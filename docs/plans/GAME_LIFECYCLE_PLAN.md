@@ -142,10 +142,8 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-01 slice 2**: `"static"` layers into render targets, tile maps and text through the batcher, several textures
-   per batch. Then slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
-2. **R-09** level of detail and **R-10** visibility (distance, layers, sectors), which build on R-08's instance groups
-   and grid cells (levels per cell).
+1. **T-01** slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
+2. **R-10** sectors and the grid of static objects; `MSFT_lod` of R-09.
 3. **R-12** lights at scale.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
@@ -290,7 +288,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[ ]`
+#### R-02 Mesh and texture v2 `[~]` (`joints` and `weights` only)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -445,7 +443,7 @@ Done (slice 4, branch `feat/r-08-grid-culling`):
   against 200 ms. Scenes that see nearly every instance (`meshes-4k-instanced`, `props-10k-static-batch`) are
   unchanged.
 
-#### R-09 Level of detail `[ ]`
+#### R-09 Level of detail `[~]` (`MSFT_lod` open)
 
 P1, M. Depends on R-01, R-08 (instances select levels per cell). Tier: opt-in module, on by default when a `BrioLOD` is assigned. Stones: `rendering`, `assets`.
 
@@ -459,7 +457,9 @@ Design: study section 5, including the API sketch. In addition:
 
 Accept: a scene whose triangle count drops with distance in `renderStats`; no flicker when the camera oscillates around a threshold (test with `game.step`); turning `enabled` off restores level 0.
 
-#### R-10 Visibility: distance, layers, sectors, spatial index `[ ]`
+Done: `BrioLOD` (up to 8 levels with an optional material, 10% hysteresis), `object.lod`, `game.rendering.lod`, levels per grid cell of a `BrioInstancedMesh` (one draw per level in use), import of sibling nodes `name_LOD0`, `name_LOD1`, `renderStats.lodLevels`. The level is kept on the object, so two cameras at different distances share one hysteresis state. `lodBias` per object was left out: thresholds are per `BrioLOD`. Measured with SwiftShader (one run of 20 frames), `lod-10k` against `lod-10k-off`: 0.67 M against 20.0 M triangles, 96 ms against 1,376 ms. Open: `MSFT_lod`.
+
+#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (sectors and grid open)
 
 P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. Stones: `rendering`, `cameras`, `scenes`.
 
@@ -469,6 +469,8 @@ P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. 
 - Occlusion culling is not in this package; decide it by measurement.
 
 Engine: the test and the API. Developer: sector layout. Accept: a multi-room test scene draws only the visible rooms; `renderStats` reports objects skipped by distance, layer and sector.
+
+Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and `camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`. Open: sectors, the default distance per layer and the grid of static objects.
 
 #### R-11 Compressed assets `[~]`
 
@@ -547,7 +549,7 @@ Done on 2026-12-10: `ParsedModelData.nodes` holds the tree (parents first, local
 - A skinned mesh node becomes an identity root, and its children keep their place by carrying its local transform, so no synthetic node is added.
 - A tree reduced to one identity root node is flattened into the root object, so simple models keep the one-object shape of before.
 
-#### A-03 Skeleton and GPU skinning `[ ]`
+#### A-03 Skeleton and GPU skinning `[x]`
 
 P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering`, `assets`.
 
@@ -557,9 +559,13 @@ P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering
 
 Accept: as in WP-25, plus the budget scene recorded in the benchmark.
 
-#### A-04 Clips and animator `[ ]`
+Done: `src/animation/` (`BrioSkeleton`, `BrioSkin`, `BrioPose`), `BrioSkinnedMesh`, the bone texture with instanced crowds, skinned shadows, CPU skinning on Canvas2D. `e2e/skinning.spec.ts` compares GPU skinning with meshes bent on the CPU. A backend that implements only the first render contract draws the bind pose. `skinned-16` with SwiftShader (one run of 20 frames): 33.8 ms, 122,880 triangles, one draw call; a hardware run is still to be recorded.
+
+#### A-04 Clips and animator `[x]`
 
 P1, L. Depends on A-03. Design: WP-26. Accept: as in WP-26.
+
+Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive layers, bone masks, events, `postPose`, bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels` and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
 
 #### A-05 State machine, blend spaces, root motion, attachments, update rate `[ ]`
 
@@ -641,7 +647,7 @@ Accept: a jointed 2D character plays a blended clip with one draw call.
 
 The letter T (two-dimensional) is used because `D-nn` already names the defects of the earlier study.
 
-#### T-01 GPU 2D renderer `[~]` (slice 1: `feat/t-01-sprite-batcher`)
+#### T-01 GPU 2D renderer `[~]` (slices 1 and 2)
 
 P1, L. Depends on R-01, F-04. Design: WP-35 and the `canvas` domain of WP-23. Stones: `rendering`, `objects`.
 
@@ -676,7 +682,15 @@ Done (slice 1, branch `feat/t-01-sprite-batcher`):
   limited to the sprites' bounding box, a run left open by an exception dropped, `end()` turns the path off; the
   browser test gained a pixel ratio 2, two-camera, parallax and ui variant.
 
-#### T-02 2D visual set, fonts, tile map remainder `[ ]`
+Done (slice 2):
+- 8 textures per batch, tile map chunks and upright `BrioText` as sprites, `"static"` caches drawn as one sprite and
+  bypassed while the camera moves, and one run per frame when nothing is drawn on the 2D canvas in between. Text that is
+  turned, skewed, mirrored or over 2,048 pixels still uses the 2D canvas.
+- The static cache is still rasterized on a 2D canvas, not in a render target.
+- SwiftShader, `--runs 3 --frames 120`, 0.4.1 against this slice: `tilemap-text` 91 / 34 ms, `sprites-10k` 35.4 / 35.0
+  ms, `meshes-4k-static` 25.4 / 25.7 ms, `instances-10k-20` 74.5 / 76.6 ms (the last three within the spread of runs).
+
+#### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -692,6 +706,8 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 - Per-scanline parameter tables readable in `canvas` shaders (raster effects).
 - Palette-indexed sprites with palette swaps and color cycling.
 - Sprite scaling with nearest sampling that matches Canvas2D `"pixelated"` on the GPU path (T-01).
+
+Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not through `canvas` shaders, which T-01 slice 3 still has to bring) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`, `filter`). Open: palettes. A plane has one point of view, so a split screen needs one plane per view, and its state is not part of checkpoints.
 
 #### T-03 Particles `[ ]`
 

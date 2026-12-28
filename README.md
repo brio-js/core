@@ -271,11 +271,11 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | Scenes, fixed timestep, seeded randomness | Stable |
 | 2D layers, multi-viewport cameras, sprites, animations, 2D collisions and collision events | Stable |
 | WebGL2 3D renderer and Canvas2D fallback | Stable, with per-object frustum culling and context-loss recovery (tested in browsers); render contract v2 and render targets in v0.4 |
-| Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail is planned |
-| 2D on the GPU | Sprites draw as instanced quads on WebGL2 in v0.4; text, tile maps and static layers still draw on the 2D canvas |
+| Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers on `develop` |
+| 2D on the GPU | Sprites draw as instanced quads on WebGL2 in v0.4; text, tile maps and static layers join the same batches on `develop`, with raster planes (`BrioRasterPlane`) and layer scaling |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
 | Lights | Directional, ambient, hemisphere, point and spot lights, metallic-roughness shading, and directional shadows (since v0.3) |
-| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skinning and animation are planned |
+| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) on `develop` |
 | Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3) |
 | WebGPU backend | Planned, after the shared render layer (see [`docs/ROADMAP.md`](./docs/ROADMAP.md)) |
 | Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3 |

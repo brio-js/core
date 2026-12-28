@@ -1,3 +1,4 @@
+import { MAX_LOD_LEVELS, type BrioLOD } from "../assets/BrioLOD";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
 import { BrioCamera2D } from "../cameras/BrioCamera2D";
@@ -5,6 +6,7 @@ import { BrioCamera3D } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
 import { BrioRegistry } from "../core/BrioRegistry";
 import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
+import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import { DirtyFlag } from "../ecs/ComponentStorage";
 import { ECSWorld } from "../ecs/ECSWorld";
 import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer";
@@ -105,6 +107,15 @@ export interface CompositorStats {
      * box, so they still cast into the visible part of the scene (also counted in `objects3DCulled`).
      */
     objects3DShadowOnly: number;
+    /**
+     * Objects (groups of instances for a `BrioInstancedMesh`) not drawn in the last frame because they were past
+     * their `cullDistance` or smaller than the last level of their `BrioLOD`; not in `objects3DCulled`.
+     */
+    objects3DTooFar: number;
+    /** Objects skipped in the last frame because the camera's `cullingMask` leaves their `renderLayers` out. */
+    objects3DMasked: number;
+    /** Objects (groups of instances for a `BrioInstancedMesh`) drawn at each level of detail in the last frame. */
+    readonly lodLevels: number[];
     /** Draw calls the 3D backend issued in the last frame (`0` when the backend does not report them). */
     drawCalls3D: number;
     /** Triangles the 3D backend submitted in the last frame (`0` when the backend does not report them). */
@@ -258,6 +269,9 @@ export class BrioCompositor {
         objects3DDrawn: 0,
         objects3DCulled: 0,
         objects3DShadowOnly: 0,
+        objects3DTooFar: 0,
+        objects3DMasked: 0,
+        lodLevels: new Array<number>(MAX_LOD_LEVELS).fill(0),
         drawCalls3D: 0,
         triangles3D: 0,
         instances3D: 0,
@@ -291,6 +305,16 @@ export class BrioCompositor {
     #shadowHalfDepth = 0;
     /** Distance from the light axis through the box center that bounds the box (half-diagonal plus margin). */
     #shadowReach = 0;
+    /** Whether levels of detail are selected, set by `BrioGame` from `game.rendering.lod`. */
+    public lodEnabled: boolean = true;
+    /** Factor on the size of objects in level selection. */
+    public lodBias: number = 1;
+    /** Most detailed level used. */
+    public lodMaxLevel: number = 0;
+    /** Size on screen of the object or cell being tested, in an array so it is never boxed. */
+    readonly #screenSize = new Float64Array(1);
+    /** Eye of the pass, and what turns radius (over distance, unless orthographic) into size on screen. */
+    readonly #eye = new Float64Array(5);
     /** Game time in seconds, set by `BrioGame` every frame step (custom shaders read it as `TIME`). */
     public time: number = 0;
     /** Pass parameters handed to the 3D backend, reused for every camera. */
@@ -441,6 +465,9 @@ export class BrioCompositor {
         stats.objects3DDrawn = 0;
         stats.objects3DCulled = 0;
         stats.objects3DShadowOnly = 0;
+        stats.objects3DTooFar = 0;
+        stats.objects3DMasked = 0;
+        stats.lodLevels.fill(0);
         stats.drawCalls3D = 0;
         stats.triangles3D = 0;
         stats.instances3D = 0;
@@ -1111,6 +1138,14 @@ export class BrioCompositor {
         submission.reset();
         this.#boundsCount = 0;
         this.#prepareShadowCulling(backend, camera, reuse);
+        const eye = this.#eye;
+        const position = camera.eyePosition;
+        const projection = camera.projectionMatrix;
+        eye[0] = position.x;
+        eye[1] = position.y;
+        eye[2] = position.z;
+        eye[3] = projection[5];
+        eye[4] = projection[15];
         for (let i = 0; i < source.objects3D.length; i++) {
             const obj = source.objects3D[i];
             if (!obj.parent) this.#renderObject3D(obj, camera);
@@ -1184,18 +1219,35 @@ export class BrioCompositor {
         ctx.restore();
     }
 
-    #renderObject3D(obj: BrioObject3D, camera: BrioCamera3D, parentOpacity: number = 1): void {
+    #renderObject3D(
+        obj: BrioObject3D,
+        camera: BrioCamera3D,
+        parentOpacity: number = 1,
+        parentLayers: number = 1,
+    ): void {
         if (!obj.transform.visibility) return;
         // Opacity multiplies down the hierarchy, so fading a model fades its parts (D-06)
         const opacity = parentOpacity * obj.transform.opacity;
         if (opacity <= 0) return;
-        if (obj.mesh) {
-            const mesh = this.#meshes.byId(obj.meshId);
+        const instanced = obj instanceof BrioInstancedMesh;
+        if (obj.cullDistance > 0 && !instanced && this.#isTooFar(obj)) {
+            this.#stats.objects3DTooFar++;
+            return;
+        }
+        // Parts may be on layers of their own, so an object left out does not take them with it
+        const layers = obj.renderLayers === 0 ? parentLayers : obj.renderLayers;
+        if ((layers & camera.cullingMask) === 0) {
+            if (obj.mesh) this.#stats.objects3DMasked++;
+        } else if (obj.mesh) {
+            const full = this.#meshes.byId(obj.meshId);
+            const world = obj.transform.frameWorldMatrix;
+            const mesh =
+                full && obj.lod && !instanced ? this.#levelMesh(obj, obj.lod, full, world) : full;
             if (mesh) {
-                const world = obj.transform.frameWorldMatrix;
-                if (obj instanceof BrioInstancedMesh) {
+                if (instanced) {
                     this.#renderInstanced(obj, mesh, world, opacity, camera);
-                } else if (this.#isMeshVisible(obj, mesh, world, camera)) {
+                } else if (this.#isMeshVisible(obj, full ?? mesh, world, camera)) {
+                    if (obj.lod) this.#stats.lodLevels[obj.lodLevel]++;
                     // The debug box outlines the mesh at the object
                     if (this.#debug?.showBounds3D) this.#boundsQueue[this.#boundsCount++] = obj;
                     this.#submission.add(
@@ -1221,12 +1273,69 @@ export class BrioCompositor {
         }
         const children = obj.children;
         for (let i = 0; i < children.length; i++) {
-            this.#renderObject3D(children[i], camera, opacity);
+            this.#renderObject3D(children[i], camera, opacity, layers);
         }
     }
 
-    /** Material an object is drawn with: its own, or the debug wireframe material. */
-    #drawMaterial(obj: BrioObject3D): BrioMaterial {
+    /** Whether the position of `obj` is past its `cullDistance`. */
+    #isTooFar(obj: BrioObject3D): boolean {
+        const world = obj.transform.frameWorldMatrix;
+        const eye = this.#eye;
+        const dx = world[12] - eye[0];
+        const dy = world[13] - eye[1];
+        const dz = world[14] - eye[2];
+        return dx * dx + dy * dy + dz * dz > obj.cullDistance * obj.cullDistance;
+    }
+
+    /**
+     * Writes into `#screenSize` how much of the viewport height a sphere of `#cullRadius` around `#cullCenter`
+     * covers.
+     */
+    #measure(): void {
+        const eye = this.#eye;
+        let size = this.#cullRadius * Math.abs(eye[3]) * this.lodBias;
+        // The last element of an orthographic projection is 1: size does not depend on distance
+        if (eye[4] === 0) {
+            const c = this.#cullCenter;
+            const dx = c.x - eye[0];
+            const dy = c.y - eye[1];
+            const dz = c.z - eye[2];
+            // From inside the sphere the object fills the view
+            size /= Math.max(1e-6, Math.sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        this.#screenSize[0] = size;
+    }
+
+    /** Level for the size in `#screenSize`, within the settings; `lod.levels.length` when too small to draw. */
+    #levelOf(lod: BrioLOD, current: number): number {
+        const count = lod.levels.length;
+        const finest = Math.min(count - 1, Math.max(0, this.lodMaxLevel));
+        if (!this.lodEnabled) return finest;
+        return Math.max(finest, lod.select(this.#screenSize, 0, current));
+    }
+
+    /**
+     * Mesh of `obj` at its size on screen (`full` for a level whose mesh is not registered), or `undefined` when it is
+     * too small to draw.
+     */
+    #levelMesh(obj: BrioObject3D, lod: BrioLOD, full: BrioMesh, world: Mat4): BrioMesh | undefined {
+        if (!this.#worldSphere(this.#boundsOf(obj, full), world)) return full;
+        this.#measure();
+        const level = this.#levelOf(lod, obj.lodLevel);
+        obj.lodLevel = level;
+        if (level >= lod.levels.length) {
+            this.#stats.objects3DTooFar++;
+            return undefined;
+        }
+        return this.#meshOf(lod, level) ?? full;
+    }
+
+    #meshOf(lod: BrioLOD, level: number): BrioMesh | undefined {
+        return this.#meshes.byId(BrioAssetIdTable.shared.idOf(lod.levels[level].mesh));
+    }
+
+    /** Material an object is drawn with: of its level of detail, its own, or the debug wireframe material. */
+    #drawMaterial(obj: BrioObject3D, level: number = obj.lodLevel): BrioMaterial {
         if (this.#debug?.wireframe3D) {
             return (this.#wireframeMaterial ??= new BrioMaterial("mat_brio_debug_wireframe", {
                 color: "#7dd3fc",
@@ -1235,7 +1344,9 @@ export class BrioCompositor {
                 doubleSided: true,
             }));
         }
-        return this.#materials.byId(obj.materialId) ?? this.#defaultMaterial;
+        const own = obj.lod?.levels[level]?.material;
+        const id = own === undefined ? obj.materialId : BrioAssetIdTable.shared.idOf(own);
+        return this.#materials.byId(id) ?? this.#defaultMaterial;
     }
 
     /**
@@ -1255,7 +1366,8 @@ export class BrioCompositor {
         const cells = obj.cellCount;
         // Nothing to draw or cast
         if (cells === 0) return;
-        const material = this.#drawMaterial(obj);
+        const lod = obj.lod;
+        const material = this.#drawMaterial(obj, 0);
         // Transparent and wireframe items never cast, as in the backends
         const casts =
             obj.castShadow &&
@@ -1265,6 +1377,7 @@ export class BrioCompositor {
         const flags = obj.cellFlags;
         const cellSpheres = obj.cellBounds;
         const planes = camera.frustumPlanes;
+        const choose = lod !== undefined || obj.cullDistance > 0;
         let inView = 0;
         let shadowOnly = 0;
         // The sphere around the whole set first: a set entirely out of view and out of the shadow box skips its cells
@@ -1280,7 +1393,10 @@ export class BrioCompositor {
             flags.fill(0, 0, cells);
         } else {
             for (let k = 0; k < cells; k++) {
-                if (BrioCompositor.#sphereInView(planes, cellSpheres, k * 4)) {
+                if (choose && !this.#chooseCell(obj, lod, k)) {
+                    flags[k] = 0;
+                    this.#stats.objects3DTooFar++;
+                } else if (BrioCompositor.#sphereInView(planes, cellSpheres, k * 4)) {
                     flags[k] = CELL_IN_VIEW;
                     inView++;
                 } else if (casts && this.#reachesShadowBox(cellSpheres, k * 4)) {
@@ -1291,7 +1407,9 @@ export class BrioCompositor {
                 }
             }
         }
-        if (inView > 0) {
+        if (lod) {
+            this.#drawInstancedLevels(obj, lod, mesh, world, opacity, inView, shadowOnly);
+        } else if (inView > 0) {
             this.#submission.add(
                 mesh,
                 material,
@@ -1329,6 +1447,86 @@ export class BrioCompositor {
                 this.#stats.objects3DShadowOnly++;
             }
         }
+    }
+
+    /**
+     * Whether cell `k` is within the `cullDistance` of `obj` and large enough to draw; writes its level of detail,
+     * chosen from its largest instance at the distance of the nearest one.
+     */
+    #chooseCell(obj: BrioInstancedMesh, lod: BrioLOD | undefined, k: number): boolean {
+        const spheres = obj.cellBounds;
+        const reach = spheres[k * 4 + 3];
+        if (reach < 0) return true;
+        const eye = this.#eye;
+        const dx = spheres[k * 4] - eye[0];
+        const dy = spheres[k * 4 + 1] - eye[1];
+        const dz = spheres[k * 4 + 2] - eye[2];
+        const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (obj.cullDistance > 0 && distance - reach > obj.cullDistance) return false;
+        if (!lod) return true;
+        const radius = obj.cellRadius[k];
+        let size = radius * Math.abs(eye[3]) * this.lodBias;
+        if (eye[4] === 0) size /= Math.max(1e-6, radius, distance - reach + radius);
+        this.#screenSize[0] = size;
+        const levels = obj.cellLevels;
+        const level = this.#levelOf(lod, levels[k]);
+        levels[k] = level;
+        return level < lod.levels.length;
+    }
+
+    /**
+     * Submits the cells of an instanced mesh by level of detail, one draw per level in use. Cells that only cast use
+     * the most detailed level among them, in one draw.
+     */
+    #drawInstancedLevels(
+        obj: BrioInstancedMesh,
+        lod: BrioLOD,
+        full: BrioMesh,
+        world: Mat4,
+        opacity: number,
+        inView: number,
+        shadowOnly: number,
+    ): void {
+        const flags = obj.cellFlags;
+        const levels = obj.cellLevels;
+        const stats = this.#stats;
+        let used = 0;
+        let finest = lod.levels.length - 1;
+        for (let k = 0; k < obj.cellCount; k++) {
+            const level = Math.max(0, levels[k]);
+            if (flags[k] === CELL_IN_VIEW) {
+                used |= 1 << level;
+                stats.lodLevels[level]++;
+            } else if (flags[k] === CELL_SHADOW && level < finest) {
+                finest = level;
+            }
+        }
+        if (inView > 0) stats.objects3DDrawn++;
+        else stats.objects3DCulled++;
+        const receive = obj.receiveShadow ? SHADOW_RECEIVE : 0;
+        for (let level = 0; level < lod.levels.length; level++) {
+            if ((used & (1 << level)) === 0) continue;
+            this.#submission.add(
+                this.#meshOf(lod, level) ?? full,
+                this.#drawMaterial(obj, level),
+                world,
+                opacity,
+                (obj.castShadow ? SHADOW_CAST : 0) | receive,
+                false,
+                obj.selectLevel(level),
+            );
+        }
+        if (shadowOnly === 0) return;
+        this.#submission.add(
+            this.#meshOf(lod, finest) ?? full,
+            this.#drawMaterial(obj, finest),
+            world,
+            1,
+            SHADOW_CAST,
+            true,
+            obj.selectShadowInstances(CELL_SHADOW),
+        );
+        stats.objects3DShadowOnly++;
     }
 
     /** Fills the reused pass parameters from `camera` (position, tone mapping, exposure, fog). */

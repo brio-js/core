@@ -6,6 +6,37 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Skeletal animation** (A-03, A-04). glTF skins, joints and animation clips load with the model, and
+  `model.instantiate()` returns a root with an `animator` (`BrioAnimator`): `play`, `crossFade`, `stop`, override and
+  additive layers with bone masks, clip events, `onFinish`, a `postPose` hook, and objects attached to bones.
+  `BrioSkeleton`, `BrioSkin`, `BrioPose`, `BrioAnimationClip` and `BrioSkinnedMesh` can also be built from code. WebGL2
+  bends vertices on the GPU, in the shadow pass too, and draws characters that share a mesh and a material in one
+  instanced call, each with its own pose; Canvas2D bends them on the CPU. New loader limits: `maxAnimationChannels` and
+  `maxKeyframes`.
+- **Raster planes** (`BrioRasterPlane`, part of T-02): a sprite, tile map or canvas drawn as a rotating and zooming
+  plane or as a floor in perspective, with a table of parameters per screen line that `onLine` can change, distance fog,
+  and `project` / `unproject` / `place` to put sprites on the floor. Added to a layer with `layer.addPlane()`. Runs on
+  WebGL2 and on the 2D canvas.
+- **Layer scaling** (part of T-02): `layer.scale` with `scaleOrigin`, `layer.zoomFactor` (how much the layer follows the
+  camera zoom) and `layer.filter` (`"smooth"` or `"pixelated"`). `CameraScreenSpace2D.layer` converts coordinates of a
+  scaled layer.
+- **Level of detail** (R-09): `BrioLOD` picks simpler meshes by size on screen, with hysteresis, for each object and for
+  each group of instances of a `BrioInstancedMesh`. glTF nodes named `<name>_LOD0`, `<name>_LOD1`, ... load as one
+  object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.
+- **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`.
+  `renderStats` gains `objects3DTooFar`, `objects3DMasked`, `lodLevels` and `rasterPlanes`.
+
+### Changed
+
+- **2D on the GPU** (T-01, second slice): one batch mixes up to 8 textures; tile map chunks, upright text and
+  `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
+  its camera moves instead of being cached again each frame. In the new `tilemap-text` benchmark (two scrolling tile maps, 600
+  sprites, 200 labels) the median frame went from 91 ms to 34 ms, rendered on the CPU by SwiftShader.
+- Objects outside the view are culled on layers with a `scrollFactor` too.
+- `SpriteDraw` (for custom backends) has two new required fields, `version` and `smooth`.
+
 ## [0.4.1] - 2026-12-28
 
 No change in the engine: the code is that of 0.4.0.

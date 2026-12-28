@@ -1,5 +1,6 @@
 import type { BrioAnimator, BrioAnimatorState } from "../animation/BrioAnimator";
 import type { BrioPose } from "../animation/BrioSkeleton";
+import type { BrioLOD } from "../assets/BrioLOD";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
     type ComponentStorage,
@@ -119,6 +120,36 @@ export class BrioObject3D implements VisualSlotOwner {
      * objects apart in collision callbacks without parsing names.
      */
     public tag: string = "";
+    /**
+     * Levels of detail of this object: the mesh drawn follows its size on screen (see `BrioLOD`). `mesh` still names
+     * the full mesh, which gives the bounds used for culling. `undefined` always draws `mesh`.
+     */
+    public lod: BrioLOD | undefined = undefined;
+    /**
+     * Distance from the camera, in world units, past which this object and its parts are not drawn and cast no
+     * shadow. It is measured from the object's position (from each group of instances for a `BrioInstancedMesh`).
+     * `0` (default) draws it at any distance.
+     */
+    public cullDistance: number = 0;
+    /**
+     * Render layers of this object, as bit flags. A camera draws the object when its `cullingMask` shares a bit with
+     * them: for example, markers only a minimap camera shows. `0` (default) takes the layers of the parent, or `1`
+     * without one.
+     *
+     * @example
+     * ```ts
+     * marker.renderLayers = 2;
+     * minimap.cullingMask = 1 | 2;
+     * mainCamera.cullingMask = 1;
+     * ```
+     */
+    public renderLayers: number = 0;
+    /**
+     * Level of detail drawn last, `-1` before the first frame.
+     *
+     * @internal Written by the compositor.
+     */
+    public lodLevel: number = -1;
 
     /** Whether this object casts shadows from a shadow-casting directional light (defaults to `true`). */
     public get castShadow(): boolean {
@@ -465,6 +496,9 @@ export class BrioObject3D implements VisualSlotOwner {
         copy.body = source.#body?.clone();
         copy.castShadow = source.castShadow;
         copy.receiveShadow = source.receiveShadow;
+        copy.lod = source.lod;
+        copy.cullDistance = source.cullDistance;
+        copy.renderLayers = source.renderLayers;
         copy.transform.position = {
             x: source.transform.position.x,
             y: source.transform.position.y,

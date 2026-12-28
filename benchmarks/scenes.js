@@ -67,6 +67,54 @@ function spriteScene(count, renderer2D) {
     };
 }
 
+/** 10,000 spheres in one `BrioInstancedMesh` under a flying camera, with three levels of detail or without (R-09). */
+function lodScene(levels) {
+    return {
+        description: `10,000 instanced spheres of 2,592 triangles, ${levels ? "3 levels of detail" : "no levels of detail"}`,
+        objects: 10_000,
+        async build(B) {
+            const count = this.objects;
+            const game = createGame(B, "3d", 16);
+            game.preload(() => [
+                B.BrioMesh.createSphere("mesh_0", 0.4, 36),
+                B.BrioMesh.createSphere("mesh_1", 0.4, 12),
+                B.BrioMesh.createSphere("mesh_2", 0.4, 5),
+                new B.BrioMaterial("mat", { color: "#c8b060" }),
+            ]);
+            const camera = new B.BrioCamera3D("cam", { aspect: WIDTH / HEIGHT, far: 400 });
+            game.load(() => {
+                const field = new B.BrioInstancedMesh("field", "mesh_0", "mat", count);
+                const m = new Float32Array(16);
+                m[0] = m[5] = m[10] = m[15] = 1;
+                for (let i = 0; i < count; i++) {
+                    m[12] = ((i % 100) - 50) * 1.5;
+                    m[14] = (Math.floor(i / 100) - 50) * 1.5;
+                    field.setMatrixAt(i, m);
+                }
+                if (levels) {
+                    field.lod = new B.BrioLOD([
+                        { mesh: "mesh_0", screenSize: 0.12 },
+                        { mesh: "mesh_1", screenSize: 0.03 },
+                        { mesh: "mesh_2", screenSize: 0 },
+                    ]);
+                }
+                return [camera, field, new B.BrioLight("sun", "directional")];
+            });
+            await game.ready();
+            let t = 0;
+            return {
+                game,
+                tick() {
+                    t += 0.01;
+                    const x = Math.sin(t) * 40;
+                    camera.position = { x, y: 5, z: 70 };
+                    camera.target = { x, y: 0, z: 0 };
+                },
+            };
+        },
+    };
+}
+
 /**
  * Scenes by id. `pending` marks a scene whose engine feature does not exist yet; the runner records it as pending
  * with the package that will make it measurable, instead of measuring a stand-in.
@@ -427,9 +475,157 @@ export const SCENES = {
         },
     },
 
+    "tilemap-text": {
+        description:
+            "two scrolling tile maps, 600 sprites over 3 sheets and 200 labels (batching across textures, T-01)",
+        objects: 800,
+        async build(B) {
+            const game = createGame(B, "2d", 1024);
+            const sheet = new B.BrioSpriteSheet("sheet_tiles", square(64, "#46603a"), 16, 16, 4, 4);
+            const colors = ["#5b7f3a", "#8a6f42", "#4c6f8f"];
+            game.preload(() => [
+                sheet,
+                ...colors.map((color, i) => new B.BrioSprite(`spr_${i}`, square(12, color))),
+            ]);
+            const movers = [];
+            const camera = new B.BrioCamera2D("cam");
+            game.load(() => {
+                const out = [camera];
+                for (let m = 0; m < 2; m++) {
+                    const tiles = new Array(400 * 60)
+                        .fill(0)
+                        .map((_, i) => (i * (m + 7)) % (4 + m * 9));
+                    const map = new B.BrioTileMap(`map_${m}`, 16, 16, {
+                        columns: 400,
+                        rows: 60,
+                        tiles,
+                    });
+                    map.tileset = sheet;
+                    const layer = new B.BrioLayer({
+                        name: `ground_${m}`,
+                        order: m,
+                        policy: "dynamic",
+                    });
+                    layer.scrollFactor = { x: 0.5 + m * 0.5, y: 1 };
+                    layer.addTileMap(map);
+                    out.push(layer);
+                }
+                const layer = new B.BrioLayer({ name: "actors", order: 3, policy: "dynamic" });
+                out.push(layer);
+                for (let i = 0; i < 800; i++) {
+                    // Sprites of three textures and labels interleave in draw order
+                    const object =
+                        i % 4 === 3
+                            ? new B.BrioText(`label_${i}`, `HP ${i}`, { size: 12, color: "#fff" })
+                            : new B.BrioObject2D(`obj_${i}`, `spr_${i % 3}`);
+                    object.transform.position = { x: (i * 37) % 2400, y: (i * 53) % HEIGHT };
+                    layer.addObject(object);
+                    out.push(object);
+                    movers.push(object.transform.position);
+                }
+                return out;
+            });
+            await game.ready();
+            let t = 0;
+            return {
+                game,
+                tick() {
+                    t++;
+                    camera.position = { x: (t * 2) % 1100, y: 0 };
+                    for (let i = 0; i < movers.length; i++) movers[i].x = (movers[i].x + 1) % 2400;
+                },
+            };
+        },
+    },
+
+    "lod-10k": lodScene(true),
+    "lod-10k-off": lodScene(false),
+
     "skinned-16": {
-        description: "16 skinned characters of 5,000 to 10,000 triangles with 60 bones",
-        pending: "A-03 (skeleton and GPU skinning)",
+        description:
+            "16 skinned characters of 7,680 triangles with 60 bones, each playing its own clip",
+        objects: 16,
+        async build(B) {
+            const count = this.objects;
+            const BONES = 60;
+            const SIDES = 32;
+            const RINGS = 121;
+            const game = createGame(B, "3d", 64);
+            const skeleton = B.BrioSkeleton.create(
+                "skl_worm",
+                Array.from({ length: BONES }, (_, i) => ({
+                    name: `b${i}`,
+                    parent: i > 0 ? `b${i - 1}` : undefined,
+                    position: [0, i > 0 ? 0.05 : 0, 0],
+                })),
+            );
+            const skin = B.BrioSkin.fromRestPose("skin_worm", skeleton);
+            const vertices = RINGS * SIDES;
+            const positions = new Float32Array(vertices * 3);
+            const normals = new Float32Array(vertices * 3);
+            const joints = new Uint16Array(vertices * 4);
+            const weights = new Float32Array(vertices * 4);
+            const indices = [];
+            for (let r = 0; r < RINGS; r++) {
+                const at = (r / (RINGS - 1)) * (BONES - 1);
+                const bone = Math.min(BONES - 2, Math.floor(at));
+                for (let k = 0; k < SIDES; k++) {
+                    const v = r * SIDES + k;
+                    const angle = (k / SIDES) * Math.PI * 2;
+                    positions.set([Math.cos(angle) * 0.3, at * 0.05, Math.sin(angle) * 0.3], v * 3);
+                    normals.set([Math.cos(angle), 0, Math.sin(angle)], v * 3);
+                    joints.set([bone, bone + 1, 0, 0], v * 4);
+                    weights.set([1 - (at - bone), at - bone, 0, 0], v * 4);
+                    if (r + 1 === RINGS) continue;
+                    const next = r * SIDES + ((k + 1) % SIDES);
+                    indices.push(v, v + SIDES, next, next, v + SIDES, next + SIDES);
+                }
+            }
+            const uvs = new Float32Array(vertices * 2);
+            const mesh = new B.BrioMesh(
+                "mesh_worm",
+                positions,
+                normals,
+                uvs,
+                new Uint16Array(indices),
+                joints,
+                weights,
+            );
+            const clip = new B.BrioAnimationClip("sway");
+            for (let i = 1; i < BONES; i++) {
+                const keys = [-0.02, 0.02, -0.02].flatMap((a) => [0, 0, Math.sin(a), Math.cos(a)]);
+                clip.rotation(`b${i}`, [0, 0.8, 1.6], keys);
+            }
+            game.preload(() => [mesh, new B.BrioMaterial("mat_worm", { color: "#d08a55" })]);
+            game.load(() => {
+                const out = [
+                    new B.BrioCamera3D("cam", {
+                        position: { x: 0, y: 4, z: 12 },
+                        target: { x: 0, y: 1.5, z: 0 },
+                        aspect: WIDTH / HEIGHT,
+                    }),
+                    new B.BrioLight("sun", "directional"),
+                ];
+                for (let i = 0; i < count; i++) {
+                    const pose = new B.BrioPose(skeleton);
+                    const object = new B.BrioSkinnedMesh(
+                        `worm_${i}`,
+                        "mesh_worm",
+                        "mat_worm",
+                        pose,
+                        skin,
+                    );
+                    object.transform.position = { x: (i % 8) * 1.4 - 4.9, y: 0, z: i < 8 ? 0 : -2 };
+                    object.animator = new B.BrioAnimator(object, pose, [clip]);
+                    object.animator.speed = 0.8 + i * 0.03;
+                    object.animator.play("sway");
+                    out.push(object);
+                }
+                return out;
+            });
+            await game.ready();
+            return { game, tick() {} };
+        },
     },
 
     "post-processed": {
