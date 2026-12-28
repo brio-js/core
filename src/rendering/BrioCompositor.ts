@@ -10,6 +10,7 @@ import { ECSWorld } from "../ecs/ECSWorld";
 import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import { BrioInstancedMesh, CELL_IN_VIEW, CELL_SHADOW } from "../objects/BrioInstancedMesh";
+import { BrioSkinnedMesh, type MeshBounds } from "../objects/BrioSkinnedMesh";
 import { BrioObject3D } from "../objects/BrioObject3D";
 import { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
@@ -23,7 +24,7 @@ import {
     type SpriteDraw,
 } from "./contracts/RenderBackend";
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
-import { RenderSubmission } from "./gpu/RenderSubmission";
+import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 import { buildLightingEnvironment, createLightingEnvironment } from "./lighting";
 import { drawTileMaps } from "./BrioTileMapRenderer";
@@ -128,18 +129,9 @@ export interface CompositorStats {
  */
 export const MAX_SPRITE_RUNS_PER_FRAME = 16;
 
-/** Local bounds of a mesh: sphere (center and radius) and box, in mesh space. */
-interface MeshBounds {
-    x: number;
-    y: number;
-    z: number;
-    radius: number;
-    minX: number;
-    minY: number;
-    minZ: number;
-    maxX: number;
-    maxY: number;
-    maxZ: number;
+/** Joint matrices `obj` draws `mesh` with, `undefined` when either is rigid. */
+function skinOf(obj: BrioObject3D, mesh: BrioMesh): SubmittedSkin | undefined {
+    return obj instanceof BrioSkinnedMesh && mesh.joints ? obj.submittedSkin() : undefined;
 }
 
 /** Corner indices (bit 0: x, bit 1: y, bit 2: z) joined by the 12 edges of a box. */
@@ -223,11 +215,10 @@ export class BrioCompositor {
     #debug: CompositorDebugOptions | undefined;
     /** Bounding spheres of meshes, computed once per mesh (positions are treated as immutable). */
     readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds>();
-    /** World-space sphere center reused by the culling test. */
-    readonly #cullCenter = { x: 0, y: 0, z: 0 };
-    /** World-space sphere radius of the culling test (a field: a returned double would be boxed per call). */
-    #cullRadius = 0;
-    /** Scratch sphere `(x, y, z, radius)` for the shadow box and cell tests. */
+    /**
+     * World-space sphere `(x, y, z, radius)` of the culling, shadow box and cell tests. A typed array: the numbers of
+     * an object or of a return value may be boxed, once per object and frame.
+     */
     readonly #sphere = new Float64Array(4);
     /** Whether culled casters of the current pass are tested against the shadow light's box. */
     #shadowCulling = false;
@@ -990,7 +981,7 @@ export class BrioCompositor {
             const obj = this.#boundsQueue[q];
             if (!obj) continue;
             const mesh = this.#meshes.byId(obj.meshId);
-            const bounds = mesh ? this.#meshBounds.get(mesh) : undefined;
+            const bounds = mesh ? this.#boundsOf(obj, mesh) : undefined;
             if (!bounds || bounds.radius < 0) continue;
             const w = obj.transform.frameWorldMatrix;
             for (let c = 0; c < 8; c++) {
@@ -1030,7 +1021,7 @@ export class BrioCompositor {
                 const world = obj.transform.frameWorldMatrix;
                 if (obj instanceof BrioInstancedMesh) {
                     this.#renderInstanced(obj, mesh, world, opacity, camera);
-                } else if (this.#isMeshVisible(mesh, world, camera)) {
+                } else if (this.#isMeshVisible(obj, mesh, world, camera)) {
                     // The debug box outlines the mesh at the object
                     if (this.#debug?.showBounds3D) this.#boundsQueue[this.#boundsCount++] = obj;
                     this.#submission.add(
@@ -1041,6 +1032,8 @@ export class BrioCompositor {
                         (obj.castShadow ? SHADOW_CAST : 0) |
                             (obj.receiveShadow ? SHADOW_RECEIVE : 0),
                         false,
+                        undefined,
+                        skinOf(obj, mesh),
                     );
                     this.#stats.objects3DDrawn++;
                 } else {
@@ -1084,12 +1077,7 @@ export class BrioCompositor {
         opacity: number,
         camera: BrioCamera3D,
     ): void {
-        let bounds = this.#meshBounds.get(mesh);
-        if (!bounds) {
-            bounds = BrioCompositor.#computeMeshBounds(mesh);
-            this.#meshBounds.set(mesh, bounds);
-        }
-        obj.updateInstances(world, bounds);
+        obj.updateInstances(world, this.#localBounds(mesh));
         const cells = obj.cellCount;
         // Nothing to draw or cast
         if (cells === 0) return;
@@ -1246,14 +1234,10 @@ export class BrioCompositor {
         const material = this.#materials.byId(obj.materialId) ?? this.#defaultMaterial;
         // Transparent and wireframe items never cast, as in the visible path
         if (material.wireframe || material.opacity * opacity < 1) return;
-        if (!this.#worldSphere(mesh, world)) return;
-        const sphere = this.#sphere;
-        sphere[0] = this.#cullCenter.x;
-        sphere[1] = this.#cullCenter.y;
-        sphere[2] = this.#cullCenter.z;
-        sphere[3] = this.#cullRadius;
-        if (!this.#reachesShadowBox(sphere, 0)) return;
-        this.#submission.add(mesh, material, world, 1, SHADOW_CAST, true);
+        if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return;
+        if (!this.#reachesShadowBox(this.#sphere, 0)) return;
+        const skin = skinOf(obj, mesh);
+        this.#submission.add(mesh, material, world, 1, SHADOW_CAST, true, undefined, skin);
         this.#stats.objects3DShadowOnly++;
     }
 
@@ -1275,26 +1259,21 @@ export class BrioCompositor {
     }
 
     /** Tests the world-space bounding sphere of `mesh` (placed by `world`) against the camera frustum. */
-    #isMeshVisible(mesh: BrioMesh, world: Mat4, camera: BrioCamera3D): boolean {
-        if (!this.#worldSphere(mesh, world)) return true;
-        return camera.isSphereInFrustum(this.#cullCenter, this.#cullRadius);
+    #isMeshVisible(obj: BrioObject3D, mesh: BrioMesh, world: Mat4, camera: BrioCamera3D): boolean {
+        if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return true;
+        return BrioCompositor.#sphereInView(camera.frustumPlanes, this.#sphere, 0);
     }
 
     /**
-     * Writes the world-space bounding sphere of `mesh` (placed by `world`) into `#cullCenter` and `#cullRadius`.
+     * Writes the world-space bounding sphere `bounds` (placed by `world`) into `#sphere`.
      * Returns `false` for meshes without vertices, which are never culled.
      */
-    #worldSphere(mesh: BrioMesh, world: Mat4): boolean {
-        let bounds = this.#meshBounds.get(mesh);
-        if (!bounds) {
-            bounds = BrioCompositor.#computeMeshBounds(mesh);
-            this.#meshBounds.set(mesh, bounds);
-        }
+    #worldSphere(bounds: Readonly<MeshBounds>, world: Mat4): boolean {
         if (bounds.radius < 0) return false;
-        const c = this.#cullCenter;
-        c.x = world[0] * bounds.x + world[4] * bounds.y + world[8] * bounds.z + world[12];
-        c.y = world[1] * bounds.x + world[5] * bounds.y + world[9] * bounds.z + world[13];
-        c.z = world[2] * bounds.x + world[6] * bounds.y + world[10] * bounds.z + world[14];
+        const c = this.#sphere;
+        c[0] = world[0] * bounds.x + world[4] * bounds.y + world[8] * bounds.z + world[12];
+        c[1] = world[1] * bounds.x + world[5] * bounds.y + world[9] * bounds.z + world[13];
+        c[2] = world[2] * bounds.x + world[6] * bounds.y + world[10] * bounds.z + world[14];
         // Stretch of the sphere: the largest column length when the columns are orthogonal (rotation and scale),
         // else the Frobenius norm, an upper bound under shear (a non-uniformly scaled parent over a rotated child)
         const sx = world[0] * world[0] + world[1] * world[1] + world[2] * world[2];
@@ -1307,8 +1286,25 @@ export class BrioCompositor {
         const tolerance = 1e-6 * sum * sum;
         const orthogonal =
             dxy * dxy <= tolerance && dxz * dxz <= tolerance && dyz * dyz <= tolerance;
-        this.#cullRadius = bounds.radius * Math.sqrt(orthogonal ? Math.max(sx, sy, sz) : sum);
+        c[3] = bounds.radius * Math.sqrt(orthogonal ? Math.max(sx, sy, sz) : sum);
         return true;
+    }
+
+    /** Local bounding sphere of `mesh`, measured on its first use. */
+    #localBounds(mesh: BrioMesh): MeshBounds {
+        let bounds = this.#meshBounds.get(mesh);
+        if (!bounds) {
+            bounds = BrioCompositor.#computeMeshBounds(mesh);
+            this.#meshBounds.set(mesh, bounds);
+        }
+        return bounds;
+    }
+
+    /** Bounding sphere of what `obj` draws, relative to it: of the current pose for a skinned mesh. */
+    #boundsOf(obj: BrioObject3D, mesh: BrioMesh): Readonly<MeshBounds> {
+        return obj instanceof BrioSkinnedMesh && mesh.joints
+            ? obj.posedBounds(mesh)
+            : this.#localBounds(mesh);
     }
 
     /** Bounding sphere around the box center of `mesh` (`radius < 0` for meshes without vertices: never culled). */

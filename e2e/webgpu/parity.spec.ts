@@ -26,6 +26,7 @@ const SCENES = [
     "custom-shader",
     "bare-mesh",
     "instances",
+    "skinning",
     "split",
     "split-odd",
     "fog-linear",
@@ -101,7 +102,7 @@ for (const scene of SCENES) {
     });
 }
 
-for (const scene of ["standard", "texture", "shadow", "instances", "custom-shader"]) {
+for (const scene of ["standard", "texture", "shadow", "instances", "skinning", "custom-shader"]) {
     test(`${scene}: a compatibility-level device draws the same`, async ({ page }, info) => {
         const result = await compareScene(page, info, scene, "compatibility");
         expect(result.off8 / result.pixels).toBeLessThan(0.025);

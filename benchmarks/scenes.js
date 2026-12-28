@@ -436,8 +436,90 @@ export const SCENES = {
     },
 
     "skinned-16": {
-        description: "16 skinned characters of 5,000 to 10,000 triangles with 60 bones",
-        pending: "A-03 (skeleton and GPU skinning)",
+        description:
+            "16 skinned characters of 7,680 triangles with 60 bones, each playing its own clip",
+        objects: 16,
+        async build(B) {
+            const count = this.objects;
+            const BONES = 60;
+            const SIDES = 32;
+            const RINGS = 121;
+            const game = createGame(B, "3d", 64);
+            const skeleton = B.BrioSkeleton.create(
+                "skl_worm",
+                Array.from({ length: BONES }, (_, i) => ({
+                    name: `b${i}`,
+                    parent: i > 0 ? `b${i - 1}` : undefined,
+                    position: [0, i > 0 ? 0.05 : 0, 0],
+                })),
+            );
+            const skin = B.BrioSkin.fromRestPose("skin_worm", skeleton);
+            const vertices = RINGS * SIDES;
+            const positions = new Float32Array(vertices * 3);
+            const normals = new Float32Array(vertices * 3);
+            const joints = new Uint16Array(vertices * 4);
+            const weights = new Float32Array(vertices * 4);
+            const indices = [];
+            for (let r = 0; r < RINGS; r++) {
+                const at = (r / (RINGS - 1)) * (BONES - 1);
+                const bone = Math.min(BONES - 2, Math.floor(at));
+                for (let k = 0; k < SIDES; k++) {
+                    const v = r * SIDES + k;
+                    const angle = (k / SIDES) * Math.PI * 2;
+                    positions.set([Math.cos(angle) * 0.3, at * 0.05, Math.sin(angle) * 0.3], v * 3);
+                    normals.set([Math.cos(angle), 0, Math.sin(angle)], v * 3);
+                    joints.set([bone, bone + 1, 0, 0], v * 4);
+                    weights.set([1 - (at - bone), at - bone, 0, 0], v * 4);
+                    if (r + 1 === RINGS) continue;
+                    const next = r * SIDES + ((k + 1) % SIDES);
+                    indices.push(v, v + SIDES, next, next, v + SIDES, next + SIDES);
+                }
+            }
+            const uvs = new Float32Array(vertices * 2);
+            const mesh = new B.BrioMesh(
+                "mesh_worm",
+                positions,
+                normals,
+                uvs,
+                new Uint16Array(indices),
+                joints,
+                weights,
+            );
+            const clip = new B.BrioAnimationClip("sway");
+            for (let i = 1; i < BONES; i++) {
+                const keys = [-0.02, 0.02, -0.02].flatMap((a) => [0, 0, Math.sin(a), Math.cos(a)]);
+                clip.rotation(`b${i}`, [0, 0.8, 1.6], keys);
+            }
+            game.preload(() => [mesh, new B.BrioMaterial("mat_worm", { color: "#d08a55" })]);
+            game.load(() => {
+                const out = [
+                    new B.BrioCamera3D("cam", {
+                        position: { x: 0, y: 4, z: 12 },
+                        target: { x: 0, y: 1.5, z: 0 },
+                        aspect: WIDTH / HEIGHT,
+                    }),
+                    new B.BrioLight("sun", "directional"),
+                ];
+                for (let i = 0; i < count; i++) {
+                    const pose = new B.BrioPose(skeleton);
+                    const object = new B.BrioSkinnedMesh(
+                        `worm_${i}`,
+                        "mesh_worm",
+                        "mat_worm",
+                        pose,
+                        skin,
+                    );
+                    object.transform.position = { x: (i % 8) * 1.4 - 4.9, y: 0, z: i < 8 ? 0 : -2 };
+                    object.animator = new B.BrioAnimator(object, pose, [clip]);
+                    object.animator.speed = 0.8 + i * 0.03;
+                    object.animator.play("sway");
+                    out.push(object);
+                }
+                return out;
+            });
+            await game.ready();
+            return { game, tick() {} };
+        },
     },
 
     "post-processed": {

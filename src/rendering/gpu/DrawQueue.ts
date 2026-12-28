@@ -4,9 +4,10 @@ import type { BrioShader } from "../../assets/BrioShader";
 import type { Mat4 } from "../../math/index";
 import { SHADOW_CAST, SHADOW_RECEIVE } from "../contracts/RenderBackend";
 import { MAX_INSTANCES_PER_DRAW } from "./InstancePacking";
-import { FEATURE_LIT, FEATURE_SHADOW, materialFeatures } from "./MaterialFeatures";
+import { FEATURE_LIT, FEATURE_SHADOW, FEATURE_SKINNED, materialFeatures } from "./MaterialFeatures";
 import { packStateKey, RenderList, type RenderItem } from "./RenderList";
-import type { RenderSubmission, SubmittedInstances } from "./RenderSubmission";
+import type { RenderSubmission, SubmittedInstances, SubmittedSkin } from "./RenderSubmission";
+import { SkinPalette } from "./SkinPalette";
 
 /** One queued draw of a pass, sorted by the render list. @internal */
 export interface DrawItem extends RenderItem {
@@ -25,6 +26,8 @@ export interface DrawItem extends RenderItem {
     shader: BrioShader | undefined;
     /** Instances of a `BrioInstancedMesh` draw (`SubmittedDraw.instances`); never merged with other items. */
     instances: SubmittedInstances | undefined;
+    /** First joint matrix of the item in `DrawQueue.skins`, `-1` for a rigid one. */
+    skinBase: number;
 }
 
 /** What a queue asks its backend while it reads a submission. @internal */
@@ -33,6 +36,8 @@ export interface DrawQueueSource {
     mapFeatures(material: BrioMaterial): number;
     /** The custom shader of the material that this backend can run, if any. */
     shaderOf(material: BrioMaterial): BrioShader | undefined;
+    /** Called once when a pass has more joints than the device can hold: the skins that do not fit draw unbent. */
+    onSkinsFull(joints: number): void;
 }
 
 /** What a pooled draw item holds before its first use: an empty mesh and a default material, never drawn. */
@@ -61,6 +66,7 @@ function createDrawItem(): DrawItem {
         shadowOnly: false,
         shader: undefined,
         instances: undefined,
+        skinBase: -1,
     };
 }
 
@@ -76,6 +82,8 @@ export class DrawQueue {
     public readonly list = new RenderList<DrawItem>(createDrawItem);
     /** Whether runs of items sharing mesh, material and program merge (`RenderBackend.autoInstancing`). */
     public autoInstancing: boolean = true;
+    /** Joint matrices of the skinned draws of the pass. */
+    public readonly skins: SkinPalette;
     readonly #source: DrawQueueSource;
     readonly #materialIds = new WeakMap<BrioMaterial, number>();
     #nextMaterialId: number = 1;
@@ -88,6 +96,7 @@ export class DrawQueue {
     /** @param source The backend that draws the queue */
     public constructor(source: DrawQueueSource) {
         this.#source = source;
+        this.skins = new SkinPalette((joints) => source.onSkinsFull(joints));
     }
 
     /**
@@ -108,7 +117,8 @@ export class DrawQueue {
         for (let i = 0; i < submission.count; i++) {
             const draw = draws[i];
             if (draw.shadowOnly) {
-                if (shadows) this.addCaster(draw.mesh, draw.material, draw.world, draw.instances);
+                if (!shadows) continue;
+                this.addCaster(draw.mesh, draw.material, draw.world, draw.instances, draw.skin);
             } else {
                 this.add(
                     draw.mesh,
@@ -120,6 +130,7 @@ export class DrawQueue {
                     at,
                     shadows,
                     draw.instances,
+                    draw.skin,
                 );
             }
         }
@@ -136,6 +147,7 @@ export class DrawQueue {
         at: number,
         shadows: boolean,
         instances?: SubmittedInstances,
+        skin?: SubmittedSkin,
     ): void {
         if (mesh.indices.length === 0 || opacity <= 0) return;
         if (instances && instances.count === 0) return;
@@ -145,6 +157,8 @@ export class DrawQueue {
         item.material = material;
         item.world.set(worldMatrix);
         item.features = materialFeatures(material, this.#source.mapFeatures(material));
+        item.skinBase = this.#skinBase(mesh, skin);
+        if (item.skinBase >= 0) item.features |= FEATURE_SKINNED;
         // Without instancing the list keeps its former order (state, then front-to-back across meshes). A set of
         // instances (key 0) sorts ahead of the single items of its state, so it never splits their runs
         item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
@@ -179,6 +193,7 @@ export class DrawQueue {
         material: BrioMaterial,
         worldMatrix: Mat4,
         instances?: SubmittedInstances,
+        skin?: SubmittedSkin,
     ): void {
         if (mesh.indices.length === 0 || material.wireframe) return;
         if (instances && instances.count === 0) return;
@@ -187,6 +202,7 @@ export class DrawQueue {
         item.material = material;
         item.world.set(worldMatrix);
         item.features = 0;
+        item.skinBase = this.#skinBase(mesh, skin);
         item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
         item.depth = 0;
         item.opacity = 1;
@@ -245,6 +261,7 @@ export class DrawQueue {
                 !next.castsShadow ||
                 next.instances ||
                 next.mesh !== item.mesh ||
+                next.skinBase < 0 !== item.skinBase < 0 ||
                 next.material.wireframe ||
                 next.material.doubleSided !== item.material.doubleSided
             ) {
@@ -275,6 +292,12 @@ export class DrawQueue {
             for (let i = 0; i < list.transparentCount; i++) transparent[i].instances = undefined;
         }
         list.reset();
+        this.skins.reset();
+    }
+
+    /** Place of `skin` in `skins`; `-1` without one, or for a mesh that does not name joints. */
+    #skinBase(mesh: BrioMesh, skin: SubmittedSkin | undefined): number {
+        return skin && mesh.joints && mesh.weights ? this.skins.assign(skin) : -1;
     }
 
     #meshId(mesh: BrioMesh): number {

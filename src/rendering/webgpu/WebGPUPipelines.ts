@@ -1,6 +1,7 @@
 import type { BrioShader } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
-import { FEATURE_KEY_SPAN } from "../gpu/MaterialFeatures";
+import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
+import { FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
 import {
     buildWgslSources,
@@ -9,6 +10,7 @@ import {
     FEATURE_TINT,
     FILL_WGSL,
     parameterLayout,
+    SKINNED_DEPTH_WGSL,
     type ParameterField,
     type WgslSources,
 } from "./WebGPUShaders";
@@ -86,6 +88,23 @@ const TINT_LAYOUT: GPUVertexBufferLayout = {
     stepMode: "instance",
     attributes: [{ shaderLocation: 10, offset: 0, format: "float32x3" }],
 };
+/** Buffers of a skinned draw after the one of the tints: joint numbers and weights. */
+const SKIN_LAYOUTS: readonly GPUVertexBufferLayout[] = [
+    { arrayStride: 8, attributes: [{ shaderLocation: 11, offset: 0, format: "uint16x4" }] },
+    { arrayStride: 16, attributes: [{ shaderLocation: 12, offset: 0, format: "float32x4" }] },
+];
+
+/** `layout` with the first joint matrix of the skin after the matrices, for skinned draws. */
+function skinnedInstances(layout: GPUVertexBufferLayout): GPUVertexBufferLayout {
+    return {
+        ...layout,
+        arrayStride: SKINNED_INSTANCE_FLOATS * 4,
+        attributes: [
+            ...layout.attributes,
+            { shaderLocation: 13, offset: INSTANCE_FLOATS * 4, format: "float32" },
+        ],
+    };
+}
 /** Premultiplied "over" blending. @internal */
 export const PREMULTIPLIED_BLEND: GPUBlendState = {
     color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
@@ -114,9 +133,13 @@ export class WebGPUPipelines {
     public readonly materialLayout: GPUBindGroupLayout;
     /** One uniform range. */
     public readonly uniformLayout: GPUBindGroupLayout;
+    /** Joint matrices of skinned draws. */
+    public readonly bonesLayout: GPUBindGroupLayout;
     readonly #device: GPUDevice;
     readonly #drawLayout: GPUPipelineLayout;
+    readonly #skinnedDrawLayout: GPUPipelineLayout;
     readonly #uniformPipelineLayout: GPUPipelineLayout;
+    readonly #skinnedDepthLayout: GPUPipelineLayout;
     /** Variants by feature bits plus `FEATURE_KEY_SPAN` times the shader id. */
     readonly #variants = new Map<number, ShaderVariant>();
     readonly #shaderVersions = new Map<number, number>();
@@ -152,12 +175,17 @@ export class WebGPUPipelines {
         this.uniformLayout = device.createBindGroupLayout({
             entries: [uniform(0, VERTEX | FRAGMENT)],
         });
-        this.#drawLayout = device.createPipelineLayout({
-            bindGroupLayouts: [this.frameLayout, this.materialLayout],
+        this.bonesLayout = device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: VERTEX, texture: { sampleType: "unfilterable-float" } },
+            ],
         });
-        this.#uniformPipelineLayout = device.createPipelineLayout({
-            bindGroupLayouts: [this.uniformLayout],
-        });
+        const layout = (...bindGroupLayouts: GPUBindGroupLayout[]): GPUPipelineLayout =>
+            device.createPipelineLayout({ bindGroupLayouts });
+        this.#drawLayout = layout(this.frameLayout, this.materialLayout);
+        this.#skinnedDrawLayout = layout(this.frameLayout, this.materialLayout, this.bonesLayout);
+        this.#uniformPipelineLayout = layout(this.uniformLayout);
+        this.#skinnedDepthLayout = layout(this.uniformLayout, this.bonesLayout);
     }
 
     /** Pipelines created so far. */
@@ -288,11 +316,17 @@ export class WebGPUPipelines {
     #createPipeline(variant: ShaderVariant, state: number, target: PassTarget): GPURenderPipeline {
         const device = this.#device;
         const transparent = (state & STATE_TRANSPARENT) !== 0;
-        const buffers = [...VERTEX_LAYOUT, INSTANCE_LAYOUT];
+        const skinned = (variant.features & FEATURE_SKINNED) !== 0;
+        const buffers: (GPUVertexBufferLayout | null)[] = [
+            ...VERTEX_LAYOUT,
+            skinned ? skinnedInstances(INSTANCE_LAYOUT) : INSTANCE_LAYOUT,
+        ];
         if (variant.features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
+        else if (skinned) buffers.push(null);
+        if (skinned) buffers.push(...SKIN_LAYOUTS);
         device.pushErrorScope("validation");
         const pipeline = device.createRenderPipeline({
-            layout: this.#drawLayout,
+            layout: skinned ? this.#skinnedDrawLayout : this.#drawLayout,
             vertex: { module: variant.vertex, buffers },
             fragment: {
                 module: variant.fragment,
@@ -356,20 +390,33 @@ export class WebGPUPipelines {
         );
     }
 
-    /** The depth-only pipeline of the shadow pass (`STATE_MIRRORED` and `STATE_CULL` bits). */
-    public shadowPipeline(state: number): GPURenderPipeline {
-        let pipeline = this.#shadowPipelines[state];
+    /**
+     * The depth-only pipeline of the shadow pass.
+     *
+     * @param state `STATE_MIRRORED` and `STATE_CULL` bits
+     * @param skinned Whether the casters follow joint matrices
+     */
+    public shadowPipeline(state: number, skinned: boolean): GPURenderPipeline {
+        const key = skinned ? state + STATE_SPAN : state;
+        let pipeline = this.#shadowPipelines[key];
         if (!pipeline) {
+            const instances = { ...INSTANCE_LAYOUT, attributes: WORLD_ATTRIBUTES };
             pipeline = this.#device.createRenderPipeline({
-                layout: this.#uniformPipelineLayout,
+                layout: skinned ? this.#skinnedDepthLayout : this.#uniformPipelineLayout,
                 vertex: {
-                    module: this.#device.createShaderModule({ code: DEPTH_WGSL }),
-                    buffers: [
-                        VERTEX_LAYOUT[0],
-                        null,
-                        null,
-                        { ...INSTANCE_LAYOUT, attributes: WORLD_ATTRIBUTES },
-                    ],
+                    module: this.#device.createShaderModule({
+                        code: skinned ? SKINNED_DEPTH_WGSL : DEPTH_WGSL,
+                    }),
+                    buffers: skinned
+                        ? [
+                              VERTEX_LAYOUT[0],
+                              null,
+                              null,
+                              skinnedInstances(instances),
+                              null,
+                              ...SKIN_LAYOUTS,
+                          ]
+                        : [VERTEX_LAYOUT[0], null, null, instances],
                 },
                 primitive: primitiveOf(state),
                 depthStencil: {
@@ -380,7 +427,7 @@ export class WebGPUPipelines {
                     depthBiasSlopeScale: SHADOW_SLOPE_BIAS,
                 },
             });
-            this.#shadowPipelines[state] = pipeline;
+            this.#shadowPipelines[key] = pipeline;
             this.#count++;
         }
         return pipeline;

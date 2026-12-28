@@ -33,7 +33,7 @@ Last updated: 2026-12-21 (v0.4.0).
 | Scenes               | `game.setScene()` for a scene with `preload()` / `load()` completes asynchronously.                                                                                                                                                  | `await game.ready()` before touching the scene content.                                                                                     |
 | Packaging            | ESM only: `require("@brio-js/core")` from CommonJS fails.                                                                                                                                                                            | Use `import` (or `await import("@brio-js/core")` from CommonJS).                                                                            |
 | Bundle size          | The 3D backends and model loaders are split out, but `BrioGame` still references the 3D object, camera and math classes, so a 2D-only game bundles about 164 kB minified (48 kB gzip; the backends and loaders add 29 kB on demand). | None yet; see "Before 1.0".                                                                                                                 |
-| glTF                 | Skinned meshes render in their bind pose; animations are ignored.                                                                                                                                                                    | Bake animations or use static meshes.                                                                                                       |
+| glTF                 | Morph targets are ignored (a warning is recorded in `model.warnings`).                                                                                                                                                               | Bake the shapes into bones.                                                                                                                  |
 
 ## Before 1.0
 
@@ -59,7 +59,7 @@ Last updated: 2026-12-21 (v0.4.0).
 ## Later
 
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
-- glTF skinning and animation (`BrioAnimator3D`) and animation state machines.
+- Animation state machines and blend spaces (skeletons, clips and `BrioAnimator` are on `develop`).
 - Mesh colliders and joints (P-04).
 - Particles and scene transitions.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring

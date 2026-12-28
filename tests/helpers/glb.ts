@@ -15,6 +15,7 @@ type GLTFArrayKey =
     | "nodes"
     | "scenes"
     | "skins"
+    | "animations"
     | "materials"
     | "meshes"
     | "textures"
@@ -87,4 +88,87 @@ export function packBuffers(parts: ArrayBufferView[]): {
         bin.set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength), views[i].byteOffset);
     });
     return { bin, views };
+}
+
+/**
+ * A two-bone strip along +Y: bone `Root` at the origin and `Tip` one unit up, a quad strip of 6 vertices (rows at
+ * y = 0, 1, 2) whose lower rows follow `Root` and the upper one `Tip`, and a one-second clip `Bend` that turns `Tip` by
+ * 90 degrees around Z (with a `Root` lift of 2 at the end).
+ */
+export function buildSkinnedGLB(): ArrayBuffer {
+    const positions = new Float32Array([
+        -0.25, 0, 0, 0.25, 0, 0, -0.25, 1, 0, 0.25, 1, 0, -0.25, 2, 0, 0.25, 2, 0,
+    ]);
+    const joints = new Uint8Array(24);
+    const weights = new Float32Array(24);
+    for (let v = 0; v < 6; v++) {
+        // The second influence is empty and names a joint that does not exist
+        joints[v * 4] = v >= 4 ? 1 : 0;
+        joints[v * 4 + 1] = 9;
+        weights[v * 4] = 1;
+    }
+    const indices = new Uint16Array([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+    const inverse = new Float32Array([
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1,
+        0, 1,
+    ]);
+    const times = new Float32Array([0, 1]);
+    const turn = new Float32Array([0, 0, 0, 1, 0, 0, Math.SQRT1_2, Math.SQRT1_2]);
+    const lift = new Float32Array([0, 0, 0, 0, 2, 0]);
+    const { bin, views } = packBuffers([
+        positions,
+        joints,
+        weights,
+        indices,
+        inverse,
+        times,
+        turn,
+        lift,
+    ]);
+    const json: GLTFFixture = {
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: bin.byteLength }],
+        bufferViews: views,
+        accessors: [
+            { bufferView: 0, componentType: 5126, count: 6, type: "VEC3" },
+            { bufferView: 1, componentType: 5121, count: 6, type: "VEC4" },
+            { bufferView: 2, componentType: 5126, count: 6, type: "VEC4" },
+            { bufferView: 3, componentType: 5123, count: 12, type: "SCALAR" },
+            { bufferView: 4, componentType: 5126, count: 2, type: "MAT4" },
+            { bufferView: 5, componentType: 5126, count: 2, type: "SCALAR" },
+            { bufferView: 6, componentType: 5126, count: 2, type: "VEC4" },
+            { bufferView: 7, componentType: 5126, count: 2, type: "VEC3" },
+        ],
+        meshes: [
+            {
+                name: "Strip",
+                primitives: [
+                    { attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2 }, indices: 3 },
+                ],
+            },
+        ],
+        skins: [{ name: "StripSkin", joints: [2, 3], inverseBindMatrices: 4 }],
+        nodes: [
+            { name: "Armature", children: [1, 2] },
+            { name: "Strip", mesh: 0, skin: 0, translation: [50, 0, 0] },
+            { name: "Root", children: [3] },
+            { name: "Tip", translation: [0, 1, 0] },
+        ],
+        scenes: [{ nodes: [0] }],
+        animations: [
+            {
+                name: "Bend",
+                channels: [
+                    { sampler: 0, target: { node: 3, path: "rotation" } },
+                    { sampler: 1, target: { node: 2, path: "translation" } },
+                    { sampler: 1, target: { node: 1, path: "weights" } },
+                ],
+                samplers: [
+                    { input: 5, output: 6 },
+                    { input: 5, output: 7, interpolation: "LINEAR" },
+                ],
+            },
+        ],
+    };
+    return buildGLB(json, bin);
 }

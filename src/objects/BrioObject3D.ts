@@ -1,3 +1,5 @@
+import type { BrioAnimator, BrioAnimatorState } from "../animation/BrioAnimator";
+import type { BrioPose } from "../animation/BrioSkeleton";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
     type ComponentStorage,
@@ -54,6 +56,8 @@ export interface BrioObject3DState {
     readonly collision: Collision3DType | undefined;
     /** The rigid body and its gravity, or `undefined` without one (its other values live in the ECS slot). */
     readonly body?: BrioRigidBodyState;
+    /** What the animator plays, or `undefined` without one. */
+    readonly animator?: BrioAnimatorState;
     /** Child parts at capture time. */
     readonly children: readonly BrioObject3D[];
 }
@@ -69,6 +73,18 @@ function copyCollision3D(collision: Collision3DType | undefined): Collision3DTyp
         size: { x: collision.size.x, y: collision.size.y, z: collision.size.z },
         ...(collision.groups !== undefined ? { groups: collision.groups } : {}),
     };
+}
+
+/** Maps every part under `source` to the part at the same place under `copy`. */
+function pairParts(
+    source: BrioObject3D,
+    copy: BrioObject3D,
+    out: Map<BrioObject3D, BrioObject3D>,
+): void {
+    out.set(source, copy);
+    for (let i = 0; i < source.children.length; i++) {
+        pairParts(source.children[i], copy.children[i], out);
+    }
 }
 
 /**
@@ -204,6 +220,38 @@ export class BrioObject3D implements VisualSlotOwner {
     public entityGeneration: number = 0;
     /** Optional 3D collider configuration. */
     public collision?: Collision3DType;
+    /**
+     * Plays the skeletal clips of a character whose root is this object. `BrioModel.instantiate()` sets it for models
+     * with a skeleton; the game advances it while the object is registered with the game or the active scene.
+     */
+    public get animator(): BrioAnimator | undefined {
+        return this.#animator;
+    }
+    public set animator(animator: BrioAnimator | undefined) {
+        this.#animator = animator;
+        if (animator) BrioObject3D.#anyAnimator = true;
+    }
+
+    #animator: BrioAnimator | undefined;
+    /** Whether any object ever had an animator: games without characters skip `updateAnimators()`. */
+    static #anyAnimator = false;
+
+    /**
+     * Advances the animators of `mode` on this object and its parts, however deep (a rider attached to a horse).
+     * `"all"` stands for both modes, for a game that runs no fixed steps.
+     *
+     * @internal
+     */
+    public updateAnimators(deltaTime: number, mode: "update" | "fixed" | "all"): void {
+        if (!BrioObject3D.#anyAnimator) return;
+        const animator = this.#animator;
+        if (animator && animator.updateMode !== "manual") {
+            if (mode === "all" || animator.updateMode === mode) animator.update(deltaTime);
+        }
+        for (let i = 0; i < this.#children.length; i++) {
+            this.#children[i].updateAnimators(deltaTime, mode);
+        }
+    }
 
     #body: BrioRigidBody | undefined;
     /** Storage and slot the transform is bound to, so a body attached later binds to the same slot. */
@@ -443,8 +491,24 @@ export class BrioObject3D implements VisualSlotOwner {
                 : child.#name;
             copy.addChild(BrioObject3D.clone(child, childName));
         }
+        const animator = source.animator;
+        if (animator) {
+            const twins = new Map<BrioObject3D, BrioObject3D>();
+            pairParts(source, copy, twins);
+            const own = animator.cloneFor(copy, (object) => twins.get(object));
+            for (const twin of twins.values()) twin.rebindPose(animator.pose, own.pose);
+            copy.animator = own;
+        }
         return copy;
     }
+
+    /**
+     * Makes a part that draws the pose `from` draw `to` instead; `clone()` calls it so every copy of a character
+     * moves on its own. Only `BrioSkinnedMesh` holds a pose.
+     *
+     * @internal
+     */
+    public rebindPose(_from: BrioPose, _to: BrioPose): void {}
 
     /**
      * Creates the bare copy that `clone()` fills: an object of the same class with the same mesh, material and
@@ -475,6 +539,7 @@ export class BrioObject3D implements VisualSlotOwner {
             tag: this.tag,
             collision: copyCollision3D(this.collision),
             body: captureBody(this.#body),
+            animator: this.animator?.captureState(),
             children: this.#children.slice(),
         };
     }
@@ -502,6 +567,7 @@ export class BrioObject3D implements VisualSlotOwner {
         for (const child of state.children) {
             if (child.#parent !== this) this.addChild(child);
         }
+        if (state.animator) this.animator?.restoreState(state.animator);
     }
 
     /** Parent `BrioObject3D`, if this object is a child part. */

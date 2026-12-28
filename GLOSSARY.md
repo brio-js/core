@@ -405,3 +405,21 @@ _Avoid_: Rig, Player Root
 **World Scale (`worldScale`)**:
 How many world units one real meter covers; 2 makes the player twice as large.
 _Avoid_: Player Scale
+
+## Skeletal Animation
+
+**Skeleton (`BrioSkeleton`), Bone**:
+A named tree of joints with a rest pose, shared by every character of a model. A bone is one joint of it.
+_Avoid_: Armature, Rig
+
+**Skin (`BrioSkin`)**:
+The bones a mesh is bound to, with the matrices that take its vertices from the bind pose into each bone.
+_Avoid_: Texture Skin
+
+**Pose (`BrioPose`)**:
+The current transform of every bone of one character.
+_Avoid_: Frame, Stance
+
+**Animator (`BrioAnimator`)**:
+Plays and blends the clips of one character and writes its pose. It is reached through `object.animator`.
+_Avoid_: Animation Player, Mixer

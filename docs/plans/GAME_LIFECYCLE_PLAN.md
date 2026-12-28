@@ -291,7 +291,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[ ]`
+#### R-02 Mesh and texture v2 `[~]` (`joints` and `weights` only)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -548,7 +548,7 @@ Done on 2026-12-10: `ParsedModelData.nodes` holds the tree (parents first, local
 - A skinned mesh node becomes an identity root, and its children keep their place by carrying its local transform, so no synthetic node is added.
 - A tree reduced to one identity root node is flattened into the root object, so simple models keep the one-object shape of before.
 
-#### A-03 Skeleton and GPU skinning `[ ]`
+#### A-03 Skeleton and GPU skinning `[x]`
 
 P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering`, `assets`.
 
@@ -558,9 +558,20 @@ P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering
 
 Accept: as in WP-25, plus the budget scene recorded in the benchmark.
 
-#### A-04 Clips and animator `[ ]`
+Done: `src/animation/` (`BrioSkeleton`, `BrioSkin`, `BrioPose`), `BrioSkinnedMesh`, one joint palette texture per pass
+shared by WebGL2 and WebGPU (`src/rendering/gpu/SkinPalette.ts`) with instanced crowds, skinned shadows, CPU skinning on
+Canvas2D. `e2e/skinning.spec.ts` compares GPU skinning with meshes bent on the CPU, the `skinning` parity scene compares
+the two GPU backends, and `skinned3d` holds the allocation budget. A backend that implements only the first render
+contract draws the bind pose. `skinned-16` on WebGL2 with SwiftShader (one run of 20 frames): 33.8 ms, 122,880 triangles,
+one draw call; a hardware run is still to be recorded.
+
+#### A-04 Clips and animator `[x]`
 
 P1, L. Depends on A-03. Design: WP-26. Accept: as in WP-26.
+
+Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive layers, bone masks, events, `postPose`,
+bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
+and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
 
 #### A-05 State machine, blend spaces, root motion, attachments, update rate `[ ]`
 

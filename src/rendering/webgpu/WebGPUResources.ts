@@ -27,6 +27,9 @@ export interface GpuGeometry {
     readonly position: GPUBuffer;
     readonly normal: GPUBuffer;
     readonly uv: GPUBuffer;
+    /** Joint numbers and weights of a mesh that names joints. */
+    readonly joints: GPUBuffer | undefined;
+    readonly weights: GPUBuffer | undefined;
     readonly index: GPUBuffer;
     readonly indexFormat: GPUIndexFormat;
     readonly indexCount: number;
@@ -144,6 +147,8 @@ export class WebGPUResources {
             position: this.#buffer(mesh.positions, GPUBufferUsage.VERTEX),
             normal: this.#buffer(normals, GPUBufferUsage.VERTEX),
             uv: this.#buffer(uvs, GPUBufferUsage.VERTEX),
+            joints: mesh.joints && this.#buffer(mesh.joints, GPUBufferUsage.VERTEX),
+            weights: mesh.weights && this.#buffer(mesh.weights, GPUBufferUsage.VERTEX),
             index: this.#buffer(mesh.indices, GPUBufferUsage.INDEX),
             indexFormat: mesh.indices instanceof Uint32Array ? "uint32" : "uint16",
             indexCount: mesh.indices.length,
@@ -404,6 +409,8 @@ export class WebGPUResources {
             geometry?.position.destroy();
             geometry?.normal.destroy();
             geometry?.uv.destroy();
+            geometry?.joints?.destroy();
+            geometry?.weights?.destroy();
             geometry?.index.destroy();
             geometry?.wire?.destroy();
             this.#geometries.delete(resource);

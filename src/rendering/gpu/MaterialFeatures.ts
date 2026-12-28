@@ -14,8 +14,10 @@ export const FEATURE_STANDARD = 16;
 export const FEATURE_SHADOW = 32;
 /** The map is a render target attachment, which holds premultiplied color. */
 export const FEATURE_PREMULTIPLIED_MAP = 64;
-/** Program cache key span per custom shader, and the first bit free for a backend's own feature. */
-export const FEATURE_KEY_SPAN = 256;
+/** Vertices follow the joint matrices of a `SkinPalette` (vertex stage only). Bit 128 is free for a backend's own use. */
+export const FEATURE_SKINNED = 256;
+/** Program cache key span per custom shader. */
+export const FEATURE_KEY_SPAN = 512;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on

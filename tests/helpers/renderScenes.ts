@@ -13,8 +13,12 @@ import {
     type SpriteDraw,
     type SpriteImage,
 } from "../../src/rendering/contracts/RenderBackend";
-import { INSTANCE_FLOATS, RenderSubmission } from "../../src/rendering/gpu/RenderSubmission";
-import type { SubmittedInstances } from "../../src/rendering/gpu/RenderSubmission";
+import {
+    INSTANCE_FLOATS,
+    RenderSubmission,
+    SKIN_FLOATS,
+} from "../../src/rendering/gpu/RenderSubmission";
+import type { SubmittedInstances, SubmittedSkin } from "../../src/rendering/gpu/RenderSubmission";
 import { buildLightingEnvironment, createLightingEnvironment } from "../../src/rendering/lighting";
 import { fake } from "./fake";
 
@@ -91,6 +95,30 @@ export function instanceData(
     };
 }
 
+/** A box whose vertices follow two joints, half each. */
+export function skinnedBox(name: string): BrioMesh {
+    const mesh = BrioMesh.createBox(name, 1, 1, 1);
+    const count = mesh.vertexCount;
+    return new BrioMesh(
+        name,
+        mesh.positions,
+        mesh.normals,
+        mesh.uvs,
+        mesh.indices,
+        Uint16Array.from({ length: count * 4 }, (_, i) => (i % 4 === 1 ? 1 : 0)),
+        Float32Array.from({ length: count * 4 }, (_, i) => (i % 4 < 2 ? 0.5 : 0)),
+    );
+}
+
+/** `count` joints that only move, by their number along X. */
+export function skinData(count: number, id: number, version: number = 1): SubmittedSkin {
+    const matrices = new Float32Array(count * SKIN_FLOATS);
+    for (let i = 0; i < count; i++) {
+        matrices.set([1, 0, 0, i, 0, 1, 0, 0, 0, 0, 1, 0], i * SKIN_FLOATS);
+    }
+    return { matrices, count, version, id };
+}
+
 /** A sprite of `image` at (`x`, `y`), changed by `overrides`. */
 export function spriteDraw(
     image: SpriteImage,
@@ -119,7 +147,13 @@ type Draw = [
     mesh: BrioMesh,
     material: BrioMaterial,
     world: Float32Array,
-    options?: { opacity?: number; shadow?: number; shadowOnly?: boolean; set?: SubmittedInstances },
+    options?: {
+        opacity?: number;
+        shadow?: number;
+        shadowOnly?: boolean;
+        set?: SubmittedInstances;
+        skin?: SubmittedSkin;
+    },
 ];
 
 /** Records `draws` as one pass and hands it to `backend`. */
@@ -150,6 +184,7 @@ export function drawPass(
             o?.shadow ?? 0,
             o?.shadowOnly ?? false,
             o?.set,
+            o?.skin,
         );
     }
     backend.submit(submission);
@@ -305,6 +340,40 @@ export const RENDER_SCENES: Readonly<Record<string, (backend: RenderBackend) => 
         backend.release?.(mesh);
         backend.autoInstancing = true;
         drawPass(backend, draws);
+        backend.present();
+    },
+    skinning(backend) {
+        const mesh = skinnedBox("bent");
+        const material = new BrioMaterial("a");
+        const lines = new BrioMaterial("lines", { wireframe: true });
+        const glass = new BrioMaterial("glass", { opacity: 0.5 });
+        setLights(backend, shadowLights());
+        const skins = [skinData(2, 1), skinData(2, 2), skinData(70, 3)];
+        const draws: Draw[] = [
+            // A crowd that merges, one of it mirrored, beside the same mesh without a pose
+            ...[0, 1, 2, 3].map(
+                (x): Draw => [
+                    mesh,
+                    material,
+                    placed(x, 0, 0, x === 2 ? -1 : 1),
+                    { shadow: BOTH, skin: skins[x % 2] },
+                ],
+            ),
+            [mesh, material, placed(5, 0, 0), { shadow: BOTH }],
+            [mesh, lines, placed(6, 0, 0), { skin: skins[2] }],
+            [mesh, glass, placed(7, 0, 0), { skin: skins[0] }],
+            [mesh, material, placed(9, 0, 0), { shadow: BOTH, shadowOnly: true, skin: skins[1] }],
+            // A mesh that names no joints ignores the skin
+            [box(), material, placed(0, 2, 0), { shadow: BOTH, skin: skins[0] }],
+        ];
+        drawPass(backend, draws);
+        backend.present();
+        drawPass(backend, draws);
+        drawPass(backend, [[mesh, material, placed(0, 0, 0), { skin: skinData(2, 1, 2) }]]);
+        backend.present();
+        backend.release?.(mesh);
+        // More joints than the bone texture holds so far
+        drawPass(backend, [[mesh, material, placed(0, 0, 0), { skin: skinData(400, 4) }]]);
         backend.present();
     },
     viewports(backend) {
