@@ -21,6 +21,8 @@ import {
 } from "./contracts/RenderBackend";
 import {
     INSTANCE_FLOATS,
+    SKIN_FLOATS,
+    type SubmittedSkin,
     type RenderSubmission,
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
@@ -120,6 +122,14 @@ const ATTR_INSTANCE_NORMAL = 7;
  * the constant white set in `#setupContext()`.
  */
 const ATTR_INSTANCE_COLOR = 10;
+/** Joint numbers and weights of a skinned mesh. */
+const ATTR_JOINTS = 11;
+const ATTR_WEIGHTS = 12;
+/**
+ * First joint matrix of the draw in the bone texture: a constant attribute for a single draw, one value per instance
+ * for an instanced one.
+ */
+const ATTR_SKIN_BASE = 13;
 /** Instance buffer layout (`INSTANCE_FLOATS` per instance): world matrix (16), then normal matrix (9). */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
 
@@ -151,8 +161,10 @@ const FEATURE_SHADOW = 32;
 const FEATURE_PREMULTIPLIED_MAP = 64;
 /** Instanced draw: the world and normal matrices come from per-instance attributes (vertex shader only). */
 const FEATURE_INSTANCED = 128;
+/** Skinned draw: the vertex shader bends the mesh with the joint matrices of the bone texture (vertex stage only). */
+const FEATURE_SKINNED = 256;
 /** Program cache key span per custom shader: `features + FEATURE_KEY_SPAN * shader.id`. */
-const FEATURE_KEY_SPAN = 256;
+const FEATURE_KEY_SPAN = 512;
 
 /**
  * GLSL sources of the program variant with feature bits `features` (`FEATURE_*`), shared by the program cache and
@@ -175,6 +187,7 @@ export function buildShaderSources(
     let vertex = VERTEX_SHADER;
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
+    if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
     if (features & FEATURE_INSTANCED) {
         vertexDefines.push("#define USE_INSTANCING");
         // The fragment stage multiplies the per-instance color
@@ -197,6 +210,37 @@ export function buildShaderSources(
         fragment: `#version 300 es\n${defines.join("\n")}\n${fragment}`,
     };
 }
+
+/** Joints per row of the bone texture, and texels per joint (the three rows of an affine matrix). */
+const BONES_PER_ROW = 64;
+const BONE_TEXELS = 3;
+
+/**
+ * Vertex-stage skinning, shared by the color and depth programs: averages the matrices of the four joints of the
+ * vertex. The matrix also turns the normal, exact while bones are not stretched more along one axis than another.
+ */
+const SKINNING_GLSL = `
+layout(location = ${ATTR_JOINTS}) in vec4 aJoints;
+layout(location = ${ATTR_WEIGHTS}) in vec4 aWeights;
+layout(location = ${ATTR_SKIN_BASE}) in float aSkinBase;
+uniform highp sampler2D uBones;
+void skinVertex(inout vec3 position, inout vec3 normal) {
+    vec4 row0 = vec4(0.0);
+    vec4 row1 = vec4(0.0);
+    vec4 row2 = vec4(0.0);
+    for (int i = 0; i < 4; i++) {
+        float weight = aWeights[i];
+        if (weight <= 0.0) continue;
+        int joint = int(aSkinBase + aJoints[i] + 0.5);
+        ivec2 at = ivec2((joint % ${BONES_PER_ROW}) * ${BONE_TEXELS}, joint / ${BONES_PER_ROW});
+        row0 += weight * texelFetch(uBones, at, 0);
+        row1 += weight * texelFetch(uBones, at + ivec2(1, 0), 0);
+        row2 += weight * texelFetch(uBones, at + ivec2(2, 0), 0);
+    }
+    vec4 p = vec4(position, 1.0);
+    position = vec3(dot(row0, p), dot(row1, p), dot(row2, p));
+    normal = vec3(dot(row0.xyz, normal), dot(row1.xyz, normal), dot(row2.xyz, normal));
+}`;
 
 /** Depth-only program of the shadow pass (positions transformed into the light's clip space). @internal */
 export const SHADOW_DEPTH_SHADERS = {
@@ -227,6 +271,33 @@ void main() {
 }`,
     fragment: SHADOW_DEPTH_SHADERS.fragment,
 };
+
+/**
+ * Depth-only program of the shadow pass for skinned casters, one draw per caster or instanced.
+ *
+ * @param instanced Whether the world matrix is an instance attribute
+ * @returns GLSL sources
+ * @internal
+ */
+export function buildSkinnedDepthShaders(instanced: boolean): { vertex: string; fragment: string } {
+    const world = instanced
+        ? `layout(location = ${ATTR_INSTANCE_WORLD}) in mat4 aWorld;\n#define uWorld aWorld`
+        : "uniform mat4 uWorld;";
+    return {
+        vertex: `#version 300 es
+layout(location = 0) in vec3 aPosition;
+${world}
+uniform mat4 uLightViewProj;
+${SKINNING_GLSL}
+void main() {
+    vec3 position = aPosition;
+    vec3 normal = vec3(0.0);
+    skinVertex(position, normal);
+    gl_Position = uLightViewProj * (uWorld * vec4(position, 1.0));
+}`,
+        fragment: SHADOW_DEPTH_SHADERS.fragment,
+    };
+}
 
 /**
  * Program of the error material: a solid, unlit magenta drawn instead of a built-in program that failed to compile
@@ -302,6 +373,9 @@ layout(std140) uniform BrioPass {
     vec4 uTimeParams;
     mat4 uViewProj;
 };
+#ifdef USE_SKINNING
+${SKINNING_GLSL}
+#endif
 #ifdef USE_VERTEX_HOOK
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
@@ -310,6 +384,9 @@ ${VERTEX_HOOK_MARKER}
 void main() {
     vec3 position = aPosition;
     vec3 normal = aNormal;
+#ifdef USE_SKINNING
+    skinVertex(position, normal);
+#endif
 #ifdef USE_VERTEX_HOOK
     vertex(position, normal);
 #endif
@@ -628,7 +705,7 @@ interface GpuGeometry {
     vao: WebGLVertexArrayObject;
     buffers: WebGLBuffer[];
     /** Vertex attributes the mesh supplies (location, components, buffer), replayed by the instanced vertex array. */
-    layout: { location: number; size: number; buffer: WebGLBuffer }[];
+    layout: { location: number; size: number; type: number; buffer: WebGLBuffer }[];
     indexBuffer: WebGLBuffer;
     indexType: number;
     indexCount: number;
@@ -697,6 +774,21 @@ interface DepthProgramInfo {
     program: WebGLProgram;
     uLightViewProj: WebGLUniformLocation | null;
     uWorld: WebGLUniformLocation | null;
+    /** Shadow map version (`#shadowVersion`) whose light matrix the program holds. */
+    version: number;
+}
+
+/** Depth program variants beside the plain one, linked on first use (indices of `#depthVariants`). */
+const DEPTH_INSTANCED = 1;
+const DEPTH_SKINNED = 2;
+const DEPTH_VARIANT_NAMES = ["", "instanced", "skinned", "skinned instanced"];
+
+/** Place of one skin in the bone texture during a pass. */
+interface SkinSlot {
+    /** Pass (`#skinPass`) the slot was assigned in. */
+    pass: number;
+    /** First joint matrix. */
+    base: number;
 }
 
 /** One queued `renderMesh3D()` call, sorted by the render list and drawn by `endFrame()`. */
@@ -716,6 +808,9 @@ interface DrawItem extends RenderItem {
     shader: BrioShader | undefined;
     /** Instances of a `BrioInstancedMesh` draw (`SubmittedDraw.instances`); never merged with other items. */
     instances: SubmittedInstances | undefined;
+    /** Whether the vertices follow joint matrices, and the first one in the bone texture. */
+    skinned: boolean;
+    skinBase: number;
 }
 
 /** The constants of `EXT_disjoint_timer_query_webgl2` the GPU timer reads (the DOM types do not declare it). */
@@ -780,6 +875,8 @@ function createDrawItem(): DrawItem {
         shadowOnly: false,
         shader: undefined,
         instances: undefined,
+        skinned: false,
+        skinBase: 0,
     };
 }
 
@@ -908,8 +1005,29 @@ export class WebGL2Backend implements RenderBackend {
             : undefined;
     /** Whether the current pass queued items with instance data (cleared from the pool after the pass). */
     #instanceItems = false;
-    /** Shadow map version (`#shadowVersion`) whose light matrix the instanced depth program holds. */
-    #depthInstancedVersion = -1;
+    /**
+     * Joint matrices of every skin drawn in the pass, `BONES_PER_ROW` joints per row, in the order the skins were
+     * first queued. Only the rows that differ from what the texture already holds are uploaded.
+     */
+    #boneTexture: WebGLTexture | null = null;
+    #boneRows = 0;
+    #boneData = new Float32Array(0);
+    /** Joints used by the pass, and the range written since the last upload. */
+    #boneCount = 0;
+    #boneDirtyFrom = Infinity;
+    #boneDirtyTo = 0;
+    /** The skins last written into `#boneData`, in order: id, version and first joint of each. */
+    readonly #boneOwners: { id: number; version: number; base: number; count: number }[] = [];
+    /** How many of `#boneOwners` still describe `#boneData`, and the skins placed in this pass. */
+    #boneOwnerCount = 0;
+    #skinCount = 0;
+    readonly #skinSlots = new WeakMap<SubmittedSkin, SkinSlot>();
+    #skinPass = 1;
+    #maxBoneRows = 0;
+    #bonesFullReported = false;
+    /** `aSkinBase` of each instance of a skinned instanced draw. */
+    #skinBaseBuffer: WebGLBuffer | null = null;
+    #skinBaseData: Float32Array | undefined;
 
     /** Draws queued in the current pass (shared, API-free list: `src/rendering/gpu/RenderList.ts`). */
     readonly #list = new RenderList<DrawItem>(createDrawItem);
@@ -945,10 +1063,11 @@ export class WebGL2Backend implements RenderBackend {
     #blendEnabled: boolean | null = null;
     #depthMask: boolean | null = null;
     #frontFaceCW: boolean | null = null;
-    /** Texture unit selected by `activeTexture` (0 or 1), and the 2D texture bound to units 0 and 1. */
+    /** Texture unit selected by `activeTexture`, and the 2D texture bound to units 0 (map), 1 (shadow map) and 2 (bones). */
     #activeUnit = -1;
     #boundTexture0: WebGLTexture | null | undefined = undefined;
     #boundTexture1: WebGLTexture | null | undefined = undefined;
+    #boundTexture2: WebGLTexture | null | undefined = undefined;
     /** Bumped each time the shadow map is rendered (its matrix may have moved), see `ProgramInfo.shadowVersion`. */
     #shadowVersion = 0;
 
@@ -976,8 +1095,8 @@ export class WebGL2Backend implements RenderBackend {
     #shadowFramebuffer: WebGLFramebuffer | null = null;
     #shadowResolution = 0;
     #depthProgram: DepthProgramInfo | null = null;
-    /** Instanced variant of the depth program; `null` until shadows first draw, `false` when it failed. */
-    #depthInstancedProgram: DepthProgramInfo | null | false = null;
+    /** Other depth programs by `DEPTH_*` bits; `null` until first needed, `false` when one failed. */
+    readonly #depthVariants: (DepthProgramInfo | null | false)[] = [null, null, null, null];
     /** The error material's program, linked on first need; `false` once it failed (then the draws are skipped). */
     #errorProgram: ProgramInfo | null | false = null;
     /** Set once the depth program or framebuffer failed: shadows stay off instead of failing every frame. */
@@ -1315,7 +1434,13 @@ export class WebGL2Backend implements RenderBackend {
         for (let i = 0; i < submission.count; i++) {
             const draw = draws[i];
             if (draw.shadowOnly) {
-                this.#queueShadowCaster(draw.mesh, draw.material, draw.world, draw.instances);
+                this.#queueShadowCaster(
+                    draw.mesh,
+                    draw.material,
+                    draw.world,
+                    draw.instances,
+                    draw.skin,
+                );
             } else {
                 this.#queue(
                     draw.mesh,
@@ -1324,6 +1449,7 @@ export class WebGL2Backend implements RenderBackend {
                     draw.opacity,
                     draw.shadowFlags,
                     draw.instances,
+                    draw.skin,
                 );
             }
         }
@@ -1496,6 +1622,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#activeUnit = -1;
         this.#boundTexture0 = undefined;
         this.#boundTexture1 = undefined;
+        this.#boundTexture2 = undefined;
     }
 
     /**
@@ -1810,6 +1937,7 @@ export class WebGL2Backend implements RenderBackend {
         opacity: number,
         shadowFlags: number,
         instances?: SubmittedInstances,
+        skin?: SubmittedSkin,
     ): void {
         if (!this.#gl || this.#contextLost || this.#skipPass) return;
         if (mesh.indices.length === 0 || opacity <= 0) return;
@@ -1820,6 +1948,8 @@ export class WebGL2Backend implements RenderBackend {
         item.material = material;
         item.world.set(worldMatrix);
         item.features = this.#featuresOf(material);
+        this.#assignSkin(item, skin);
+        if (item.skinned) item.features |= FEATURE_SKINNED;
         item.materialId = this.#materialId(material);
         // Without instancing the list keeps its former order (state, then front-to-back across meshes). A set of
         // instances (key 0) sorts ahead of the single items of its state, so it never splits their runs
@@ -1862,6 +1992,7 @@ export class WebGL2Backend implements RenderBackend {
         material: BrioMaterial,
         worldMatrix: Mat4,
         instances?: SubmittedInstances,
+        skin?: SubmittedSkin,
     ): void {
         if (!this.#gl || this.#contextLost || this.#skipPass || mesh.indices.length === 0) return;
         if (this.#shadowLight < 0 || material.wireframe) return;
@@ -1871,6 +2002,7 @@ export class WebGL2Backend implements RenderBackend {
         item.material = material;
         item.world.set(worldMatrix);
         item.features = 0;
+        this.#assignSkin(item, skin);
         item.materialId = 0;
         item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
         item.depth = 0;
@@ -1882,6 +2014,121 @@ export class WebGL2Backend implements RenderBackend {
         if (instances) this.#instanceItems = true;
         item.stateKey = 0;
         this.#list.push(item, false);
+    }
+
+    /**
+     * Gives `skin` its place in the bone texture of the pass (once, however many meshes share it) and copies its
+     * matrices when that place holds something else.
+     */
+    #assignSkin(item: DrawItem, skin: SubmittedSkin | undefined): void {
+        item.skinned = false;
+        if (!skin) return;
+        let slot = this.#skinSlots.get(skin);
+        if (!slot) this.#skinSlots.set(skin, (slot = { pass: 0, base: 0 }));
+        if (slot.pass !== this.#skinPass) {
+            const base = this.#boneCount;
+            const end = base + skin.count;
+            if (end * SKIN_FLOATS > this.#boneData.length && !this.#growBones(end)) return;
+            slot.pass = this.#skinPass;
+            slot.base = base;
+            this.#boneCount = end;
+            const index = this.#skinCount++;
+            let owner = this.#boneOwners[index];
+            if (owner === undefined) {
+                owner = { id: 0, version: 0, base: 0, count: 0 };
+                this.#boneOwners.push(owner);
+            }
+            const known = index < this.#boneOwnerCount;
+            const samePlace = known && owner.base === base && owner.count === skin.count;
+            if (!samePlace || owner.id !== skin.id || owner.version !== skin.version) {
+                // Skins after one that moved or changed length are written again
+                if (!samePlace) this.#boneOwnerCount = index + 1;
+                owner.id = skin.id;
+                owner.version = skin.version;
+                owner.base = base;
+                owner.count = skin.count;
+                this.#boneData.set(skin.matrices, base * SKIN_FLOATS);
+                if (base < this.#boneDirtyFrom) this.#boneDirtyFrom = base;
+                if (end > this.#boneDirtyTo) this.#boneDirtyTo = end;
+            }
+        }
+        item.skinned = true;
+        item.skinBase = slot.base;
+    }
+
+    /** Makes room for `joints` joint matrices; `false` when the device's texture size cannot hold them. */
+    #growBones(joints: number): boolean {
+        const gl = this.#gl;
+        if (!gl) return false;
+        if (this.#maxBoneRows === 0) {
+            const limit: unknown = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            this.#maxBoneRows = typeof limit === "number" ? limit : 2048;
+        }
+        const needed = Math.ceil(joints / BONES_PER_ROW);
+        if (needed > this.#maxBoneRows) {
+            if (!this.#bonesFullReported) {
+                this.#bonesFullReported = true;
+                BrioConsole.report(
+                    "warn",
+                    `BrioJS WebGL2Backend: more than ${this.#maxBoneRows * BONES_PER_ROW} joints in one pass; the remaining characters are drawn in their modeled pose.`,
+                );
+            }
+            return false;
+        }
+        const rows = Math.min(
+            this.#maxBoneRows,
+            Math.max(4, needed, (this.#boneData.length / SKIN_FLOATS / BONES_PER_ROW) * 2),
+        );
+        const data = new Float32Array(rows * BONES_PER_ROW * SKIN_FLOATS);
+        data.set(this.#boneData);
+        this.#boneData = data;
+        return true;
+    }
+
+    /** Uploads the joint matrices written for this pass and binds the bone texture. */
+    #uploadBones(gl: WebGL2RenderingContext): void {
+        const rows = this.#boneData.length / SKIN_FLOATS / BONES_PER_ROW;
+        const resized = this.#boneRows !== rows || !this.#boneTexture;
+        if (resized) {
+            if (this.#boneTexture) {
+                removeItem(this.#ownedTextures, this.#boneTexture);
+                gl.deleteTexture(this.#boneTexture);
+            }
+            this.#boneTexture = gl.createTexture();
+            this.#ownedTextures.push(this.#boneTexture);
+            this.#bindTexture(gl, 2, this.#boneTexture);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, BONES_PER_ROW * BONE_TEXELS, rows);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            this.#boneRows = rows;
+            // The new texture holds nothing yet
+            this.#boneDirtyFrom = 0;
+            this.#boneDirtyTo = Math.max(this.#boneCount, this.#boneDirtyTo);
+        }
+        this.#bindTexture(gl, 2, this.#boneTexture);
+        if (this.#boneDirtyTo <= this.#boneDirtyFrom) return;
+        const from = Math.floor(this.#boneDirtyFrom / BONES_PER_ROW);
+        const to = Math.ceil(this.#boneDirtyTo / BONES_PER_ROW);
+        if (this.#activeUnit !== 2) {
+            gl.activeTexture(gl.TEXTURE2);
+            this.#activeUnit = 2;
+        }
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texSubImage2D(
+            gl.TEXTURE_2D,
+            0,
+            0,
+            from,
+            BONES_PER_ROW * BONE_TEXELS,
+            to - from,
+            gl.RGBA,
+            gl.FLOAT,
+            this.#boneData,
+            from * BONES_PER_ROW * SKIN_FLOATS,
+        );
+        this.#boneDirtyFrom = Infinity;
+        this.#boneDirtyTo = 0;
     }
 
     /** Uploads the dirty blocks, then draws the shadow map, the opaque items and the transparent items. */
@@ -1906,6 +2153,12 @@ export class WebGL2Backend implements RenderBackend {
                 gl.bufferSubData(gl.UNIFORM_BUFFER, 0, data);
                 uploaded.set(data);
             }
+        }
+        if (this.#boneCount > 0) {
+            this.#uploadBones(gl);
+            this.#boneCount = 0;
+            this.#skinCount = 0;
+            this.#skinPass++;
         }
         // Unlike Array.prototype.sort, allocates no work buffer per frame
         const list = this.#list;
@@ -2074,7 +2327,9 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
             if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
             if (this.#depthProgram) gl.deleteProgram(this.#depthProgram.program);
-            if (this.#depthInstancedProgram) gl.deleteProgram(this.#depthInstancedProgram.program);
+            for (const variant of this.#depthVariants) {
+                if (variant) gl.deleteProgram(variant.program);
+            }
             if (this.#errorProgram) gl.deleteProgram(this.#errorProgram.program);
             for (const query of this.#pendingQueries) gl.deleteQuery(query);
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
@@ -2168,10 +2423,13 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowFramebuffer = null;
         this.#shadowResolution = 0;
         this.#depthProgram = null;
-        this.#depthInstancedProgram = null;
+        this.#depthVariants.fill(null);
         this.#instanceBuffer = null;
         this.#instanceSets = new WeakMap();
-        this.#depthInstancedVersion = -1;
+        this.#boneTexture = null;
+        this.#boneRows = 0;
+        this.#boneOwnerCount = 0;
+        this.#skinBaseBuffer = null;
         this.#errorProgram = null;
         this.#shadowReady = false;
         this.#shadowMapValid = false;
@@ -2185,6 +2443,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#activeUnit = -1;
         this.#boundTexture0 = undefined;
         this.#boundTexture1 = undefined;
+        this.#boundTexture2 = undefined;
     }
 
     #featuresOf(material: BrioMaterial): number {
@@ -2250,6 +2509,7 @@ export class WebGL2Backend implements RenderBackend {
         gl.uniformMatrix3fv(info.uNormalMatrix, false, this.#normalMatrix);
         // A mirroring transform flips the winding, so front faces become clockwise (as in three.js)
         this.#setFrontFaceCW(mirrored);
+        if (item.skinned) this.#setSkinBase(gl, item.skinBase);
 
         if (material.wireframe) {
             const vao = this.#wireVaoFor(gl, item.mesh, geometry);
@@ -2261,6 +2521,11 @@ export class WebGL2Backend implements RenderBackend {
         }
         this.#drawCalls++;
         this.#trianglesRendered += item.mesh.triangleCount;
+    }
+
+    /** Sets the constant `aSkinBase` read by single skinned draws, whose vertex arrays leave it disabled. */
+    #setSkinBase(gl: WebGL2RenderingContext, base: number): void {
+        gl.vertexAttrib1f(ATTR_SKIN_BASE, base);
     }
 
     /**
@@ -2303,24 +2568,30 @@ export class WebGL2Backend implements RenderBackend {
         const data = (this.#instanceData ??= new Float32Array(
             MAX_INSTANCES_PER_DRAW * INSTANCE_FLOATS,
         ));
+        const skins = items[start].skinned
+            ? (this.#skinBaseData ??= new Float32Array(MAX_INSTANCES_PER_DRAW))
+            : undefined;
         const normal = this.#normalMatrix;
         const triangles = items[start].mesh.triangleCount;
         let front = 0;
         let back = 0;
         for (let i = start; i < end; i++) {
             const world = items[i].world;
-            const o = this.#computeNormalMatrix(world)
-                ? (MAX_INSTANCES_PER_DRAW - ++back) * INSTANCE_FLOATS
-                : front++ * INSTANCE_FLOATS;
+            const at = this.#computeNormalMatrix(world) ? MAX_INSTANCES_PER_DRAW - ++back : front++;
+            const o = at * INSTANCE_FLOATS;
+            if (skins) skins[at] = items[i].skinBase;
             data.set(world, o);
             for (let k = 0; k < 9; k++) data[o + 16 + k] = normal[k];
         }
-        if (front > 0) this.#flushInstances(gl, geometry, data, 0, front, false, triangles);
+        if (front > 0) {
+            this.#flushInstances(gl, geometry, data, skins, 0, front, false, triangles);
+        }
         if (back > 0) {
             this.#flushInstances(
                 gl,
                 geometry,
                 data,
+                skins,
                 MAX_INSTANCES_PER_DRAW - back,
                 back,
                 true,
@@ -2334,6 +2605,7 @@ export class WebGL2Backend implements RenderBackend {
         gl: WebGL2RenderingContext,
         geometry: GpuGeometry,
         data: Float32Array,
+        skins: Float32Array | undefined,
         first: number,
         count: number,
         mirrored: boolean,
@@ -2349,6 +2621,10 @@ export class WebGL2Backend implements RenderBackend {
             first * INSTANCE_FLOATS,
             count * INSTANCE_FLOATS,
         );
+        if (skins) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.#skinBaseBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, skins, gl.STREAM_DRAW, first, count);
+        }
         gl.drawElementsInstanced(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0, count);
         this.#drawCalls++;
         this.#trianglesRendered += triangles * count;
@@ -2514,7 +2790,7 @@ export class WebGL2Backend implements RenderBackend {
             const attribute = layout[i];
             gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
             gl.enableVertexAttribArray(attribute.location);
-            gl.vertexAttribPointer(attribute.location, attribute.size, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribPointer(attribute.location, attribute.size, attribute.type, false, 0, 0);
         }
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geometry.indexBuffer);
         gl.bindBuffer(gl.ARRAY_BUFFER, set.buffer);
@@ -2735,19 +3011,28 @@ export class WebGL2Backend implements RenderBackend {
         const buffers: WebGLBuffer[] = [];
         const layout: GpuGeometry["layout"] = [];
         const vertexCount = mesh.vertexCount;
-        const upload = (location: number, data: Float32Array, size: number): void => {
+        const upload = (
+            location: number,
+            data: Float32Array | Uint16Array,
+            size: number,
+            type: number = gl.FLOAT,
+        ): void => {
             if (data.length < vertexCount * size) return;
             const buffer = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
             gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
             gl.enableVertexAttribArray(location);
-            gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribPointer(location, size, type, false, 0, 0);
             buffers.push(buffer);
-            layout.push({ location, size, buffer });
+            layout.push({ location, size, type, buffer });
         };
         upload(ATTR_POSITION, mesh.positions, 3);
         upload(ATTR_NORMAL, mesh.normals, 3);
         upload(ATTR_UV, mesh.uvs, 2);
+        if (mesh.joints && mesh.weights) {
+            upload(ATTR_JOINTS, mesh.joints, 4, gl.UNSIGNED_SHORT);
+            upload(ATTR_WEIGHTS, mesh.weights, 4);
+        }
 
         const indexBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
@@ -2784,7 +3069,7 @@ export class WebGL2Backend implements RenderBackend {
         for (const attribute of geometry.layout) {
             gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
             gl.enableVertexAttribArray(attribute.location);
-            gl.vertexAttribPointer(attribute.location, attribute.size, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribPointer(attribute.location, attribute.size, attribute.type, false, 0, 0);
         }
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geometry.indexBuffer);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.#instanceBuffer);
@@ -2799,6 +3084,16 @@ export class WebGL2Backend implements RenderBackend {
             gl.enableVertexAttribArray(location);
             gl.vertexAttribPointer(location, 3, gl.FLOAT, false, INSTANCE_STRIDE, 64 + column * 12);
             gl.vertexAttribDivisor(location, 1);
+        }
+        if (geometry.layout.some((attribute) => attribute.location === ATTR_JOINTS)) {
+            if (!this.#skinBaseBuffer) {
+                this.#skinBaseBuffer = gl.createBuffer();
+                this.#ownedBuffers.push(this.#skinBaseBuffer);
+            }
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.#skinBaseBuffer);
+            gl.enableVertexAttribArray(ATTR_SKIN_BASE);
+            gl.vertexAttribPointer(ATTR_SKIN_BASE, 1, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(ATTR_SKIN_BASE, 1);
         }
         geometry.instanceVao = vao;
         return vao;
@@ -2828,9 +3123,13 @@ export class WebGL2Backend implements RenderBackend {
         const vao = gl.createVertexArray();
         this.#ownedVaos.push(vao);
         this.#bindVao(gl, vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, geometry.buffers[0]);
-        gl.enableVertexAttribArray(ATTR_POSITION);
-        gl.vertexAttribPointer(ATTR_POSITION, 3, gl.FLOAT, false, 0, 0);
+        for (const attribute of geometry.layout) {
+            // Lines need the position and, for a skinned mesh, what bends it
+            if (attribute.location === ATTR_NORMAL || attribute.location === ATTR_UV) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
+            gl.enableVertexAttribArray(attribute.location);
+            gl.vertexAttribPointer(attribute.location, attribute.size, attribute.type, false, 0, 0);
+        }
         const lineBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lineBuffer);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW);
@@ -3007,6 +3306,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#currentProgram = program;
         gl.uniform1i(info.uMap, 0);
         gl.uniform1i(info.uShadowMap, 1);
+        const bones = gl.getUniformLocation(program, "uBones");
+        if (bones) gl.uniform1i(bones, 2);
         return info;
     }
 
@@ -3127,6 +3428,7 @@ export class WebGL2Backend implements RenderBackend {
                         !next.castsShadow ||
                         next.instances ||
                         next.mesh !== item.mesh ||
+                        next.skinned !== item.skinned ||
                         next.material.wireframe ||
                         next.material.doubleSided !== doubleSided
                     ) {
@@ -3137,19 +3439,26 @@ export class WebGL2Backend implements RenderBackend {
             }
             const geometry = this.#geometryFor(gl, item.mesh);
             this.#setCull(!doubleSided);
-            if (end - i >= MIN_AUTO_INSTANCES && this.#bindDepthInstanced(gl)) {
+            const skinned = item.skinned ? DEPTH_SKINNED : 0;
+            if (
+                end - i >= MIN_AUTO_INSTANCES &&
+                this.#bindDepthVariant(gl, DEPTH_INSTANCED | skinned)
+            ) {
                 this.#bindVao(gl, this.#instanceVaoFor(gl, geometry));
                 this.#drawInstances(gl, opaque, i, end, geometry);
             } else {
-                if (this.#currentProgram !== depth.program) {
-                    gl.useProgram(depth.program);
-                    this.#currentProgram = depth.program;
+                // A skinned caster without its program throws the shadow of its modeled pose
+                const single = (skinned && this.#bindDepthVariant(gl, DEPTH_SKINNED)) || depth;
+                if (this.#currentProgram !== single.program) {
+                    gl.useProgram(single.program);
+                    this.#currentProgram = single.program;
                 }
                 this.#bindVao(gl, geometry.vao);
                 for (let k = i; k < end; k++) {
                     const world = opaque[k].world;
                     this.#setFrontFaceCW(this.#computeNormalMatrix(world));
-                    gl.uniformMatrix4fv(depth.uWorld, false, world);
+                    gl.uniformMatrix4fv(single.uWorld, false, world);
+                    if (skinned) this.#setSkinBase(gl, opaque[k].skinBase);
                     gl.drawElements(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0);
                     this.#drawCalls++;
                 }
@@ -3175,7 +3484,7 @@ export class WebGL2Backend implements RenderBackend {
         depth: DepthProgramInfo,
     ): void {
         const geometry = this.#geometryFor(gl, item.mesh);
-        if (this.#bindDepthInstanced(gl)) {
+        if (this.#bindDepthVariant(gl, DEPTH_INSTANCED)) {
             this.#drawSetRanges(gl, item, instances);
             return;
         }
@@ -3194,32 +3503,37 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
-     * Binds the instanced depth program, linking it on first use and giving it the light matrix of this shadow map
-     * once; returns `false` when it failed to link.
+     * Binds the depth program `variant` (`DEPTH_*` bits), linking it on first use and giving it the light matrix of
+     * this shadow map once; `undefined` when it failed to link.
      */
-    #bindDepthInstanced(gl: WebGL2RenderingContext): boolean {
-        const instanced = this.#depthInstancedProgramFor(gl);
-        if (!instanced) return false;
-        if (this.#currentProgram !== instanced.program) {
-            gl.useProgram(instanced.program);
-            this.#currentProgram = instanced.program;
+    #bindDepthVariant(gl: WebGL2RenderingContext, variant: number): DepthProgramInfo | undefined {
+        const info = this.#depthVariantFor(gl, variant);
+        if (!info) return undefined;
+        if (this.#currentProgram !== info.program) {
+            gl.useProgram(info.program);
+            this.#currentProgram = info.program;
         }
-        if (this.#depthInstancedVersion !== this.#shadowVersion) {
-            gl.uniformMatrix4fv(instanced.uLightViewProj, false, this.#shadowMatrix);
-            this.#depthInstancedVersion = this.#shadowVersion;
+        if (info.version !== this.#shadowVersion) {
+            gl.uniformMatrix4fv(info.uLightViewProj, false, this.#shadowMatrix);
+            info.version = this.#shadowVersion;
         }
-        return true;
+        return info;
     }
 
-    /** The instanced depth program, linked on first use; `undefined` when it failed (casters then draw one by one). */
-    #depthInstancedProgramFor(gl: WebGL2RenderingContext): DepthProgramInfo | undefined {
-        if (this.#depthInstancedProgram === false) return undefined;
-        if (this.#depthInstancedProgram) return this.#depthInstancedProgram;
+    /** A depth program variant, linked on first use; `undefined` when it failed (casters then use a simpler one). */
+    #depthVariantFor(gl: WebGL2RenderingContext, variant: number): DepthProgramInfo | undefined {
+        const cached = this.#depthVariants[variant];
+        if (cached === false) return undefined;
+        if (cached) return cached;
+        const sources =
+            variant === DEPTH_INSTANCED
+                ? SHADOW_DEPTH_INSTANCED_SHADERS
+                : buildSkinnedDepthShaders((variant & DEPTH_INSTANCED) !== 0);
         let vs: WebGLShader | undefined;
         let fs: WebGLShader | undefined;
         try {
-            vs = this.#compile(gl, gl.VERTEX_SHADER, SHADOW_DEPTH_INSTANCED_SHADERS.vertex);
-            fs = this.#compile(gl, gl.FRAGMENT_SHADER, SHADOW_DEPTH_INSTANCED_SHADERS.fragment);
+            vs = this.#compile(gl, gl.VERTEX_SHADER, sources.vertex);
+            fs = this.#compile(gl, gl.FRAGMENT_SHADER, sources.fragment);
             const program = gl.createProgram();
             gl.attachShader(program, vs);
             gl.attachShader(program, fs);
@@ -3229,17 +3543,24 @@ export class WebGL2Backend implements RenderBackend {
                 gl.deleteProgram(program);
                 throw new Error(log ?? "link failed");
             }
-            this.#depthInstancedProgram = {
+            const info: DepthProgramInfo = {
                 program,
                 uLightViewProj: gl.getUniformLocation(program, "uLightViewProj"),
-                uWorld: null,
+                uWorld: gl.getUniformLocation(program, "uWorld"),
+                version: -1,
             };
-            return this.#depthInstancedProgram;
+            if ((variant & DEPTH_SKINNED) !== 0) {
+                gl.useProgram(program);
+                this.#currentProgram = program;
+                gl.uniform1i(gl.getUniformLocation(program, "uBones"), 2);
+            }
+            this.#depthVariants[variant] = info;
+            return info;
         } catch (err) {
-            this.#depthInstancedProgram = false;
+            this.#depthVariants[variant] = false;
             BrioConsole.report(
                 "error",
-                "BrioJS WebGL2Backend: instanced shadow depth program failed; casters draw one by one.",
+                `BrioJS WebGL2Backend: ${DEPTH_VARIANT_NAMES[variant]} shadow depth program failed; casters use a simpler one.`,
                 err,
             );
             return undefined;
@@ -3269,6 +3590,7 @@ export class WebGL2Backend implements RenderBackend {
                     program,
                     uLightViewProj: gl.getUniformLocation(program, "uLightViewProj"),
                     uWorld: gl.getUniformLocation(program, "uWorld"),
+                    version: -1,
                 };
             } catch (err) {
                 BrioConsole.report(
@@ -3418,16 +3740,23 @@ export class WebGL2Backend implements RenderBackend {
         ctx.restore();
     }
 
-    /** Binds `texture` to texture unit `unit` (0 or 1), skipping the unit switch and the bind when already set. */
-    #bindTexture(gl: WebGL2RenderingContext, unit: 0 | 1, texture: WebGLTexture | null): void {
-        if ((unit === 0 ? this.#boundTexture0 : this.#boundTexture1) === texture) return;
+    /** Binds `texture` to texture unit `unit`, skipping the unit switch and the bind when already set. */
+    #bindTexture(gl: WebGL2RenderingContext, unit: 0 | 1 | 2, texture: WebGLTexture | null): void {
+        const bound =
+            unit === 0
+                ? this.#boundTexture0
+                : unit === 1
+                  ? this.#boundTexture1
+                  : this.#boundTexture2;
+        if (bound === texture) return;
         if (this.#activeUnit !== unit) {
-            gl.activeTexture(unit === 0 ? gl.TEXTURE0 : gl.TEXTURE1);
+            gl.activeTexture(gl.TEXTURE0 + unit);
             this.#activeUnit = unit;
         }
         gl.bindTexture(gl.TEXTURE_2D, texture);
         if (unit === 0) this.#boundTexture0 = texture;
-        else this.#boundTexture1 = texture;
+        else if (unit === 1) this.#boundTexture1 = texture;
+        else this.#boundTexture2 = texture;
     }
 
     #bindVao(gl: WebGL2RenderingContext, vao: WebGLVertexArrayObject): void {

@@ -583,6 +583,8 @@ export class BrioGame {
     #fixedCallback?: (updater: BrioUpdater, fixedDeltaTime: number) => void;
     #fixedTimestep: number = 0;
     #maxFixedSteps: number = 5;
+    /** Whether the last frame ran on fixed steps. */
+    #fixedRunning: boolean = false;
     #fixedAccumulator: number = 0;
     #interpolate: boolean = false;
     /** Transform before the latest fixed step, per object (render interpolation). */
@@ -2140,6 +2142,7 @@ export class BrioGame {
 
         // Active scene update, update systems, collision events, then game-level cameras (follow, bounds, shake)
         this.#activeScene?.step(deltaTime);
+        this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
         this.#dispatchCollisionEvents();
@@ -2197,6 +2200,16 @@ export class BrioGame {
         if (this.#systems.run(phase, deltaTime)) this.#playbackCommands();
     }
 
+    /** Advances the skeletal animators of `mode` on the objects of the game and of the active scene. */
+    #updateAnimators(deltaTime: number, mode: "update" | "fixed" | "all"): void {
+        const objects = this.#assets.objects3d.list;
+        for (let i = 0; i < objects.length; i++) objects[i].updateAnimators(deltaTime, mode);
+        const scene = this.#activeScene;
+        if (scene && scene.objects3D.size > 0) {
+            for (const object of scene.objects3D.values()) object.updateAnimators(deltaTime, mode);
+        }
+    }
+
     /** Applies the queued ECS commands of the game world and of the active scene's world. */
     #playbackCommands(): void {
         if (this.#ecsWorld.commands.pending > 0) this.#ecsWorld.commands.playback();
@@ -2227,6 +2240,7 @@ export class BrioGame {
         const sceneFixed = scene !== undefined && scene.hasFixedUpdate;
         const fixedSystems = this.#systems.has("fixed");
         const physics = this.#hasBodies();
+        this.#fixedRunning = false;
         if (!this.#fixedCallback && !sceneFixed && !fixedSystems && !physics) return;
         // A scene with onFixedUpdate(), a fixed system or a rigid body gets the default rate even when the game
         // registered none (D-18)
@@ -2234,6 +2248,7 @@ export class BrioGame {
             if (!sceneFixed && !fixedSystems && !physics) return;
             this.fixedTimestep = 1 / 60;
         }
+        this.#fixedRunning = true;
         const step = this.#fixedTimestep;
         this.#fixedAccumulator += deltaTime;
         let steps = 0;
@@ -2241,6 +2256,7 @@ export class BrioGame {
             if (this.#interpolate) this.#forEachInterpolable(this.#rememberPositionVisitor);
             this.#fixedCallback?.(this.#updater, step);
             if (sceneFixed) scene.fixedStep(step);
+            this.#updateAnimators(step, "fixed");
             this.#runSystems("fixed", step);
             // After the game code of the step, like Godot's physics after `_physics_process`
             if (physics) this.#stepPhysics(step);

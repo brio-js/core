@@ -1,3 +1,5 @@
+import type { BrioAnimationClip } from "../../animation/BrioAnimationClip";
+import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
 import { BrioMesh } from "../BrioMesh";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { BrioMaterial } from "../BrioMaterial";
@@ -38,6 +40,12 @@ export interface ParsedModelData {
      * glTF models loaded with `bake: true`, whose node transforms are baked into the mesh vertices instead.
      */
     nodes?: ParsedModelNode[];
+    /** Bones of the skins and animated nodes (glTF), or absent for a model without either. */
+    skeleton?: BrioSkeleton;
+    /** Skins by glTF index (`ParsedModelNode.skin`); `undefined` for one that cannot be used. */
+    skins?: (BrioSkin | undefined)[];
+    /** Animations that move bones. */
+    clips?: BrioAnimationClip[];
 }
 
 /**
@@ -64,6 +72,8 @@ export interface ParsedModelNode {
     skin?: number;
     /** Whether the node is a joint of a skin. */
     joint: boolean;
+    /** Index of the node in `ParsedModelData.skeleton`, when it is one of its bones. */
+    bone?: number;
 }
 
 /**

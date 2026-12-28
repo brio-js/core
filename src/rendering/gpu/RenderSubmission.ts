@@ -32,6 +32,26 @@ export interface SubmittedInstances {
     readonly version: number;
 }
 
+/** Floats per joint in `SubmittedSkin.matrices`: the three rows of an affine matrix. */
+export const SKIN_FLOATS = 12;
+
+/**
+ * Joint matrices bending the vertices of one draw (a `BrioSkinnedMesh`): a vertex moves by the average of the
+ * matrices of its joints (`BrioMesh.joints`), weighted by `BrioMesh.weights`, before the world matrix of the draw.
+ * The producer keeps one object per pose and skin and rewrites it in place, bumping `version`; meshes sharing both
+ * submit the same object.
+ */
+export interface SubmittedSkin {
+    /** `SKIN_FLOATS` floats per joint: the affine matrix as three rows of `(x, y, z, translation)`. */
+    readonly matrices: Float32Array;
+    /** Number of joints. */
+    readonly count: number;
+    /** Changes whenever `matrices` do. */
+    readonly version: number;
+    /** Identifies the object without keeping it alive. */
+    readonly id: number;
+}
+
 /**
  * One draw handed to `RenderBackend.submit()`: what to draw and where, without any backend state. The backend derives
  * its program, sort key and depth from these fields.
@@ -60,6 +80,8 @@ export interface SubmittedDraw {
      * (`world` above then only places the draw for sorting). `undefined` for a single draw.
      */
     instances?: SubmittedInstances;
+    /** Joint matrices of a skinned draw (`BrioSkinnedMesh`); `undefined` for a rigid one. */
+    skin?: SubmittedSkin;
 }
 
 /** Placeholder written into pooled draws until a pass fills them. */
@@ -129,6 +151,7 @@ export class RenderSubmission {
             draw.material = material;
             draw.world = EMPTY_WORLD;
             draw.instances = undefined;
+            draw.skin = undefined;
         }
         this.#used = 0;
         this.#count = 0;
@@ -144,6 +167,7 @@ export class RenderSubmission {
      * @param shadowFlags `SHADOW_CAST | SHADOW_RECEIVE` bits
      * @param shadowOnly Whether the draw only casts into the shadow map
      * @param instances Instances of the draw (`BrioInstancedMesh`), held by reference until the pass ends
+     * @param skin Joint matrices of a skinned draw (`BrioSkinnedMesh`), held by reference until the pass ends
      */
     public add(
         mesh: BrioMesh,
@@ -153,6 +177,7 @@ export class RenderSubmission {
         shadowFlags: number,
         shadowOnly: boolean,
         instances?: SubmittedInstances,
+        skin?: SubmittedSkin,
     ): void {
         let draw = this.#draws[this.#count];
         if (draw === undefined) {
@@ -164,6 +189,7 @@ export class RenderSubmission {
                 shadowFlags: 0,
                 shadowOnly: false,
                 instances: undefined,
+                skin: undefined,
             };
             this.#draws.push(draw);
         }
@@ -174,6 +200,7 @@ export class RenderSubmission {
         draw.shadowFlags = shadowFlags;
         draw.shadowOnly = shadowOnly;
         draw.instances = instances;
+        draw.skin = skin;
         this.#count++;
         if (this.#count > this.#used) this.#used = this.#count;
     }
