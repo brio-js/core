@@ -48,21 +48,50 @@ game.input
 // -> ASSETS: the character goes through the GLB loader like any file from a modelling program
 const robotUrl = URL.createObjectURL(new Blob([buildRobotGLB()], { type: "model/gltf-binary" }));
 const robot = new BrioModel("mdl_robot", robotUrl, { format: "glb" });
+/**
+ * A ring of ground between two radii, `drop` lower at the outer one. The floor is made of rings that never overlap, in
+ * small triangles, so the software renderer (which sorts triangles) keeps the characters in front of it.
+ */
+function ring(name, inner, outer, drop = 0) {
+    const [steps, sides] = [Math.ceil((outer - inner) * 2), 72];
+    const positions = [];
+    const indices = [];
+    for (let r = 0; r <= steps; r++) {
+        for (let s = 0; s < sides; s++) {
+            const a = (s / sides) * Math.PI * 2;
+            const at = inner + (r / steps) * (outer - inner);
+            positions.push(Math.cos(a) * at, (-drop * r) / steps, Math.sin(a) * at);
+            if (r === steps) continue;
+            const [i, j] = [r * sides + s, r * sides + ((s + 1) % sides)];
+            indices.push(i, j, i + sides, j, j + sides, i + sides);
+        }
+    }
+    const normals = positions.map((_, i) => (i % 3 === 1 ? 1 : 0));
+    return new BrioMesh(
+        name,
+        new Float32Array(positions),
+        new Float32Array(normals),
+        new Float32Array((positions.length / 3) * 2),
+        new Uint16Array(indices),
+    );
+}
+
 const standard = (name, color, roughness, metalness = 0) =>
     new BrioMaterial(name, { shading: "standard", color, roughness, metalness });
 game.preload(() => [
     robot,
-    BrioMesh.createPlane("mesh_ground", 60, 60, 30),
-    BrioMesh.createCylinder("mesh_stage", 9.2, 9.6, 0.3, 64),
-    BrioMesh.createCylinder("mesh_ring", 6.35, 6.35, 0.02, 64),
+    ring("mesh_floor", 0, 6.6),
+    ring("mesh_stage", 6.6, 10.2),
+    ring("mesh_step", 10.2, 10.5, 0.3),
+    ring("mesh_ground", 10.5, 40),
     BrioMesh.createCylinder("mesh_mark", 0.13, 0.13, 0.012, 16),
-    BrioMesh.createCylinder("mesh_pole", 0.022, 0.022, 1.15, 10),
+    BrioMesh.createCylinder("mesh_pole", 0.02, 0.02, 1.5, 10),
     BrioMesh.createSphere("mesh_ball", 1, 18),
     BrioMesh.createBox("mesh_flag", 0.5, 0.32, 0.02),
     BrioMesh.createCylinder("mesh_pillar", 0.35, 0.45, 3.4, 20),
-    standard("mat_ground", "#2a3350", 0.95),
-    standard("mat_stage", "#4d5a80", 0.8),
-    standard("mat_ring", "#5d6c99", 0.7),
+    standard("mat_ground", "#1f2740", 0.95),
+    standard("mat_stage", "#343d5c", 0.8),
+    standard("mat_floor", "#4a557c", 0.7),
     standard("mat_pole", "#d9dde6", 0.35, 0.8),
     standard("mat_flag", "#f2c14e", 0.7),
     standard("mat_pillar", "#6b769c", 0.8),
@@ -110,24 +139,25 @@ const hero = {
     heading: 0,
     speed: 0,
     x: 0,
-    z: 2.5,
+    z: 3,
     wave: 0,
 };
 const dancers = [];
 const marks = [];
+/** Points of the skeleton other things follow: the soles, found with parts of objects attached to the feet. */
+const soles = {
+    "step.L": new BrioObject3D("obj_sole_l"),
+    "step.R": new BrioObject3D("obj_sole_r"),
+};
 let nextMark = 0;
 let steps = 0;
 
 /** Leaves a glowing print under a foot: called by the clip, at the frame the foot lands. */
 function footstep(event) {
-    const side = event.name === "step.L" ? 1 : -1;
+    const at = soles[event.name].children[0].transform.worldPosition;
     const mark = marks[nextMark];
     nextMark = (nextMark + 1) % marks.length;
-    mark.object.transform.position = {
-        x: hero.x + Math.cos(hero.heading) * side * 0.12,
-        y: 0.012,
-        z: hero.z - Math.sin(hero.heading) * side * 0.12,
-    };
+    mark.object.transform.position = { x: at.x, y: 0.014, z: at.z };
     mark.age = 0;
     steps++;
 }
@@ -144,12 +174,13 @@ game.load(() => {
         props.push(object);
         return object;
     };
-    add("obj_ground", "mesh_ground", "mat_ground", 0, -0.31, 0);
-    add("obj_stage", "mesh_stage", "mat_stage", 0, -0.16, 0);
-    add("obj_ring", "mesh_ring", "mat_ring", 0, -0.003, 0).castShadow = false;
+    add("obj_ground", "mesh_ground", "mat_ground", 0, -0.3, 0);
+    add("obj_floor", "mesh_floor", "mat_floor", 0, 0, 0).castShadow = false;
+    add("obj_stage", "mesh_stage", "mat_stage", 0, 0, 0).castShadow = false;
+    add("obj_step", "mesh_step", "mat_stage", 0, 0, 0).castShadow = false;
     for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
-        const [x, z] = [Math.cos(a) * 11.4, Math.sin(a) * 11.4];
+        const [x, z] = [Math.cos(a) * 12.4, Math.sin(a) * 12.4];
         add(`obj_pillar_${i}`, "mesh_pillar", "mat_pillar", x, 1.4, z);
         const lamp = add(`obj_lamp_${i}`, "mesh_ball", "mat_lamp", x, 3.35, z);
         lamp.transform.scale = { x: 0.32, y: 0.32, z: 0.32 };
@@ -163,7 +194,7 @@ game.load(() => {
 
     // Events are part of the clip: every animator that plays it hears them
     robot.clips.get("Walk")?.addEvent(0.25, "step.L").addEvent(0.75, "step.R");
-    robot.clips.get("Run")?.addEvent(0.15, "step.L").addEvent(0.46, "step.R");
+    robot.clips.get("Run")?.addEvent(0.28, "step.L").addEvent(0.59, "step.R");
 
     // The hero: a base layer that follows the speed, and an arm layer that waves on top of it
     hero.object = robot.instantiate("obj_hero");
@@ -184,13 +215,24 @@ game.load(() => {
         pose.rotate(head, 0, Math.sin(hero.look / 2), 0, Math.cos(hero.look / 2));
     });
 
-    // A banner in the right hand: the grip follows the bone, the pole and flag are its parts
+    for (const sole of Object.values(soles)) {
+        const inner = new BrioObject3D(`${sole.name}_point`);
+        inner.transform.position = { x: 0, y: -0.08, z: 0.05 };
+        sole.addChild(inner);
+    }
+    hero.animator.attach(soles["step.L"], "Foot.L");
+    hero.animator.attach(soles["step.R"], "Foot.R");
+
+    // A banner in the right hand, which a second masked layer keeps in front of the body in every clip: the grip
+    // follows the bone, the pole and flag are its parts
+    hero.animator.addLayer("carry", { mask: hero.animator.boneMask("UpperArm.R") });
+    hero.animator.play("Carry", { layer: "carry" });
     const grip = new BrioObject3D("obj_grip");
     const pole = new BrioObject3D("obj_pole", "mesh_pole", "mat_pole");
-    pole.transform.position = { x: 0, y: 0.05, z: 0.32 };
-    pole.transform.rotation = { x: Math.PI / 2 - 0.35, y: 0, z: 0 };
+    pole.transform.position = { x: 0, y: -0.04, z: 0.42 };
+    pole.transform.rotation = { x: Math.PI / 2, y: 0, z: 0 };
     const flag = new BrioObject3D("obj_flag", "mesh_flag", "mat_flag");
-    flag.transform.position = { x: -0.26, y: 0.4, z: 0 };
+    flag.transform.position = { x: -0.26, y: 0.58, z: 0 };
     pole.addChild(flag);
     grip.addChild(pole);
     hero.animator.attach(grip, "Hand.R");
@@ -198,7 +240,7 @@ game.load(() => {
     for (let i = 0; i < DANCERS; i++) {
         const ring = i % 2;
         const a = (i / DANCERS) * Math.PI * 2;
-        const radius = 7 + ring * 1.35;
+        const radius = 8 + ring * 1.4;
         const object = robot.instantiate(`obj_dancer_${i}`);
         object.transform.position = { x: Math.sin(a) * radius, y: 0, z: Math.cos(a) * radius };
         object.transform.rotation = { x: 0, y: a + Math.PI, z: 0 };
@@ -211,7 +253,7 @@ game.load(() => {
 // -> CONTROL: the keyboard, or a tour of every motion until a key is pressed
 let yaw = 0.5;
 let pitch = 0.3;
-let distance = 5;
+let distance = 4.6;
 let driven = false;
 let slow = false;
 
@@ -220,11 +262,12 @@ function tour(time) {
     const t = time % 15;
     const radius = Math.hypot(hero.x, hero.z);
     // Around the ring, steering back to it when too close or too far from the center
-    const heading = Math.atan2(hero.x, hero.z) + Math.PI / 2 + (radius - 4.2) * 0.5;
+    const heading = Math.atan2(hero.x, hero.z) + Math.PI / 2 + (radius - 3) * 0.5;
     if (t < 4.5) return { speed: WALK_SPEED, heading, wave: t > 2 && t < 4 };
     if (t < 10) return { speed: RUN_SPEED, heading, wave: false };
     if (t < 11.5) return { speed: WALK_SPEED, heading, wave: false };
-    return { speed: 0, heading: hero.heading, wave: t > 12 && t < 14.4 };
+    // The end of the tour greets the camera
+    return { speed: 0, heading: yaw - 0.3, wave: t > 12 && t < 14.4 };
 }
 
 function control() {

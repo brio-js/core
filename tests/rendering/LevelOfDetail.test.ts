@@ -201,6 +201,24 @@ describe("visibility in a game", () => {
         expect(drawnFrom(10)).toEqual(["mesh_mid/mat_brio_default"]);
     });
 
+    it("keeps the levels of each camera apart, so a second view does not make them flicker", async () => {
+        const { game, drawnFrom } = await start(() => {
+            const box = new BrioObject3D("box", "mesh_full", "");
+            box.lod = new BrioLOD(LEVELS);
+            const boxes = new BrioInstancedMesh("boxes", "mesh_full", "", 1);
+            boxes.setMatrixAt(0, Matrix4.identity(new Float32Array(16)));
+            boxes.lod = box.lod;
+            return [box, boxes];
+        });
+        game.addCamera(new BrioCamera3D("cam_far", { position: { x: 0, y: 0, z: 40 } }));
+        const swing = new Set<string>();
+        drawnFrom(4);
+        // Around the size at which an object drawn with the lowest level, as in the far view, returns to the first
+        for (let i = 0; i < 6; i++) swing.add(drawnFrom(4.5 + (i % 2) * 0.2).join());
+        expect(swing.size).toBe(1);
+        expect([...swing][0]).toContain("mesh_low");
+    });
+
     it("copies the visibility settings to clones", () => {
         const source = new BrioObject3D("a", "mesh_full", "");
         source.lod = new BrioLOD(LEVELS);

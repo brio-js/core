@@ -1,4 +1,4 @@
-// Builds a small animated character as a real GLB file in memory: smooth limbs with blended weights, 17 bones and five
+// Builds a small animated character as a real GLB file in memory: smooth limbs with blended weights, 17 bones and six
 // clips. The example then loads it through the same path as a file exported from a modelling program.
 
 /** Name, parent, position relative to the parent (character about 1.8 units tall, facing +Z). */
@@ -31,7 +31,7 @@ for (const [, parent, p] of BONES) {
 const at = (name) => WORLD[INDEX.get(name)];
 
 const MATERIALS = [
-    { name: "Shell", color: [0.91, 0.45, 0.16], metallic: 0.1, roughness: 0.45 },
+    { name: "Shell", color: [0.8, 0.19, 0.04], metallic: 0.1, roughness: 0.45 },
     { name: "Joint", color: [0.12, 0.14, 0.19], metallic: 0.3, roughness: 0.6 },
     { name: "Plate", color: [0.86, 0.89, 0.92], metallic: 0.15, roughness: 0.4 },
     {
@@ -43,6 +43,8 @@ const MATERIALS = [
     },
 ];
 const SIDES = 14;
+/** The shoe, relative to its bone (which is 0.08 above the floor). */
+const FOOT = { center: [0, -0.02, 0.05], radii: [0.075, 0.06, 0.14] };
 
 /** Vertices of one material. */
 class Part {
@@ -56,15 +58,15 @@ class Part {
      * A tube along Y. Rings are `{ y, rx, rz, z?, bones }` from bottom to top, in model space; `bones` lists
      * `[name, weight]` pairs, so rings around a joint bend smoothly between two bones.
      */
-    tube(x, rings, z = 0) {
+    tube(x, rings, z = 0, sides = SIDES) {
         const first = this.positions.length / 3;
         rings.forEach((ring, r) => {
             const before = rings[Math.max(0, r - 1)];
             const after = rings[Math.min(rings.length - 1, r + 1)];
             const rise = after.y - before.y || 1e-6;
             const slope = (before.rx - after.rx) / rise;
-            for (let s = 0; s < SIDES; s++) {
-                const a = (s / SIDES) * Math.PI * 2;
+            for (let s = 0; s < sides; s++) {
+                const a = (s / sides) * Math.PI * 2;
                 this.vertex(
                     [x + Math.cos(a) * ring.rx, ring.y, z + (ring.z ?? 0) + Math.sin(a) * ring.rz],
                     [
@@ -77,10 +79,10 @@ class Part {
             }
         });
         for (let r = 0; r + 1 < rings.length; r++) {
-            for (let s = 0; s < SIDES; s++) {
-                const a = first + r * SIDES + s;
-                const b = first + r * SIDES + ((s + 1) % SIDES);
-                this.indices.push(a, a + SIDES, b, b, a + SIDES, b + SIDES);
+            for (let s = 0; s < sides; s++) {
+                const a = first + r * sides + s;
+                const b = first + r * sides + ((s + 1) % sides);
+                this.indices.push(a, a + sides, b, b, a + sides, b + sides);
             }
         }
         for (const [r, sign] of [
@@ -91,27 +93,27 @@ class Part {
             const center = this.positions.length / 3;
             this.vertex([x, ring.y, z + (ring.z ?? 0)], [0, sign, 0], ring.bones);
             const rim = this.positions.length / 3;
-            for (let s = 0; s < SIDES; s++) {
-                const a = (s / SIDES) * Math.PI * 2;
+            for (let s = 0; s < sides; s++) {
+                const a = (s / sides) * Math.PI * 2;
                 this.vertex(
                     [x + Math.cos(a) * ring.rx, ring.y, z + (ring.z ?? 0) + Math.sin(a) * ring.rz],
                     [0, sign, 0],
                     ring.bones,
                 );
             }
-            for (let s = 0; s < SIDES; s++) {
-                const next = rim + ((s + 1) % SIDES);
+            for (let s = 0; s < sides; s++) {
+                const next = rim + ((s + 1) % sides);
                 if (sign > 0) this.indices.push(center, next, rim + s);
                 else this.indices.push(center, rim + s, next);
             }
         }
     }
 
-    /** An ellipsoid held by one bone. */
-    ball(center, [rx, ry, rz], bone) {
+    /** An ellipsoid held by one bone; `detail` 2 doubles its rings and sides. */
+    ball(center, [rx, ry, rz], bone, detail = 1) {
         const rings = [];
-        for (let i = 0; i <= 8; i++) {
-            const a = -Math.PI / 2 + (i / 8) * Math.PI;
+        for (let i = 0; i <= 8 * detail; i++) {
+            const a = -Math.PI / 2 + (i / (8 * detail)) * Math.PI;
             const r = Math.max(0.02, Math.cos(a));
             rings.push({
                 y: center[1] + Math.sin(a) * ry,
@@ -120,7 +122,7 @@ class Part {
                 bones: [[bone, 1]],
             });
         }
-        this.tube(center[0], rings, center[2]);
+        this.tube(center[0], rings, center[2], SIDES * detail);
     }
 
     vertex(position, normal, bones) {
@@ -205,8 +207,8 @@ function buildParts() {
         { y: 1.58, rx: 0.06, rz: 0.06, bones: [["Head", 1]] },
     ]);
     // Head: a wide shell with a dark visor and two bright eyes
-    plate.ball([0, 1.69, 0], [0.19, 0.15, 0.16], "Head");
-    joint.ball([0, 1.69, 0.06], [0.155, 0.09, 0.12], "Head");
+    plate.ball([0, 1.69, 0], [0.19, 0.15, 0.16], "Head", 2);
+    joint.ball([0, 1.69, 0.06], [0.155, 0.09, 0.12], "Head", 2);
     glow.ball([0.06, 1.7, 0.165], [0.026, 0.034, 0.02], "Head");
     glow.ball([-0.06, 1.7, 0.165], [0.026, 0.034, 0.02], "Head");
     plate.ball([0.19, 1.69, 0], [0.03, 0.06, 0.06], "Head");
@@ -292,7 +294,12 @@ function buildParts() {
             ),
         );
         plate.ball([tx, ky, 0.05], [0.05, 0.055, 0.035], leg[1]);
-        plate.ball([tx, 0.06, 0.05], [0.075, 0.06, 0.14], `Foot.${side}`);
+        const ankle = at(`Foot.${side}`);
+        plate.ball(
+            ankle.map((v, k) => v + FOOT.center[k]),
+            FOOT.radii,
+            `Foot.${side}`,
+        );
     }
     return [shell, joint, plate, glow];
 }
@@ -309,13 +316,16 @@ function euler([x, y, z]) {
     ];
 }
 
-/** Clips as `bone: t => [degrees x, y, z]` over one cycle, plus the offset of the hips. */
+/**
+ * Clips as `bone: t => [degrees x, y, z]` over one cycle, plus `hips`: how far they move sideways, how high the lowest
+ * foot is off the floor (0 stands on it) and how far they move forward.
+ */
 const wave = (t, phase = 0) => Math.sin((t + phase) * Math.PI * 2);
 const mirror = (make) => ({ ...make("L", 0, 1), ...make("R", 0.5, -1) });
 const CLIPS = {
     Idle: {
         duration: 2.4,
-        hips: (t) => [0, -0.012 + wave(t) * 0.01, 0],
+        hips: () => [0, 0, 0],
         bones: {
             Spine: (t) => [2 + wave(t) * 1.5, 0, 0],
             Chest: (t) => [1 + wave(t, 0.1) * 2, 0, 0],
@@ -332,7 +342,7 @@ const CLIPS = {
     },
     Walk: {
         duration: 1,
-        hips: (t) => [0, -0.03 + Math.abs(wave(t)) * -0.03 + 0.02, 0],
+        hips: () => [0, 0, 0],
         bones: {
             Hips: (t) => [3, wave(t) * 7, wave(t, 0.25) * 2],
             Spine: (t) => [2, wave(t) * -8, 0],
@@ -350,7 +360,8 @@ const CLIPS = {
     },
     Run: {
         duration: 0.62,
-        hips: (t) => [0, -0.05 + Math.abs(wave(t, 0.1)) * 0.09, 0],
+        // Both feet leave the floor between strides
+        hips: (t) => [0, Math.max(0, -wave(t * 2, 0.4)) * 0.07, 0],
         bones: {
             Hips: (t) => [10, wave(t) * 10, 0],
             Spine: (t) => [8, wave(t) * -12, 0],
@@ -366,6 +377,15 @@ const CLIPS = {
             })),
         },
     },
+    Carry: {
+        duration: 1,
+        hips: () => [0, 0, 0],
+        bones: {
+            "UpperArm.R": () => [-18, 0, -14],
+            "LowerArm.R": () => [-72, 0, 0],
+            "Hand.R": () => [0, 0, 0],
+        },
+    },
     Wave: {
         duration: 0.9,
         hips: () => [0, 0, 0],
@@ -378,7 +398,7 @@ const CLIPS = {
     },
     Dance: {
         duration: 1.6,
-        hips: (t) => [wave(t) * 0.07, -0.07 + wave(t * 2) * 0.035, 0],
+        hips: (t) => [wave(t) * 0.07, 0, 0],
         bones: {
             Hips: (t) => [0, wave(t) * 16, wave(t) * 7],
             Spine: (t) => [4, wave(t) * -10, wave(t) * -9],
@@ -402,10 +422,53 @@ const CLIPS = {
 export const CLIP_NAMES = Object.keys(CLIPS);
 const KEYS = 17;
 
+const rotate = ([x, y, z, w], [a, b, c]) => {
+    const [tx, ty, tz] = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)];
+    return [
+        a + w * tx + y * tz - z * ty,
+        b + w * ty + z * tx - x * tz,
+        c + w * tz + x * ty - y * tx,
+    ];
+};
+const multiply = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+];
+
+/** Height of the lowest point of both feet with the hips at rest: what the hips give back so a foot stands. */
+function lowestFoot(clip, t) {
+    let lowest = Infinity;
+    for (const side of ["L", "R"]) {
+        let position = at("Hips");
+        let turn = euler(clip.bones.Hips?.(t) ?? [0, 0, 0]);
+        for (const name of ["Thigh", "Shin", "Foot"]) {
+            const bone = `${name}.${side}`;
+            const offset = rotate(turn, BONES[INDEX.get(bone)][2]);
+            position = position.map((v, k) => v + offset[k]);
+            turn = multiply(turn, euler(clip.bones[bone]?.(t) ?? [0, 0, 0]));
+        }
+        // The shoe: an ellipsoid around a point in front of the ankle
+        const center = rotate(turn, FOOT.center);
+        const reach = Math.hypot(
+            ...FOOT.radii.map(
+                (r, k) =>
+                    rotate(
+                        turn,
+                        [0, 1, 2].map((i) => (i === k ? r : 0)),
+                    )[1],
+            ),
+        );
+        lowest = Math.min(lowest, position[1] + center[1] - reach);
+    }
+    return lowest;
+}
+
 /**
  * The character as GLB bytes.
  *
- * @returns {ArrayBuffer} glTF 2.0 binary with one skinned mesh of four materials, a skeleton and five clips
+ * @returns {ArrayBuffer} glTF 2.0 binary with one skinned mesh of four materials, a skeleton and six clips
  */
 export function buildRobotGLB() {
     const chunks = [];
@@ -473,7 +536,10 @@ export function buildRobotGLB() {
         track(
             "Hips",
             "translation",
-            phases.flatMap((t) => clip.hips(t).map((v, k) => v + rest[k])),
+            phases.flatMap((t) => {
+                const [x, lift, z] = clip.hips(t);
+                return [rest[0] + x, rest[1] + lift - lowestFoot(clip, t), rest[2] + z];
+            }),
             "VEC3",
             3,
         );

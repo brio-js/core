@@ -39,6 +39,8 @@ const BACK = 176;
 const ARENA = 960;
 const NEAR_ZOOM = 1.45;
 const FAR_ZOOM = 0.62;
+/** Largest distance between the fighters: both stay inside the widest view. */
+const MAX_GAP = 640;
 const BAR_COLORS = { frame: "#1d1226", ghost: "#fff1b8", ember: "#e8543f", tide: "#3f8fe0" };
 
 const query = new URLSearchParams(location.search);
@@ -109,8 +111,8 @@ layers.floor.addPlane(floor);
 
 // -> FIGHTERS
 const MOVES = {
-    punch: { frames: ["punch0", "punch1", "punch1", "punch2"], rate: 13, reach: 74, damage: 8 },
-    kick: { frames: ["kick0", "kick1", "kick1", "kick2"], rate: 10, reach: 88, damage: 12 },
+    punch: { frames: ["punch0", "punch1", "punch1", "punch2"], rate: 13, reach: 58, damage: 8 },
+    kick: { frames: ["kick0", "kick1", "kick1", "kick2"], rate: 10, reach: 70, damage: 12 },
 };
 const makeFighter = (id, x, facing) => ({
     id,
@@ -220,7 +222,7 @@ game.load(() => {
             0,
             CELL_W,
             CELL_H,
-            { x: 0.5, y: 0.955 },
+            { x: 0.5, y: 0.963 },
             2,
         );
         parts[fighter.id] = { shadow, body };
@@ -281,7 +283,7 @@ function enter(fighter, state) {
 function strike(fighter, rival) {
     const move = MOVES[fighter.state];
     const frame = Math.floor(fighter.time * move.rate);
-    if (frame >= move.frames.length) return enter(fighter, "idle");
+    if (frame >= move.frames.length) return enter(fighter, rival.health === 0 ? "win" : "idle");
     if (frame !== 1 || fighter.landed) return undefined;
     const gap = (rival.x - fighter.x) * fighter.facing;
     if (gap < 0 || gap > move.reach || rival.y < -50 || rival.state === "down") return undefined;
@@ -297,9 +299,9 @@ function strike(fighter, rival) {
         punch: blocked ? 0.25 : 1,
         freeze: blocked ? 0.03 : 0.07,
     });
+    // The winner finishes the blow first: `updateFighter()` makes it cheer
     if (rival.health === 0) {
         Object.assign(match, { pause: 3.2, message: "K.O.", messageTime: 2.2 });
-        enter(fighter, "win");
     }
     return undefined;
 }
@@ -320,7 +322,7 @@ function decide(fighter, rival) {
     if (game.time > plan.until) {
         const roll = game.random.float(0, 1);
         plan.action =
-            gap > 95 ? (roll < 0.74 ? "advance" : roll < 0.86 ? "jump" : "retreat") : undefined;
+            gap > 72 ? (roll < 0.74 ? "advance" : roll < 0.86 ? "jump" : "retreat") : undefined;
         plan.action ??=
             roll < 0.34 ? "punch" : roll < 0.58 ? "kick" : roll < 0.76 ? "block" : "retreat";
         const spans = {
@@ -334,7 +336,7 @@ function decide(fighter, rival) {
         plan.until = game.time + spans[plan.action] * game.random.float(0.7, 1.3);
     }
     const toward = Math.sign(rival.x - fighter.x);
-    const near = gap < 70;
+    const near = gap < 54;
     return {
         walk: plan.action === "advance" && !near ? toward : plan.action === "retreat" ? -toward : 0,
         jump: plan.action === "jump",
@@ -350,8 +352,11 @@ function updateFighter(fighter, rival, dt) {
     if (match.pause === 0 && match.messageTime < 0.7 && free && !air) {
         fighter.facing = rival.x >= fighter.x ? 1 : -1;
         const want = decide(fighter, rival);
-        if (want.attack) enter(fighter, want.attack);
-        else if (want.jump) {
+        if (want.attack) {
+            // Every attack steps in a little
+            enter(fighter, want.attack);
+            fighter.vx = fighter.facing * 70;
+        } else if (want.jump) {
             enter(fighter, "jump");
             fighter.vy = -430;
             fighter.vx = want.walk * 170 || fighter.facing * 150;
@@ -384,6 +389,8 @@ function nextRound() {
         Object.assign(fighter, { x: i === 0 ? 300 : 660, y: 0, vx: 0, vy: 0, health: 100 });
         enter(fighter, "idle");
     });
+    // The fighters jump back to their corners, so the view does too
+    zoom = 0.87;
 }
 
 game.fixedUpdate((updater, dt) => {
@@ -412,6 +419,12 @@ game.fixedUpdate((updater, dt) => {
         ember.x -= push;
         tide.x += push;
     }
+    // Nobody walks out of the widest view
+    if (Math.abs(gap) > MAX_GAP) {
+        const pull = ((Math.abs(gap) - MAX_GAP) / 2) * Math.sign(gap);
+        ember.x += pull;
+        tide.x -= pull;
+    }
 });
 
 // -> VIEW
@@ -420,15 +433,18 @@ let zoom = 1;
 /** Zoom that keeps both fighters in view, and the camera centered between them. */
 function frameFight(dt) {
     const span = Math.abs(ember.x - tide.x) + 190;
+    // A jump needs room over the heads as well
+    const head = 36 - Math.min(ember.y, tide.y);
     const goal = settings.scaling
-        ? Math.min(NEAR_ZOOM, Math.max(FAR_ZOOM, WIDTH / span))
+        ? Math.max(FAR_ZOOM, Math.min(NEAR_ZOOM, WIDTH / span, (EYE - 26) / head))
         : FAR_ZOOM;
     zoom += (goal - zoom) * (1 - Math.pow(0.02, dt));
     const half = WIDTH / 2 / zoom;
-    const middle = Math.min(ARENA - half, Math.max(half, (ember.x + tide.x) / 2));
+    // A hit shakes the view sideways: through the camera and the floor alike, so the feet hold on
+    const jolt = Math.sin(game.time * 85) * effect.punch * 4;
+    const middle = Math.min(ARENA - half, Math.max(half, (ember.x + tide.x) / 2)) + jolt;
     camera.zoom = zoom;
     camera.position = { x: middle - half, y: EYE - EYE / zoom };
-    if (effect.time === 0) camera.shake(4, 0.12);
 
     // The floor is seen from the same eye: it starts at the foot of the temple and carries the fighters
     const top = (EYE + (BACK - EYE) * (1 + (zoom - 1) * layers.temple.zoomFactor)) / HEIGHT;
@@ -486,7 +502,7 @@ game.update((updater, dt) => {
     stand(parts.spark, effect.x, effect.y);
 
     texts.message.text = match.messageTime > 0 ? match.message : "";
-    texts.message.transform.position = { x: (WIDTH - texts.message.transform.size.x) / 2, y: 92 };
+    texts.message.transform.position = { x: (WIDTH - texts.message.transform.size.x) / 2, y: 58 };
     texts.info.text =
         `zoom ${zoom.toFixed(2)}${settings.scaling ? "" : " (scaling off)"}   ${layers.fighters.filter ?? "pixelated"}   ` +
         `${game.renderStats.gpuSprites2D} gpu sprites${match.driven ? "" : "   demo play"}`;

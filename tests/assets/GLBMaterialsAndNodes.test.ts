@@ -232,3 +232,35 @@ describe("Model-namespaced mesh and material names", () => {
         expect(b.materials[0].name).toBe("mod_spider/mat_skin");
     });
 });
+
+describe("emissive factor of glTF materials", () => {
+    it("reads the factor and its strength, but not a factor that scales a texture", () => {
+        const { materials } = GLBLoader.extractModelData(
+            {
+                asset: { version: "2.0" },
+                materials: [
+                    { name: "off" },
+                    {
+                        name: "lamp",
+                        emissiveFactor: [1, 0, 0.2140411],
+                        extensions: { KHR_materials_emissive_strength: { emissiveStrength: 4 } },
+                    },
+                    { name: "map", emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0 } },
+                    {
+                        name: "bad",
+                        emissiveFactor: ["x", null],
+                        extensions: { KHR_materials_emissive_strength: { emissiveStrength: -1 } },
+                    },
+                ],
+            },
+            new ArrayBuffer(0),
+            "m",
+        );
+        expect(materials.map((m) => [m.emissive, m.emissiveIntensity])).toEqual([
+            ["#000000", 1],
+            ["#ff0080", 4],
+            ["#000000", 1],
+            ["#000000", 1],
+        ]);
+    });
+});

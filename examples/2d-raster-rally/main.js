@@ -110,12 +110,14 @@ const minimap = new BrioRasterPlane("minimap", trackArt, {
 
 // -> RACERS: a position on the plane, a heading and a speed
 const racers = RACERS.map((look, i) => {
-    const at = ROUTE[(ROUTE.length - i * 2) % ROUTE.length];
+    const index = (ROUTE.length - i * 2) % ROUTE.length;
+    const at = ROUTE[index];
+    const next = ROUTE[(index + 1) % ROUTE.length];
     return {
         ...look,
         x: at.x + (i % 2 === 0 ? -14 : 14),
         y: at.y,
-        heading: 0,
+        heading: Math.atan2(next.x - at.x, at.y - next.y),
         speed: 0,
         boost: 0,
         target: 2,
@@ -126,7 +128,7 @@ const racers = RACERS.map((look, i) => {
 });
 const player = racers[0];
 const view = { mode: "race", height: 30, haze: 0, steer: 0, driven: false };
-const camera = { x: player.x, y: player.y, angle: 0 };
+const camera = { x: player.x, y: player.y, angle: player.heading };
 
 // -> SCENE
 const scenery = [];
@@ -194,7 +196,7 @@ track.onLine = (line) => {
     if (view.haze > 0) {
         // Boosting bends the far lines, as hot air would
         const far = 1 - line.y / (HEIGHT * (1 - HORIZON));
-        const shift = Math.sin(line.y * 0.5 + game.time * 22) * view.haze * far * far * 3;
+        const shift = Math.sin(line.y * 0.45 + game.time * 20) * view.haze * far * 7;
         line.u += line.du * shift;
         line.v += line.dv * shift;
     }
@@ -224,10 +226,26 @@ function follow(racer, dt) {
 }
 
 function advance(racer) {
-    const goal = ROUTE[racer.target];
-    if (Math.hypot(goal.x - racer.x, goal.y - racer.y) > 46) return;
-    racer.target = (racer.target + 1) % ROUTE.length;
-    if (racer.target === START_LINE + 1) racer.lap++;
+    // A wide turn may miss a point of the route: any of the next ones counts too
+    for (let ahead = 0; ahead < 10; ahead++) {
+        const goal = ROUTE[(racer.target + ahead) % ROUTE.length];
+        if (Math.hypot(goal.x - racer.x, goal.y - racer.y) > 46) continue;
+        for (let i = 0; i <= ahead; i++) {
+            racer.target = (racer.target + 1) % ROUTE.length;
+            if (racer.target === START_LINE + 1) racer.lap++;
+        }
+        return;
+    }
+}
+
+const inside = (v) => ((v % TRACK_SIZE) + TRACK_SIZE) % TRACK_SIZE;
+const near = { x: 0, y: 0 };
+
+/** The copy of a point closest to the camera: the picture repeats, and what stands on it repeats with it. */
+function closest(point) {
+    near.x = point.x + Math.round((camera.x - point.x) / TRACK_SIZE) * TRACK_SIZE;
+    near.y = point.y + Math.round((camera.y - point.y) / TRACK_SIZE) * TRACK_SIZE;
+    return near;
 }
 
 game.fixedUpdate((updater, dt) => {
@@ -256,8 +274,8 @@ game.fixedUpdate((updater, dt) => {
         if (racer === player && input.isDown("boost")) racer.boost = Math.max(racer.boost, 0.25);
         racer.boost = Math.max(0, racer.boost - dt);
         const speed = racer.speed * (racer.boost > 0 ? 1.55 : 1);
-        racer.x += Math.sin(racer.heading) * speed * dt;
-        racer.y -= Math.cos(racer.heading) * speed * dt;
+        racer.x = inside(racer.x + Math.sin(racer.heading) * speed * dt);
+        racer.y = inside(racer.y - Math.cos(racer.heading) * speed * dt);
         advance(racer);
     }
 });
@@ -272,7 +290,7 @@ function drawCamera(dt) {
     if (input.isPressed("filter")) {
         track.filter = track.filter === "smooth" ? "pixelated" : "smooth";
     }
-    view.height = Math.min(260, Math.max(14, view.height + input.axis("down", "up") * 120 * dt));
+    view.height = Math.min(150, Math.max(14, view.height + input.axis("down", "up") * 120 * dt));
     view.haze += ((player.boost > 0 ? 1 : 0) - view.haze) * Math.min(1, dt * 6);
 
     const ease = 1 - Math.pow(0.001, dt);
@@ -286,8 +304,14 @@ function drawCamera(dt) {
         track.height = view.height;
         track.fov = 72 + view.haze * 14;
         track.angle = camera.angle;
-        // The camera hangs behind the craft: farther back when higher
-        const back = 62 + (view.height - 30) * 0.9;
+        // The camera hangs behind the craft, farther back when higher, so the craft keeps its place on the screen
+        const back = view.height * 2.07;
+        const clear = Math.max(1, view.height / 30);
+        track.fog = {
+            color: "#f4dfb8",
+            start: 260 * clear,
+            end: 900 * Math.sqrt(clear) + 260 * clear - 260,
+        };
         track.position = {
             x: camera.x - Math.sin(camera.angle) * back,
             y: camera.y + Math.cos(camera.angle) * back,
@@ -315,19 +339,30 @@ game.update((updater, dt) => {
     track.layout(WIDTH, HEIGHT);
     minimap.layout(WIDTH, HEIGHT);
 
-    for (const item of scenery) track.place(item.object, item.point);
+    const { start, end } = track.fog;
+    for (const item of scenery) {
+        const point = closest(item.point);
+        if (!track.place(item.object, point) || view.mode !== "race") {
+            item.object.transform.opacity = 1;
+            continue;
+        }
+        // Sprites fade out where the fog hides the ground they stand on
+        track.project(point, spot);
+        const fog = (spot.distance - start) / (end - start);
+        item.object.transform.opacity = Math.min(1, Math.max(0, 1.6 - fog * 1.6));
+    }
     for (let i = 0; i < crafts.length; i++) {
         const { racer, body, shadow } = crafts[i];
         const hover = 3 + Math.sin(game.time * 7 + i) * 0.8;
-        track.place(shadow, racer);
-        track.place(body, racer, view.mode === "race" ? hover : 0);
+        track.place(shadow, closest(racer));
+        track.place(body, closest(racer), view.mode === "race" ? hover : 0);
         const relative = racer.heading - camera.angle + (racer === player ? view.steer * 0.35 : 0);
         const turns = Math.round((relative / (Math.PI * 2)) * CRAFT_VIEWS);
         body.sprite = `spr_${racer.id}_${((turns % CRAFT_VIEWS) + CRAFT_VIEWS) % CRAFT_VIEWS}`;
         body.transform.rotation = racer === player ? view.steer * 0.08 : 0;
 
         // Dots stay inside the minimap
-        minimap.project(racer, spot);
+        minimap.project(closest(racer), spot);
         const dot = dots[i];
         dot.transform.position = { x: spot.x, y: spot.y };
         dot.transform.visibility =

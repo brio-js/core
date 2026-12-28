@@ -104,9 +104,11 @@ export class BrioInstancedMesh extends BrioObject3D {
     /** World-space sphere of each cell (center, radius; radius `< 0`: never culled). */
     readonly #cellBounds: Float64Array;
     readonly #cellFlags: Uint8Array;
-    /** Largest instance radius of each cell, and the level of detail it was drawn with (`-1`: none yet). */
+    /** Largest instance radius of each cell. */
     readonly #cellRadius: Float64Array;
-    readonly #cellLevels: Int8Array;
+    /** Level of detail each cell was drawn with (`-1`: none yet), per camera, and those of the current camera. */
+    readonly #levelsByView: Int8Array[];
+    #cellLevels: Int8Array;
     /** Sets of the levels of detail past the first, created when a level is first drawn. */
     #levelSets: LevelSet[] | undefined;
     /** Scratch of the grid build: raw cell to cell, write cursors, per-cell boxes. */
@@ -170,6 +172,7 @@ export class BrioInstancedMesh extends BrioObject3D {
         this.#cellFlags = new Uint8Array(maxCells);
         this.#cellRadius = new Float64Array(maxCells);
         this.#cellLevels = new Int8Array(maxCells).fill(-1);
+        this.#levelsByView = [this.#cellLevels];
         this.#cellIndex = new Int16Array(maxCells);
         this.#cursor = new Int32Array(maxCells * 2);
         this.#cellBox = new Float32Array(maxCells * 6);
@@ -380,12 +383,26 @@ export class BrioInstancedMesh extends BrioObject3D {
     }
 
     /**
-     * Level of detail of each cell (`-1`: not chosen yet), written by the compositor before `selectLevel()`.
+     * Level of detail of each cell for the camera chosen with `useLevelView()` (`-1`: not chosen yet), written by the
+     * compositor before `selectLevel()`.
      *
      * @internal
      */
     public get cellLevels(): Int8Array {
         return this.#cellLevels;
+    }
+
+    /**
+     * Chooses the camera `cellLevels` belongs to. The cameras see different sizes, so each keeps levels of its own:
+     * sharing them would defeat the hysteresis.
+     *
+     * @internal
+     * @param view Index of the camera, from 0
+     */
+    public useLevelView(view: number): void {
+        const views = this.#levelsByView;
+        while (views.length <= view) views.push(new Int8Array(this.#maxCells).fill(-1));
+        this.#cellLevels = views[view];
     }
 
     /**
@@ -734,7 +751,9 @@ export class BrioInstancedMesh extends BrioObject3D {
         }
         start[cells] = offset;
         // Other cells than before: their levels are chosen afresh
-        if (this.#cellCount !== cells) this.#cellLevels.fill(-1);
+        if (this.#cellCount !== cells) {
+            for (const levels of this.#levelsByView) levels.fill(-1);
+        }
         this.#cellRadius.fill(0);
         this.#cellCount = cells;
         // Write cursors: front-facing from the cell start, mirrored after them

@@ -307,6 +307,8 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 - `"toon"` shading with a ramp.
 - glTF: core material textures, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`.
 
+Done ahead of the package: the loader reads `emissiveFactor` and `KHR_materials_emissive_strength` of materials without an emissive texture.
+
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
 
 #### R-04 Shader API completion and program cache `[ ]`

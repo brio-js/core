@@ -150,6 +150,13 @@ export class BrioObject3D implements VisualSlotOwner {
      * @internal Written by the compositor.
      */
     public lodLevel: number = -1;
+    /**
+     * Level of detail each camera drew last, plus one, in four bits per camera (`0`: none yet). The cameras see
+     * different sizes, so each needs a hysteresis of its own.
+     *
+     * @internal Written by the compositor.
+     */
+    public lodMemory: number = 0;
 
     /** Whether this object casts shadows from a shadow-casting directional light (defaults to `true`). */
     public get castShadow(): boolean {

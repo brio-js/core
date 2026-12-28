@@ -90,13 +90,15 @@ interface GLTFNode extends GLTFExtensible {
     children?: number[];
 }
 
-/** glTF `materials[i]` (only the metallic-roughness base color and alpha settings are read). */
+/** glTF `materials[i]` (only the metallic-roughness base color, the emissive factor and alpha settings are read). */
 interface GLTFMaterial extends GLTFExtensible {
     name?: string;
     pbrMetallicRoughness?: {
         baseColorFactor?: number[];
         baseColorTexture?: { index: number };
     };
+    emissiveFactor?: number[];
+    emissiveTexture?: { index: number };
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     alphaCutoff?: number;
     doubleSided?: boolean;
@@ -764,6 +766,18 @@ function linearFactorToByte(value: number | undefined): number {
     return Math.round(linearToSrgb(linear) * 255);
 }
 
+/** `#rrggbb` of three bytes. */
+function hexColor(r: number, g: number, b: number): CSSColor {
+    return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
+/** Multiplier of a `KHR_materials_emissive_strength` extension object, `1` without a valid one (untrusted input). */
+function emissiveStrength(extension: unknown): number {
+    if (typeof extension !== "object" || extension === null) return 1;
+    const value = "emissiveStrength" in extension ? extension.emissiveStrength : 1;
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 1;
+}
+
 /** `value` when it is an array of `length` finite numbers, otherwise `fallback` (untrusted node fields). */
 function finiteTuple(
     value: unknown,
@@ -1255,7 +1269,7 @@ export class GLBLoader {
                     const g = linearFactorToByte(factor[1]);
                     const b = linearFactorToByte(factor[2]);
                     opacity = factor[3] ?? 1;
-                    color = `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+                    color = hexColor(r, g, b);
                 }
 
                 // MASK maps to an alpha test; BLEND keeps the factor opacity, and when that is opaque the
@@ -1267,6 +1281,19 @@ export class GLBLoader {
                     alphaCutoff = 0.5;
                 }
 
+                // With an emissive texture the factor only scales it: alone it would light the whole surface
+                let emissive: CSSColor = "#000000";
+                const glow = matDef.emissiveFactor;
+                if (Array.isArray(glow) && !matDef.emissiveTexture) {
+                    emissive = hexColor(
+                        linearFactorToByte(glow[0] ?? 0),
+                        linearFactorToByte(glow[1] ?? 0),
+                        linearFactorToByte(glow[2] ?? 0),
+                    );
+                }
+                const strength = matDef.extensions?.KHR_materials_emissive_strength;
+                const emissiveIntensity = emissiveStrength(strength);
+
                 // Names are namespaced by model: two models may both have a "Face" material
                 const material = new BrioMaterial(`${modelName}/${matDef.name || `mat_${i}`}`, {
                     color,
@@ -1274,6 +1301,8 @@ export class GLBLoader {
                     shading: "lambert",
                     doubleSided: matDef.doubleSided === true,
                     alphaCutoff,
+                    emissive,
+                    emissiveIntensity,
                 });
                 materials.push(material);
 

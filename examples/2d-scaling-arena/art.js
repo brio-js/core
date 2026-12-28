@@ -1,8 +1,8 @@
 // Pixel art of Scaling Arena, painted on canvases at load time: two fighters built from posed limbs, and the arena.
 
-export const CELL_W = 128;
-export const CELL_H = 128;
-const FLOOR = 122;
+export const CELL_W = 160;
+export const CELL_H = 160;
+const FLOOR = 154;
 
 function canvas(width, height) {
     const element = document.createElement("canvas");
@@ -31,9 +31,9 @@ const POSES = {
     block: [44, -4, 10, [70, 150], [80, 158], [-34, -12], [30, 0]],
     jump: [56, 10, 0, [70, 120], [80, 130], [30, -50], [60, -20]],
     hit: [47, -24, -18, [-10, 40], [10, 60], [-30, -16], [14, 0]],
-    win0: [54, 0, -6, [30, 90], [168, 176], [-10, -4], [12, 2]],
-    win1: [55, 0, -10, [30, 92], [174, 178], [-10, -4], [12, 2]],
-    down: [16, -84, -70, [-60, -30], [-110, -90], [80, 86], [92, 76]],
+    win0: [54, 0, -6, [30, 90], [122, 166], [-10, -4], [12, 2]],
+    win1: [55, 0, -10, [30, 92], [128, 174], [-10, -4], [12, 2]],
+    down: [16, -84, 0, [70, 84], [82, 92], [80, 86], [92, 76]],
 };
 export const POSE_NAMES = Object.keys(POSES);
 
@@ -88,8 +88,12 @@ function pose(ctx, [hip, lean, tilt, backArm, frontArm, backLeg, frontLeg], look
     leg(backLeg, hx - 4, look.clothShade, look.bootShade);
     // Scarf behind the body
     line(
-        [[cx - 2, cy - 4], from(cx, cy, -58 - lean, 17), from(cx, cy, -70 - lean, 32)],
-        6,
+        [
+            [cx - 2, cy - 4],
+            from(cx, cy, -52 - lean * 0.5, 15),
+            from(cx, cy, -40 - lean * 0.5, 29),
+        ].map(([x, y]) => [x, Math.min(y, FLOOR - 3)]),
+        5,
         look.scarf,
     );
     // Torso, belt and head
@@ -126,11 +130,16 @@ function pose(ctx, [hip, lean, tilt, backArm, frontArm, backLeg, frontLeg], look
         8,
         look.skinShade,
     );
+    // The head stays upright unless the whole body lies down
+    ctx.save();
+    ctx.translate(nx, ny - 2);
+    ctx.rotate((Math.abs(lean) > 45 ? lean : 0) * RAD);
     ctx.fillStyle = look.skin;
     ctx.beginPath();
-    ctx.ellipse(nx, ny - 2, 11, 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 11, 12, 0, 0, Math.PI * 2);
     ctx.fill();
-    look.head(ctx, nx, ny - 2);
+    look.head(ctx, 0, 0);
+    ctx.restore();
     leg(frontLeg, hx + 4, look.cloth, look.boot);
     arm(frontArm, look.skin, look.glove, look.cloth);
 }

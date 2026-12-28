@@ -119,7 +119,7 @@ const KINDS = {
         color: "#6f9a3f",
         meshes: [
             round("mesh_oak_0", 18, true),
-            round("mesh_oak_1", 8, false),
+            round("mesh_oak_1", 7, true),
             round("mesh_oak_2", 4, false),
         ],
     },
@@ -175,7 +175,7 @@ const sun = new BrioLight("light_sun", "directional", {
     intensity: 2,
     direction: { x: -0.6, y: -1, z: -0.35 },
     castShadow: true,
-    shadow: { size: 42, resolution: 2048, distance: 120 },
+    shadow: { size: 60, resolution: 2048, distance: 160 },
 });
 const sky = new BrioLight("light_sky", "hemisphere", {
     color: "#c5dcec",
@@ -360,7 +360,14 @@ game.update((updater, dt) => {
     for (const rotor of rotors) rotor.transform.rotation.y += dt * 40;
 
     camera.position = { x: flight.x - sin * 7.5, y: flight.y + 2.3, z: flight.z - cos * 7.5 };
-    camera.target = { x: flight.x + sin * 9, y: flight.y - 1.4, z: flight.z + cos * 9 };
+    // The shadow map covers the surroundings of the target, so it is where the line of sight meets the ground
+    const reach = Math.min(48, (flight.y + 2.3) / (3.7 / 16.5)) - 7.5;
+    const drop = ((reach + 7.5) * 3.7) / 16.5;
+    camera.target = {
+        x: flight.x + sin * reach,
+        y: flight.y + 2.3 - drop,
+        z: flight.z + cos * reach,
+    };
     mapCamera.position = { x: flight.x, y: 200, z: flight.z };
     mapCamera.target = { x: flight.x, y: 0, z: flight.z };
 

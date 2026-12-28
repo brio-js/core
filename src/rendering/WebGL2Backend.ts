@@ -546,7 +546,10 @@ float shadowFactor(vec3 normal) {
             sum += texture(uShadowMap, vec3(p.xy + vec2(float(x), float(y)) * texel, depth));
         }
     }
-    return mix(1.0, sum / 9.0, uShadowStrength);
+    // Shadows thin out over the last part of the box, instead of being cut along its sides
+    vec2 inside = min(p.xy, 1.0 - p.xy);
+    float fade = clamp(min(inside.x, inside.y) * 12.0, 0.0, 1.0);
+    return mix(1.0, sum / 9.0, uShadowStrength * fade);
 }
 #endif
 
