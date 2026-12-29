@@ -1,5 +1,8 @@
 import { INSTANCE_FLOATS } from "./RenderSubmission";
 
+/** Floats of an instance of a skinned run: `INSTANCE_FLOATS`, then the first joint matrix of its skin. @internal */
+export const SKINNED_INSTANCE_FLOATS = INSTANCE_FLOATS + 1;
+
 /**
  * Most instances one instanced draw holds (R-08); a longer run of one mesh and material is split into several draws,
  * so the instance buffer of a draw stays at 200 KB.
@@ -55,7 +58,7 @@ export function computeNormalMatrix(out: Float32Array, m: Float32Array): boolean
 const normalMatrix = new Float32Array(9);
 
 /**
- * Packs the matrices of `items[start..end)` as instances (`INSTANCE_FLOATS` floats each) into `capacity` slots of
+ * Packs the matrices of `items[start..end)` as instances (`stride` floats each) into `capacity` slots of
  * `data`. Instances whose transform mirrors wind the other way and need their own draw: they fill the slots from the
  * end, so a run costs at most two draws whatever the order of its mirrored items.
  *
@@ -66,24 +69,27 @@ const normalMatrix = new Float32Array(9);
  * @param items Items to pack
  * @param start First item
  * @param end Item after the last one
+ * @param stride `INSTANCE_FLOATS`, or `SKINNED_INSTANCE_FLOATS` to add `skinBase`
  * @returns Number of front-facing instances: they fill the slots from `first`, the others the last slots of the range
  */
 export function packInstances(
     data: Float32Array,
     first: number,
     capacity: number,
-    items: readonly { readonly world: Float32Array }[],
+    items: readonly { readonly world: Float32Array; readonly skinBase: number }[],
     start: number,
     end: number,
+    stride: number = INSTANCE_FLOATS,
 ): number {
     let front = 0;
     let back = 0;
     for (let i = start; i < end; i++) {
         const world = items[i].world;
         const slot = computeNormalMatrix(normalMatrix, world) ? capacity - ++back : front++;
-        const o = (first + slot) * INSTANCE_FLOATS;
+        const o = (first + slot) * stride;
         data.set(world, o);
         for (let k = 0; k < 9; k++) data[o + 16 + k] = normalMatrix[k];
+        if (stride > INSTANCE_FLOATS) data[o + INSTANCE_FLOATS] = items[i].skinBase;
     }
     return front;
 }

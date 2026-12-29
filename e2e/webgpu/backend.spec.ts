@@ -462,6 +462,7 @@ test("compiles every shader variant of the engine", async ({ page }) => {
         }
         for (const name of [
             "DEPTH_WGSL",
+            "SKINNED_DEPTH_WGSL",
             "ERROR_MATERIAL_WGSL",
             "FILL_WGSL",
             "MIPMAP_WGSL",
@@ -473,7 +474,7 @@ test("compiles every shader variant of the engine", async ({ page }) => {
     });
     expect(result.messages).toEqual([]);
     expect(result.combinations).toBeGreaterThan(20);
-    expect(result.modules).toBe(result.combinations * 4 + 5);
+    expect(result.modules).toBe(result.combinations * 4 + 6);
 });
 
 test("finish() waits for the GPU and the timer measures its frames", async ({ page }) => {

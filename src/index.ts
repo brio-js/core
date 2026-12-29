@@ -11,6 +11,13 @@ import { BrioSpriteSheet as SpriteSheet } from "./assets/BrioSpriteSheet";
 import { BrioAnimation as Animation } from "./assets/BrioAnimation";
 import { BrioSpriteAnimator as SpriteAnimator } from "./animation/BrioSpriteAnimator";
 import { BrioTween as Tween } from "./animation/BrioTween";
+import { BrioAnimationClip as AnimationClip } from "./animation/BrioAnimationClip";
+import { BrioAnimator as Animator } from "./animation/BrioAnimator";
+import {
+    BrioPose as Pose,
+    BrioSkeleton as Skeleton,
+    BrioSkin as Skin,
+} from "./animation/BrioSkeleton";
 import { BrioEasing as Easing } from "./animation/BrioEasing";
 import { BrioMesh as Mesh } from "./assets/BrioMesh";
 import { BrioMaterial as Material } from "./assets/BrioMaterial";
@@ -22,6 +29,7 @@ import { GLTFLoader } from "./assets/loaders/GLTFLoader";
 import { BrioObject2D as Object2D } from "./objects/BrioObject2D";
 import { BrioObject3D as Object3D } from "./objects/BrioObject3D";
 import { BrioInstancedMesh as InstancedMesh } from "./objects/BrioInstancedMesh";
+import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
@@ -289,6 +297,22 @@ export type {
 } from "./storage/BrioFileStorage";
 export type { BrioAnimationOptions } from "./assets/BrioAnimation";
 export type { BrioSpriteAnimatorPlayOptions } from "./animation/BrioSpriteAnimator";
+export type {
+    BrioAnimationClipOptions,
+    BrioAnimationTrack,
+    BrioClipEvent,
+    BrioKeyValues,
+    BrioTrackInterpolation,
+    BrioTrackPath,
+} from "./animation/BrioAnimationClip";
+export type {
+    BrioAnimatorEventListener,
+    BrioAnimatorLayerOptions,
+    BrioAnimatorPlayOptions,
+    BrioAnimatorState,
+    BrioAnimatorUpdateMode,
+} from "./animation/BrioAnimator";
+export type { BrioBoneDefinition } from "./animation/BrioSkeleton";
 export type { BrioTweenEase } from "./animation/BrioTween";
 export type { BrioEasingFunction, BrioEasingName } from "./animation/BrioEasing";
 export type { BrioRegistry } from "./core/BrioRegistry";
@@ -409,6 +433,11 @@ export {
     Animation as BrioAnimation,
     SpriteAnimator as BrioSpriteAnimator,
     Tween as BrioTween,
+    AnimationClip as BrioAnimationClip,
+    Animator as BrioAnimator,
+    Pose as BrioPose,
+    Skeleton as BrioSkeleton,
+    Skin as BrioSkin,
     Easing as BrioEasing,
     Mesh as BrioMesh,
     Material as BrioMaterial,
@@ -420,6 +449,7 @@ export {
     Object2D as BrioObject2D,
     Object3D as BrioObject3D,
     InstancedMesh as BrioInstancedMesh,
+    SkinnedMesh as BrioSkinnedMesh,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
     Transform2D as BrioTransform2D,
@@ -519,6 +549,11 @@ const Brio = {
     Animation,
     SpriteAnimator,
     Tween,
+    AnimationClip,
+    Animator,
+    Pose,
+    Skeleton,
+    Skin,
     Easing,
     Mesh,
     Material,
@@ -530,6 +565,7 @@ const Brio = {
     Object2D,
     Object3D,
     InstancedMesh,
+    SkinnedMesh,
     StaticBatch,
     Text,
     Transform2D,

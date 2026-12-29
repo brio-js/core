@@ -6,8 +6,10 @@ import {
     FEATURE_MAP,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SKINNED,
     FEATURE_STANDARD,
 } from "../gpu/MaterialFeatures";
+import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { MAX_DIRECTIONAL_LIGHTS, MAX_PUNCTUAL_LIGHTS } from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
@@ -38,7 +40,37 @@ var<private> TIME: f32;
 var<private> CAMERA_POSITION: vec3f;
 `;
 
+/**
+ * Vertex-stage skinning, shared by the color and depth shaders: averages the matrices of the four joints of the vertex
+ * (the twin of `SKINNING_GLSL`). A texture, not a storage buffer: compatibility devices may have none in this stage.
+ */
+function skinning(group: number): string {
+    return `
+@group(${group}) @binding(0) var bones: texture_2d<f32>;
+fn skinVertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>, joints: vec4u, weights: vec4f, base: f32) {
+    var row0 = vec4f(0.0);
+    var row1 = vec4f(0.0);
+    var row2 = vec4f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let weight = weights[i];
+        if (weight <= 0.0) { continue; }
+        let joint = u32(base + 0.5) + joints[i];
+        let at = vec2u((joint % ${BONES_PER_ROW}u) * ${BONE_TEXELS}u, joint / ${BONES_PER_ROW}u);
+        row0 += weight * textureLoad(bones, at, 0);
+        row1 += weight * textureLoad(bones, at + vec2u(1, 0), 0);
+        row2 += weight * textureLoad(bones, at + vec2u(2, 0), 0);
+    }
+    let p = vec4f(*position, 1.0);
+    let n = *normal;
+    *position = vec3f(dot(row0, p), dot(row1, p), dot(row2, p));
+    *normal = vec3f(dot(row0.xyz, n), dot(row1.xyz, n), dot(row2.xyz, n));
+}`;
+}
+
 const VERTEX = `${PASS}
+#ifdef USE_SKINNING
+${skinning(2)}
+#endif
 #ifdef USE_VERTEX_HOOK
 ${VERTEX_HOOK_MARKER}
 #ifdef VERTEX_PARAMETERS
@@ -53,6 +85,9 @@ struct VertexIn {
     @location(7) n0: vec3f, @location(8) n1: vec3f, @location(9) n2: vec3f,
 #ifdef USE_TINT
     @location(10) tint: vec3f,
+#endif
+#ifdef USE_SKINNING
+    @location(11) joints: vec4u, @location(12) weights: vec4f, @location(13) skinBase: f32,
 #endif
 };
 struct Varyings {
@@ -69,6 +104,9 @@ struct Varyings {
     CAMERA_POSITION = frame.cameraPosition.xyz;
     var position = in.position;
     var normal = in.normal;
+#ifdef USE_SKINNING
+    skinVertex(&position, &normal, in.joints, in.weights, in.skinBase);
+#endif
 #ifdef USE_VERTEX_HOOK
     vertex(&position, &normal);
 #endif
@@ -348,6 +386,22 @@ export const DEPTH_WGSL = `
     return lightViewProj * (mat4x4f(w0, w1, w2, w3) * vec4f(position, 1.0));
 }`;
 
+/** `DEPTH_WGSL` for skinned casters. @internal */
+export const SKINNED_DEPTH_WGSL = `
+@group(0) @binding(0) var<uniform> lightViewProj: mat4x4f;
+${skinning(1)}
+struct SkinnedVertex {
+    @location(0) position: vec3f,
+    @location(3) w0: vec4f, @location(4) w1: vec4f, @location(5) w2: vec4f, @location(6) w3: vec4f,
+    @location(11) joints: vec4u, @location(12) weights: vec4f, @location(13) skinBase: f32,
+};
+@vertex fn vs(in: SkinnedVertex) -> @builtin(position) vec4f {
+    var position = in.position;
+    var normal = vec3f(0.0);
+    skinVertex(&position, &normal, in.joints, in.weights, in.skinBase);
+    return lightViewProj * (mat4x4f(in.w0, in.w1, in.w2, in.w3) * vec4f(position, 1.0));
+}`;
+
 /**
  * The error material: a solid, unlit magenta drawn instead of a built-in variant that failed, so a broken variant is
  * visible on screen instead of silently missing (D-07).
@@ -451,6 +505,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
+    if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
     if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
     if (hooks?.vertex && PARAMETERS_STRUCT.test(hooks.vertex)) defines.add("VERTEX_PARAMETERS");

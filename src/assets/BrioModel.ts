@@ -2,7 +2,12 @@ import { BrioMesh } from "./BrioMesh";
 import { BrioMaterial } from "./BrioMaterial";
 import { Vec3 } from "../math/vec3";
 import { Matrix4, type Mat4 } from "../math/index";
+import type { BrioAnimationClip } from "../animation/BrioAnimationClip";
+import { BrioAnimator } from "../animation/BrioAnimator";
+import { BrioPose, type BrioSkeleton, type BrioSkin } from "../animation/BrioSkeleton";
+import { bendVertices } from "../animation/skinning";
 import { BrioObject3D } from "../objects/BrioObject3D";
+import { BrioSkinnedMesh } from "../objects/BrioSkinnedMesh";
 import type { ParsedModelData, ParsedModelNode } from "./loaders/OBJLoader";
 import {
     registerModelExtension,
@@ -72,6 +77,9 @@ export class BrioModel {
     #meshMaterials = new Map<string, string>();
     #nodes: ParsedModelNode[] = [];
     #warnings: string[] = [];
+    #skeleton: BrioSkeleton | undefined;
+    #skins: readonly (BrioSkin | undefined)[] = [];
+    #clips = new Map<string, BrioAnimationClip>();
     #boundingBox: ModelBoundingBox = {
         min: { x: 0, y: 0, z: 0 },
         max: { x: 0, y: 0, z: 0 },
@@ -154,6 +162,27 @@ export class BrioModel {
         return this.#nodes;
     }
 
+    /**
+     * Bones of a glTF model: the joints of its skins and the nodes its animations move, with their ancestors.
+     * `undefined` for a model without skins or animations (and with `bake: true`).
+     */
+    public get skeleton(): BrioSkeleton | undefined {
+        return this.#skeleton;
+    }
+
+    /**
+     * Animations of a glTF model by name. Every instance gets them in its `animator`; add clips here before
+     * instantiating to share them, for example from a model that holds only animations for the same bones.
+     *
+     * @example
+     * ```ts
+     * console.log([...heroModel.clips.keys()]); // ["Idle", "Walk", "Run"]
+     * ```
+     */
+    public get clips(): Map<string, BrioAnimationClip> {
+        return this.#clips;
+    }
+
     /** Non-fatal problems reported by the last `load()` (e.g. textures that failed to decode). */
     public get warnings(): readonly string[] {
         return this.#warnings;
@@ -226,6 +255,10 @@ export class BrioModel {
         });
         this.#nodes = parsedData.nodes ?? [];
         this.#warnings = parsedData.warnings ?? [];
+        this.#skeleton = parsedData.skeleton;
+        this.#skins = parsedData.skins ?? [];
+        this.#clips.clear();
+        for (const clip of parsedData.clips ?? []) this.#clips.set(clip.name, clip);
 
         this.#recomputeBoundingBox();
         this.#isLoaded = true;
@@ -241,9 +274,24 @@ export class BrioModel {
         let maxZ = -Infinity;
         let hasVertices = false;
 
-        const include = (mesh: BrioMesh, world?: Mat4): void => {
+        const pose = this.#skeleton && new BrioPose(this.#skeleton);
+        const include = (mesh: BrioMesh, world?: Mat4, skin?: BrioSkin): void => {
             if (mesh.positions.length === 0) return;
             hasVertices = true;
+            if (pose && skin && mesh.joints) {
+                // The rest pose may place the vertices far from where the file stores them
+                const bent = new Float32Array(mesh.positions.length);
+                bendVertices(mesh, pose.skinMatrices(skin), bent);
+                for (let i = 0; i < bent.length; i += 3) {
+                    minX = Math.min(minX, bent[i]);
+                    minY = Math.min(minY, bent[i + 1]);
+                    minZ = Math.min(minZ, bent[i + 2]);
+                    maxX = Math.max(maxX, bent[i]);
+                    maxY = Math.max(maxY, bent[i + 1]);
+                    maxZ = Math.max(maxZ, bent[i + 2]);
+                }
+                return;
+            }
             const bbox = mesh.computeBoundingBox();
             // A node's box is the model-space box of its mesh box's 8 transformed corners
             for (let c = 0; c < (world ? 8 : 2); c++) {
@@ -271,7 +319,7 @@ export class BrioModel {
             for (const index of this.#nodes[i].meshes) {
                 const mesh = meshList[index];
                 if (!mesh) continue;
-                include(mesh, worlds[i]);
+                include(mesh, worlds[i], this.#skins[this.#nodes[i].skin ?? -1]);
                 placed = true;
             }
         }
@@ -326,6 +374,10 @@ export class BrioModel {
      * child that does or that is not a joint. A tree reduced to one root node with an identity transform is
      * flattened into the root.
      *
+     * A model with a `skeleton` also gets an `animator` on the root, holding the model's `clips`: meshes bound to a
+     * skin become `BrioSkinnedMesh` parts sharing its pose, and animated nodes move with it. Nothing plays until
+     * `animator.play()`.
+     *
      * Models without a tree (OBJ, `fromData`, glTF with `bake: true`) give the root the mesh when there is one, or
      * one child per mesh (named `<objectName>_part_<index>`).
      *
@@ -359,13 +411,17 @@ export class BrioModel {
         if (!drawn) return this.#instantiateFlat(objectName, meshesArr, meshesArr);
         if (kept === 1) {
             const only = nodes[keep.indexOf(true)];
-            if (only.parent < 0 && isIdentityTransform(only)) {
+            const rigid = only.bone === undefined && !this.#skins[only.skin ?? -1];
+            if (only.parent < 0 && rigid && isIdentityTransform(only)) {
                 const parts = only.meshes.map((i) => meshesArr[i]).filter((m) => m !== undefined);
                 return this.#instantiateFlat(objectName, parts, meshesArr);
             }
         }
 
         const root = new BrioObject3D(objectName);
+        const pose = this.#skeleton && new BrioPose(this.#skeleton);
+        const animator = pose && new BrioAnimator(root, pose, this.#clips.values());
+        root.animator = animator;
         const objects: BrioObject3D[] = [];
         const used = new Set<string>([objectName]);
         const unique = (base: string): string => {
@@ -379,21 +435,21 @@ export class BrioModel {
             const node = nodes[i];
             const name = unique(`${objectName}/${node.name}`);
             const parts = node.meshes.filter((index) => meshesArr[index] !== undefined);
+            const skin = this.#skins[node.skin ?? -1];
+            const part = (partName: string, index: number): BrioObject3D => {
+                const mesh = meshesArr[index];
+                const material = this.#materialFor(mesh, index);
+                return pose && skin && mesh.joints
+                    ? new BrioSkinnedMesh(partName, mesh.name, material, pose, skin)
+                    : new BrioObject3D(partName, mesh.name, material);
+            };
             let object: BrioObject3D;
             if (parts.length === 1) {
-                const mesh = meshesArr[parts[0]];
-                object = new BrioObject3D(name, mesh.name, this.#materialFor(mesh, parts[0]));
+                object = part(name, parts[0]);
             } else {
                 object = new BrioObject3D(name);
                 for (let k = 0; k < parts.length; k++) {
-                    const mesh = meshesArr[parts[k]];
-                    object.addChild(
-                        new BrioObject3D(
-                            unique(`${name}_part_${k}`),
-                            mesh.name,
-                            this.#materialFor(mesh, parts[k]),
-                        ),
-                    );
+                    object.addChild(part(unique(`${name}_part_${k}`), parts[k]));
                 }
             }
             object.transform.position = node.translation;
@@ -401,6 +457,7 @@ export class BrioModel {
             object.transform.scale = node.scale;
             (objects[node.parent] ?? root).addChild(object);
             objects[i] = object;
+            if (animator && node.bone !== undefined) animator.bindNode(object, node.bone);
         }
 
         root.addCollider3D("box", "solid", this.#boundingBox.center, this.#boundingBox.size);

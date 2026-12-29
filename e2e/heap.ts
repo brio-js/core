@@ -19,6 +19,7 @@ export type Scenario =
     | "boxes3d"
     | "shadows3d"
     | "instances3d"
+    | "skinned3d"
     | "physics";
 
 /**
@@ -44,7 +45,9 @@ export async function engineBytesPerFrame(
             // One instanced mesh (34 instances, 2 grid cells) per object, all under a parent that moves every frame,
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
             const instanced = scenario === "instances3d";
-            const is3D = scenario === "boxes3d" || shadows || instanced;
+            // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
+            const skinned = scenario === "skinned3d";
+            const is3D = scenario === "boxes3d" || shadows || instanced || skinned;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
                 encodeURIComponent(
@@ -62,10 +65,45 @@ export async function engineBytesPerFrame(
                 pixelRatio: 1,
                 pauseWhenHidden: false,
             });
+            const box = B.BrioMesh.createBox("box");
+            const bent = new B.BrioMesh(
+                "box",
+                box.positions,
+                box.normals,
+                box.uvs,
+                box.indices,
+                Uint16Array.from({ length: box.vertexCount * 4 }, (_, i) => (i % 4 === 1 ? 1 : 0)),
+                Float32Array.from({ length: box.vertexCount * 4 }, (_, i) => (i % 4 < 2 ? 0.5 : 0)),
+            );
+            const skeleton = B.BrioSkeleton.create("s", [
+                { name: "root" },
+                { name: "tip", parent: "root", position: [0, 0.5, 0] },
+            ]);
+            const skin = B.BrioSkin.fromRestPose("skin", skeleton);
+            const sway = new B.BrioAnimationClip("sway").rotation(
+                "tip",
+                [0, 1, 2],
+                [0, 0, 0, 1, 0, 0, 0.38268, 0.92388, 0, 0, 0, 1],
+            );
+            const character = (name: string) => {
+                const object = new B.BrioSkinnedMesh(
+                    name,
+                    "box",
+                    "mat",
+                    new B.BrioPose(skeleton),
+                    skin,
+                );
+                object.animator = new B.BrioAnimator(object, object.pose, [sway]);
+                object.animator.play("sway");
+                return object;
+            };
             const sheet = new B.BrioSpriteSheet("sht", svg(64, 16), 16, 16, 4, 1);
             game.preload(() =>
                 is3D
-                    ? [B.BrioMesh.createBox("box"), new B.BrioMaterial("mat", { color: "#f80" })]
+                    ? [
+                          skinned ? bent : B.BrioMesh.createBox("box"),
+                          new B.BrioMaterial("mat", { color: "#f80" }),
+                      ]
                     : [new B.BrioSprite("spr", svg(16, 16)), sheet],
             );
             const moving: (
@@ -110,12 +148,14 @@ export async function engineBytesPerFrame(
                             );
                             out.push(
                                 new B.BrioLight("sun", "directional", {
-                                    castShadow: shadows,
+                                    castShadow: shadows || skinned,
                                     shadow: { size: 100, distance: 200 },
                                 }),
                             );
                         }
-                        const cube = new B.BrioObject3D(`b${i}`, "box", "mat");
+                        const cube = skinned
+                            ? character(`b${i}`)
+                            : new B.BrioObject3D(`b${i}`, "box", "mat");
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
                         cube.transform.position.z = -Math.floor(i / 20) * 2;
@@ -256,7 +296,7 @@ export async function engineBytesPerFrame(
             window.__must(
                 window.__run,
                 "window.__run",
-            )(scenario === "physics" || shadows ? 2400 : instanced ? 1200 : 300);
+            )(scenario === "physics" || shadows || skinned ? 2400 : instanced ? 1200 : 300);
         },
         { scenario, count, backend },
     );

@@ -30,14 +30,20 @@ import {
     PASS_FLOATS,
     PASS_VIEW_PROJ,
 } from "./gpu/FrameBlocks";
-import { MIN_AUTO_INSTANCES, packInstances } from "./gpu/InstancePacking";
-import { FEATURE_MAP, FEATURE_PREMULTIPLIED_MAP, FEATURE_SHADOW } from "./gpu/MaterialFeatures";
+import { MIN_AUTO_INSTANCES, packInstances, SKINNED_INSTANCE_FLOATS } from "./gpu/InstancePacking";
+import {
+    FEATURE_MAP,
+    FEATURE_PREMULTIPLIED_MAP,
+    FEATURE_SHADOW,
+    FEATURE_SKINNED,
+} from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
     type RenderSubmission,
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { ShadowBox } from "./gpu/ShadowBox";
+import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import {
     buildLightingEnvironment,
@@ -129,6 +135,8 @@ interface DrawCommand {
     colors: GPUBuffer | undefined;
     first: number;
     count: number;
+    /** Whether the vertices follow the joint matrices of the bone texture. */
+    skinned: boolean;
 }
 
 /** The draws of one render pass, in order. */
@@ -147,6 +155,7 @@ class CommandList {
             colors: undefined,
             first: 0,
             count: 0,
+            skinned: false,
         });
     }
 
@@ -182,6 +191,9 @@ interface DeviceState {
     shadowView: GPUTextureView | undefined;
     /** Whether `shadow` holds the map of the current lights and casters. */
     shadowValid: boolean;
+    /** Joint matrices of the skinned draws of the pass (`DrawQueue.skins`). */
+    bones: GPUTexture | undefined;
+    bonesGroup: GPUBindGroup | undefined;
     /** Multisampled color and depth of the canvas. */
     color: GPUTexture | undefined;
     colorView: GPUTextureView | undefined;
@@ -241,6 +253,11 @@ export class WebGPUBackend implements RenderBackend {
     readonly #queue = new DrawQueue({
         mapFeatures: (material) => this.#mapFeatures(material),
         shaderOf: (material) => this.#shaderOf(material),
+        onSkinsFull: (joints) =>
+            BrioConsole.report(
+                "warn",
+                `BrioJS WebGPUBackend: more than ${joints} joints in one pass; the remaining characters are drawn in their modeled pose.`,
+            ),
     });
     /** GLSL-only shaders already reported. */
     readonly #reportedShaders = new WeakSet<BrioShader>();
@@ -401,6 +418,8 @@ export class WebGPUBackend implements RenderBackend {
             shadow: undefined,
             shadowView: undefined,
             shadowValid: false,
+            bones: undefined,
+            bonesGroup: undefined,
             color: undefined,
             colorView: undefined,
             depth: undefined,
@@ -617,6 +636,7 @@ export class WebGPUBackend implements RenderBackend {
         // 2. Upload once, 3. encode and submit
         uniforms.upload();
         instances.upload();
+        if (this.#queue.skins.used) this.#uploadBones(state);
         this.#refreshGroups(state);
         // Commands that use a shader the compiler has not accepted yet may turn out invalid
         const unsure = state.pipelines.compiling;
@@ -638,6 +658,37 @@ export class WebGPUBackend implements RenderBackend {
             this.#passes.add(this.#x, this.#y, this.#width, this.#height, !this.#opaqueClear);
         }
         this.#target = undefined;
+    }
+
+    /** Copies the joint matrices written for this pass into the bone texture. */
+    #uploadBones(state: DeviceState): void {
+        const { device, pipelines } = state;
+        const skins = this.#queue.skins;
+        const width = BONES_PER_ROW * BONE_TEXELS;
+        if (state.bones?.height !== skins.rows) {
+            state.bones?.destroy();
+            state.bones = device.createTexture({
+                size: [width, skins.rows],
+                format: "rgba32float",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            state.bonesGroup = device.createBindGroup({
+                layout: pipelines.bonesLayout,
+                entries: [{ binding: 0, resource: state.bones.createView() }],
+            });
+            skins.invalidate();
+        }
+        const from = skins.dirtyFrom;
+        const to = skins.dirtyTo;
+        if (to <= from) return;
+        const rowBytes = BONE_ROW_FLOATS * 4;
+        device.queue.writeTexture(
+            { texture: state.bones, origin: [0, from] },
+            skins.data,
+            { offset: from * rowBytes, bytesPerRow: rowBytes },
+            [width, to - from],
+        );
+        skins.uploaded();
     }
 
     /** What the pipelines of the current pass draw into. */
@@ -792,11 +843,15 @@ export class WebGPUBackend implements RenderBackend {
     ): void {
         const count = end - start;
         const arena = state.instances;
-        const first = arena.allocate(count * INSTANCE_FLOATS, INSTANCE_FLOATS) / INSTANCE_FLOATS;
-        const front = packInstances(arena.data, first, count, items, start, end);
+        // What replaces a failed shader may not bend the mesh, and then reads plain instances
+        const skinned =
+            items[start].skinBase >= 0 && (!variant || (variant.features & FEATURE_SKINNED) !== 0);
+        const stride = skinned ? SKINNED_INSTANCE_FLOATS : INSTANCE_FLOATS;
+        const first = arena.allocate(count * stride, stride) / stride;
+        const front = packInstances(arena.data, first, count, items, start, end, stride);
         const merged = count > 1;
         if (front > 0) {
-            const command = this.#record(state, list, geometry, variant, target, flags);
+            const command = this.#record(state, list, geometry, variant, target, flags, skinned);
             command.first = first;
             command.count = front;
             this.#countDraw(items[start].mesh, front, merged);
@@ -809,6 +864,7 @@ export class WebGPUBackend implements RenderBackend {
                 variant,
                 target,
                 flags | STATE_MIRRORED,
+                skinned,
             );
             command.first = first + front;
             command.count = count - front;
@@ -823,18 +879,20 @@ export class WebGPUBackend implements RenderBackend {
         variant: ShaderVariant | undefined,
         target: PassTarget | undefined,
         flags: number,
+        skinned: boolean = false,
     ): DrawCommand {
         const command = list.next();
         command.geometry = geometry;
         command.instances = undefined;
         command.colors = undefined;
+        command.skinned = skinned;
         if (variant && target) {
             command.pipeline = state.pipelines.pipeline(variant, flags, target);
             command.wireframe = (flags & STATE_WIREFRAME) !== 0;
             command.image = this.#lastImage;
             command.offsets.set(this.#lastOffsets);
         } else {
-            command.pipeline = state.pipelines.shadowPipeline(flags);
+            command.pipeline = state.pipelines.shadowPipeline(flags, skinned);
             command.wireframe = false;
         }
         return command;
@@ -1064,6 +1122,7 @@ export class WebGPUBackend implements RenderBackend {
         let instances: GPUBuffer | undefined;
         let image: GpuImage | undefined;
         let material = -1;
+        let bones = false;
         for (let i = 0; i < list.count; i++) {
             const command = list.commands[i];
             const mesh = command.geometry;
@@ -1081,7 +1140,15 @@ export class WebGPUBackend implements RenderBackend {
                     pass.setVertexBuffer(1, mesh.normal);
                     pass.setVertexBuffer(2, mesh.uv);
                 }
+                if (mesh.joints && mesh.weights) {
+                    pass.setVertexBuffer(5, mesh.joints);
+                    pass.setVertexBuffer(6, mesh.weights);
+                }
                 pass.setIndexBuffer(indices, mesh.indexFormat);
+            }
+            if (command.skinned && !bones) {
+                bones = true;
+                pass.setBindGroup(shaded ? 2 : 1, state.bonesGroup);
             }
             const buffer = command.instances ?? recorded;
             if (buffer !== instances) {

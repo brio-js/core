@@ -180,6 +180,83 @@ const instances = {
     },
 };
 
+/** Eight characters of three bones, one mirrored, one translucent and one in wireframe, with their shadows. */
+const skinning = {
+    preload: () => {
+        const rings = 13;
+        const sides = 10;
+        const positions = [];
+        const normals = [];
+        const joints = [];
+        const weights = [];
+        const indices = [];
+        for (let r = 0; r < rings; r++) {
+            const y = (r / (rings - 1)) * 3;
+            const bone = Math.min(2, Math.floor(y));
+            for (let s = 0; s < sides; s++) {
+                const angle = (s / sides) * Math.PI * 2;
+                positions.push(Math.cos(angle) * 0.28, y, Math.sin(angle) * 0.28);
+                normals.push(Math.cos(angle), 0, Math.sin(angle));
+                const next = Math.min(1, y - bone);
+                joints.push(bone, Math.min(2, bone + 1), 0, 0);
+                weights.push(1 - next, next, 0, 0);
+                if (r + 1 === rings) continue;
+                const a = r * sides + s;
+                const b = r * sides + ((s + 1) % sides);
+                indices.push(a, a + sides, b, b, a + sides, b + sides);
+            }
+        }
+        return [
+            new B.BrioMesh(
+                "mesh_tube",
+                new Float32Array(positions),
+                new Float32Array(normals),
+                new Float32Array(rings * sides * 2),
+                new Uint16Array(indices),
+                new Uint16Array(joints),
+                new Float32Array(weights),
+            ),
+            B.BrioMesh.createPlane("mesh_plane", 14, 14, 2),
+            new B.BrioMaterial("mat", { color: "#e07a3f", shading: "standard", roughness: 0.6 }),
+            new B.BrioMaterial("mat_glass", { color: "#5b8bd8", opacity: 0.5 }),
+            new B.BrioMaterial("mat_wire", { color: "#40c070", wireframe: true }),
+            new B.BrioMaterial("mat_floor", { color: "#b8b8b8" }),
+        ];
+    },
+    load: () => {
+        const skeleton = B.BrioSkeleton.create("s", [
+            { name: "a" },
+            { name: "b", parent: "a", position: [0, 1, 0] },
+            { name: "c", parent: "b", position: [0, 1, 0] },
+        ]);
+        const skin = B.BrioSkin.fromRestPose("skin", skeleton);
+        const characters = Array.from({ length: 8 }, (_, i) => {
+            const pose = new B.BrioPose(skeleton);
+            for (const [bone, turn] of [
+                [1, (i - 3.5) * 0.25],
+                [2, (i - 3.5) * 0.3],
+            ]) {
+                pose.setRotation(bone, 0, 0, Math.sin(turn / 2), Math.cos(turn / 2));
+            }
+            const material = i === 6 ? "mat_glass" : i === 7 ? "mat_wire" : "mat";
+            return place(
+                new B.BrioSkinnedMesh(`c${i}`, "mesh_tube", material, pose, skin),
+                (i % 4) * 1.7 - 2.5,
+                0,
+                i < 4 ? -1 : 1.5,
+                0,
+                i === 2 ? { x: -1, y: 1, z: 1 } : undefined,
+            );
+        });
+        return [
+            camera({ position: { x: 0, y: 5, z: 8 }, target: { x: 0, y: 1, z: 0 } }),
+            ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            ...characters,
+        ];
+    },
+};
+
 /** A tile with no normals, no UVs and an odd number of 16-bit indices, beside a complete mesh. */
 const bareMesh = {
     preload: () => [
@@ -288,6 +365,7 @@ export const scenes = {
     }),
     "bare-mesh": bareMesh,
     instances,
+    skinning,
     split: split(240),
     "split-odd": split(241),
 };

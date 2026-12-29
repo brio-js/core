@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     buildShaderSources,
+    buildSkinnedDepthShaders,
     ERROR_MATERIAL_SHADERS,
     SHADOW_DEPTH_INSTANCED_SHADERS,
     SHADOW_DEPTH_SHADERS,
@@ -97,6 +98,8 @@ describe("GLSL sources", () => {
         }
         add("shadow", SHADOW_DEPTH_SHADERS);
         add("shadow-instanced", SHADOW_DEPTH_INSTANCED_SHADERS);
+        add("shadow-skinned", buildSkinnedDepthShaders(false));
+        add("shadow-skinned-instanced", buildSkinnedDepthShaders(true));
         add("error", ERROR_MATERIAL_SHADERS);
         await expect(`${lines.join("\n")}\n`).toMatchFileSnapshot(
             "./__snapshots__/webgl2-glsl.hashes.txt",

@@ -85,7 +85,7 @@ Defined in [`scenes.js`](./scenes.js), built with the public API only:
 | `instances-10k-20`       | 10,000 instances of 20 meshes under a panning camera   | Grid culling, R-08 acceptance         |
 | `meshes-1k-split4`       | 1,000 static cubes seen by 4 quarter-screen cameras    | One composite per frame (R-01, D-09)  |
 | `meshes-4k-hierarchy`    | 4,000 cubes in 500 chains of 8; every root turns       | The transform hierarchy pass of WP-08 |
-| `skinned-16`             | 16 skinned characters                                  | Pending A-03                          |
+| `skinned-16`             | 16 skinned characters of 60 bones and 7,680 triangles  | GPU skinning (A-03)                   |
 | `post-processed`         | One scene through the effect chain                     | Pending R-06                          |
 
 Add a scene when a package needs a measurement, and keep existing ids stable so results stay comparable.

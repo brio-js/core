@@ -18,6 +18,13 @@ While the major version is `0`, minor releases may include breaking changes.
   declares the parameters it reads in `struct BrioParameters { ... }`.
 - `RenderBackend.onDeviceLost` and `RenderBackend.onUnsupportedShader` (optional): how a backend asks the game to move
   to the next one.
+- **Skeletal animation** (A-03, A-04). glTF skins, joints and animation clips load with the model, and
+  `model.instantiate()` returns a root with an `animator` (`BrioAnimator`): `play`, `crossFade`, `stop`, override and
+  additive layers with bone masks, clip events, `onFinish`, a `postPose` hook, and objects attached to bones.
+  `BrioSkeleton`, `BrioSkin`, `BrioPose`, `BrioAnimationClip` and `BrioSkinnedMesh` can also be built from code. WebGPU
+  and WebGL2 bend vertices on the GPU, in the shadow pass too, and draw characters that share a mesh and a material in
+  one instanced call, each with its own pose; Canvas2D bends them on the CPU. New loader limits: `maxAnimationChannels`
+  and `maxKeyframes`.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.
 
 ### Changed
