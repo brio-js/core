@@ -114,7 +114,16 @@ for (const example of EXAMPLES) {
             }, example.frames);
         } else await advanceFrames(page, example.frames);
         if (example.hide) await hideTexts(page);
-        await expect(page.locator("#game canvas")).toHaveScreenshot(`${example.name}.png`);
+        // The screenshot waits for the frames still queued on the GPU, which takes seconds on a CI runner: reading a pixel
+        // waits for them here
+        await page.evaluate(() => {
+            const canvas = window.__must(document.querySelector("#game canvas"), "canvas");
+            const context = (canvas as HTMLCanvasElement).getContext("2d");
+            window.__must(context, "context").getImageData(0, 0, 1, 1);
+        });
+        await expect(page.locator("#game canvas")).toHaveScreenshot(`${example.name}.png`, {
+            timeout: 30_000,
+        });
         const difference = await differenceFrom(page, example.webgl2);
         console.log(
             `${example.name}: ${(100 * difference).toFixed(2)}% of the WebGL2 golden differs`,
