@@ -144,7 +144,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
 1. **T-01** slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
-2. **R-10** sectors and the grid of static objects; `MSFT_lod` of R-09.
+2. **R-10** grid of static objects, when a game needs it; `MSFT_lod` of R-09.
 3. **R-12** lights at scale.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
@@ -463,7 +463,7 @@ per grid cell of a `BrioInstancedMesh` and per camera, sibling nodes `name_LOD0`
 `lod-10k` against `lod-10k-off`, SwiftShader, waiting for the GPU after each frame (median of 3 runs): 99 and 1,420 ms on
 WebGL2; 558 ms on WebGPU, where the scene without levels did not finish 15 frames within minutes. Open: `MSFT_lod`.
 
-#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (sectors and grid open)
+#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (grid open)
 
 P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. Stones: `rendering`, `cameras`, `scenes`.
 
@@ -475,8 +475,17 @@ P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. 
 Engine: the test and the API. Developer: sector layout. Accept: a multi-room test scene draws only the visible rooms; `renderStats` reports objects skipped by distance, layer and sector.
 
 Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and
-`camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`. Open: sectors, the default distance per
-layer and the grid of static objects.
+`camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`; `game.rendering.layerCullDistances`;
+sectors (`BrioSectors` in `game.sectors` and `scene.sectors`, `renderStats.objects3DHiddenBySector`, example
+`3d-sector-museum`, whose browser test compares the image with and without them). Decisions taken:
+
+- Seeing is mutual: `sees` and `connect()` link both sectors. Doors are `connect()` / `disconnect()` calls of the game.
+- Where volumes overlap, what any of them sees is drawn, so nothing vanishes while crossing a doorway.
+- Sectors are not part of checkpoints; the game that opened a door closes it again after a restore.
+
+Open: the grid of static objects. Measured on 2026-12-29 with everything out of view (Chromium, median of 400 frames):
+4,000 objects add about 0.7 ms per frame and 16,000 about 3.4 ms, and that is all the grid could save. Crowded scenes
+already have `BrioInstancedMesh` and `BrioStaticBatch`, which cull by group, so it waits for a game that needs it.
 
 #### R-11 Compressed assets `[~]`
 

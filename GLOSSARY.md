@@ -447,3 +447,8 @@ _Avoid_: Mesh Quality, Impostor
 **Render Layers (`object.renderLayers`), Culling Mask (`camera.cullingMask`)**:
 Bit flags that say which cameras draw a 3D object. They are not the layers of a 2D scene (`BrioLayer`).
 _Avoid_: Visibility Group, Tag
+
+**Sector (`BrioSectors`, `object.sector`, `camera.sector`)**:
+A named room or area of a 3D level, with the sectors that can be seen from it. A camera skips the objects of every
+sector its own does not see.
+_Avoid_: Zone, Portal (no opening is cut out of the view), Cell (used for the grid of an Instanced Mesh)

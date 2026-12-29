@@ -82,6 +82,8 @@ describe("visibility in a game", () => {
             BrioMesh.createBox("mesh_full"),
             BrioMesh.createBox("mesh_mid"),
             BrioMesh.createBox("mesh_low"),
+            BrioMesh.createBox("mesh_own", 1, 1, 1),
+            BrioMesh.createBox("mesh_plain", 1, 1, 1),
             new BrioMaterial("mat_mid", { color: "#00ff00" }),
         ]).load(() => [camera, ...objects()]);
         await game.ready();
@@ -201,6 +203,85 @@ describe("visibility in a game", () => {
         expect(drawnFrom(10)).toEqual(["mesh_mid/mat_brio_default"]);
     });
 
+    it("takes the cull distance of the render layers when the object has none", async () => {
+        const { game, drawnFrom } = await start(() => {
+            const add = (name: string, layers: number, distance = 0): BrioObject3D => {
+                const object = new BrioObject3D(name, name, "");
+                object.renderLayers = layers;
+                object.cullDistance = distance;
+                return object;
+            };
+            const prop = add("mesh_full", 2);
+            // A part that stays on the layers of its parent goes with it, not by its own position
+            const part = add("mesh_mid", 0);
+            part.transform.position.z = -30;
+            prop.addChild(part);
+            // On both layers, the highest one counts. Its own distance comes first
+            return [prop, add("mesh_low", 2 | 4), add("mesh_own", 2, 80), add("mesh_plain", 0)];
+        });
+        const names = (z: number): string[] => drawnFrom(z).map((n) => n.split("/")[0]);
+        const all = ["mesh_full", "mesh_mid", "mesh_low", "mesh_own", "mesh_plain"];
+        expect(names(60)).toEqual(all);
+        game.rendering.layerCullDistances = [0, 20, 50];
+        expect(names(10)).toEqual(all);
+        expect(names(30)).toEqual(["mesh_low", "mesh_own", "mesh_plain"]);
+        expect(names(60)).toEqual(["mesh_own", "mesh_plain"]);
+        expect(names(90)).toEqual(["mesh_plain"]);
+        // A layer without a default has no limit
+        game.rendering.layerCullDistances = [0, 20];
+        expect(names(60)).toEqual(["mesh_low", "mesh_own", "mesh_plain"]);
+    });
+
+    it("draws only the sectors the camera's sector sees", async () => {
+        let part: BrioObject3D | undefined;
+        const { game, camera, drawnFrom } = await start(() => {
+            const place = (mesh: string, sector: string): BrioObject3D => {
+                const object = new BrioObject3D(mesh, mesh, "");
+                object.sector = sector;
+                return object;
+            };
+            const hall = place("mesh_full", "hall");
+            part = new BrioObject3D("part", "mesh_mid", "");
+            hall.addChild(part);
+            return [hall, place("mesh_low", "vault")];
+        });
+        const names = (z: number): string[] => drawnFrom(z).map((n) => n.split("/")[0]);
+        const box = (from: number, to: number) => ({
+            min: { x: -5, y: -5, z: from },
+            max: { x: 5, y: 5, z: to },
+        });
+        // Not defined yet: nothing is hidden
+        expect(names(5)).toEqual(["mesh_full", "mesh_mid", "mesh_low"]);
+        game.sectors
+            .define("hall", { volume: box(-5, 10), sees: ["corridor"] })
+            .define("corridor", { volume: box(9, 20), sees: ["vault"] })
+            .define("vault", { volume: { center: { x: 0, y: 0, z: 30 }, radius: 5 } });
+        expect(names(5)).toEqual(["mesh_full", "mesh_mid"]);
+        expect(game.renderStats.objects3DHiddenBySector).toBe(1);
+        expect(game.renderStats.objects3DCulled).toBe(0);
+        // In both volumes, as in a doorway: what either sees
+        expect(names(9.5)).toEqual(["mesh_full", "mesh_mid", "mesh_low"]);
+        expect(names(30)).toEqual(["mesh_low"]);
+        expect(game.renderStats.objects3DHiddenBySector).toBe(2);
+        // Outside every sector, or with the test off, everything is drawn
+        expect(names(60)).toHaveLength(3);
+        game.sectors.enabled = false;
+        expect(names(5)).toHaveLength(3);
+        game.sectors.enabled = true;
+        // A camera may name its sector, and a part its own
+        camera.sector = "vault";
+        expect(names(5)).toEqual(["mesh_low"]);
+        must(part).sector = "vault";
+        expect(names(5)).toEqual(["mesh_mid", "mesh_low"]);
+        // Doors
+        game.sectors.connect("vault", "hall");
+        expect(names(5)).toHaveLength(3);
+        game.sectors.disconnect("hall", "vault");
+        expect(names(5)).toHaveLength(2);
+        game.sectors.remove("hall");
+        expect(names(5)).toHaveLength(3);
+    });
+
     it("keeps the levels of each camera apart, so a second view does not make them flicker", async () => {
         const { game, drawnFrom } = await start(() => {
             const box = new BrioObject3D("box", "mesh_full", "");
@@ -224,8 +305,10 @@ describe("visibility in a game", () => {
         source.lod = new BrioLOD(LEVELS);
         source.cullDistance = 12;
         source.renderLayers = 6;
+        source.sector = "hall";
         const copy = BrioObject3D.clone(source, "b");
         expect([copy.lod, copy.cullDistance, copy.renderLayers]).toEqual([source.lod, 12, 6]);
+        expect(copy.sector).toBe("hall");
     });
 });
 
