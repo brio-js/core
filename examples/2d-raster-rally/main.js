@@ -64,6 +64,9 @@ const RACERS = [
     { id: "snow", body: "#dfe6f0", trim: "#3f74d1" },
 ];
 
+/** Size of a marker of the minimap. */
+const DOT = 7;
+
 // -> ASSETS
 game.preload(() => {
     const sprites = [
@@ -146,6 +149,8 @@ game.load(() => {
     back.addPlane(track);
     // Sprites placed on a plane are in screen coordinates
     const stand = new BrioLayer({ name: "stand", order: 10, scrollFactor: { x: 0, y: 0 } });
+    // Shadows lie on the ground, under everything that stands on it
+    const ground = new BrioLayer({ name: "ground", order: 5, scrollFactor: { x: 0, y: 0 } });
     const map = new BrioLayer({ name: "map", order: 20, scrollFactor: { x: 0, y: 0 } });
     map.addPlane(minimap);
     const ui = new BrioLayer({ name: "ui", order: 100, policy: "ui" });
@@ -181,14 +186,14 @@ game.load(() => {
     for (const racer of racers) {
         crafts.push({
             racer,
-            shadow: add(stand, `obj_shadow_${racer.id}`, "spr_shadow", 20, 6, 0.5),
+            shadow: add(ground, `obj_shadow_${racer.id}`, "spr_shadow", 20, 6, 0.5),
             body: add(stand, `obj_${racer.id}`, `spr_${racer.id}_0`, 28, 28, 0.72),
         });
-        dots.push(add(map, `obj_dot_${racer.id}`, `spr_dot_${racer.id}`, 7, 7, 0.5));
+        dots.push(add(map, `obj_dot_${racer.id}`, `spr_dot_${racer.id}`, DOT, DOT, 0.5));
     }
     const objects = [...scenery.map((s) => s.object), ...dots];
     for (const craft of crafts) objects.push(craft.shadow, craft.body);
-    return [back, stand, map, ui, hud, ...objects];
+    return [back, ground, stand, map, ui, hud, ...objects];
 });
 
 // -> LINE EFFECTS: they run for every screen line of the track
@@ -373,7 +378,7 @@ game.update((updater, dt) => {
         // Dots stay inside the minimap
         minimap.project(closest(racer), spot);
         const dot = dots[i];
-        dot.transform.position = { x: spot.x, y: spot.y };
+        dot.transform.position = { x: spot.x - DOT / 2, y: spot.y - DOT / 2 };
         dot.transform.visibility =
             spot.x > WIDTH * 0.8 && spot.x < WIDTH * 0.98 && spot.y > 14 && spot.y < 100;
     }
