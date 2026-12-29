@@ -4,10 +4,15 @@ import type { Page } from "@playwright/test";
 // Whole flows of the demos of raster planes, layer scaling, glTF skeletons and level of detail: load, play by themselves,
 // take input, and draw their golden frames.
 
-/** Runs `count` frames of 1/60 s at once. */
+/** Runs `count` frames of 1/60 s at once and draws the last one: on a CI runner each drawn frame can take 0.3 s. */
 function step(page: Page, count: number) {
     return page.evaluate((n) => {
-        for (let i = 0; i < n; i++) window.__game().step(1 / 60);
+        const game = window.__game();
+        const { renderFrame } = game;
+        game.renderFrame = () => {};
+        for (let i = 1; i < n; i++) game.step(1 / 60);
+        game.renderFrame = renderFrame;
+        game.step(1 / 60);
     }, count);
 }
 
