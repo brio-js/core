@@ -11,7 +11,7 @@ interface Example {
     name: string;
     path: string;
     frames: number;
-    /** Calls `game.step()` for the frames instead of running the page clock, like the test of the WebGL2 golden. */
+    /** Calls `game.step()` for the frames, drawing only the last one, instead of running the page clock, like the test of the WebGL2 golden. */
     stepped?: boolean;
     /** Hides texts, whose fonts depend on the host. */
     hide: boolean;
@@ -110,7 +110,12 @@ for (const example of EXAMPLES) {
         );
         if (example.stepped) {
             await page.evaluate((count) => {
-                for (let i = 0; i < count; i++) window.__game().step(1 / 60);
+                const game = window.__game();
+                const { renderFrame } = game;
+                game.renderFrame = () => {};
+                for (let i = 1; i < count; i++) game.step(1 / 60);
+                game.renderFrame = renderFrame;
+                game.step(1 / 60);
             }, example.frames);
         } else await advanceFrames(page, example.frames);
         if (example.hide) await hideTexts(page);
