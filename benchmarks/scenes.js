@@ -75,6 +75,54 @@ function spriteScene(count, renderer2D) {
     };
 }
 
+/** 10,000 spheres in one `BrioInstancedMesh` under a flying camera, with three levels of detail or without (R-09). */
+function lodScene(levels) {
+    return {
+        description: `10,000 instanced spheres of 2,592 triangles, ${levels ? "3 levels of detail" : "no levels of detail"}`,
+        objects: 10_000,
+        async build(B) {
+            const count = this.objects;
+            const game = createGame(B, "3d", 16);
+            game.preload(() => [
+                B.BrioMesh.createSphere("mesh_0", 0.4, 36),
+                B.BrioMesh.createSphere("mesh_1", 0.4, 12),
+                B.BrioMesh.createSphere("mesh_2", 0.4, 5),
+                new B.BrioMaterial("mat", { color: "#c8b060" }),
+            ]);
+            const camera = new B.BrioCamera3D("cam", { aspect: WIDTH / HEIGHT, far: 400 });
+            game.load(() => {
+                const field = new B.BrioInstancedMesh("field", "mesh_0", "mat", count);
+                const m = new Float32Array(16);
+                m[0] = m[5] = m[10] = m[15] = 1;
+                for (let i = 0; i < count; i++) {
+                    m[12] = ((i % 100) - 50) * 1.5;
+                    m[14] = (Math.floor(i / 100) - 50) * 1.5;
+                    field.setMatrixAt(i, m);
+                }
+                if (levels) {
+                    field.lod = new B.BrioLOD([
+                        { mesh: "mesh_0", screenSize: 0.12 },
+                        { mesh: "mesh_1", screenSize: 0.03 },
+                        { mesh: "mesh_2", screenSize: 0 },
+                    ]);
+                }
+                return [camera, field, new B.BrioLight("sun", "directional")];
+            });
+            await game.ready();
+            let t = 0;
+            return {
+                game,
+                tick() {
+                    t += 0.01;
+                    const x = Math.sin(t) * 40;
+                    camera.position = { x, y: 5, z: 70 };
+                    camera.target = { x, y: 0, z: 0 };
+                },
+            };
+        },
+    };
+}
+
 /**
  * Scenes by id. `pending` marks a scene whose engine feature does not exist yet; the runner records it as pending
  * with the package that will make it measurable, instead of measuring a stand-in.
@@ -498,6 +546,8 @@ export const SCENES = {
         },
     },
 
+    "lod-10k": lodScene(true),
+    "lod-10k-off": lodScene(false),
     "skinned-16": {
         description:
             "16 skinned characters of 7,680 triangles with 60 bones, each playing its own clip",

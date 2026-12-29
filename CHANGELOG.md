@@ -32,6 +32,13 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Layer scaling** (part of T-02): `layer.scale` with `scaleOrigin`, `layer.zoomFactor` (how much the layer follows the
   camera zoom) and `layer.filter` (`"smooth"` or `"pixelated"`). `CameraScreenSpace2D.layer` converts coordinates of a
   scaled layer.
+- **Level of detail** (R-09): `BrioLOD` picks simpler meshes by size on screen, with hysteresis, for each object, for
+  each group of instances of a `BrioInstancedMesh`, and for each camera. glTF nodes named `<name>_LOD0`, `<name>_LOD1`,
+  ... load as one object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.
+- **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`.
+  `renderStats` gains `objects3DTooFar`, `objects3DMasked` and `lodLevels`.
+- glTF materials load their `emissiveFactor` and `KHR_materials_emissive_strength` (part of R-03). A material with an
+  emissive texture stays dark, as textures of that kind are not read yet. Canvas2D does not draw emissive light.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.
 
 ### Changed
@@ -47,6 +54,9 @@ While the major version is `0`, minor releases may include breaking changes.
   `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
   its camera moves instead of being cached again each frame.
 - Objects outside the view are culled on layers with a `scrollFactor` too.
+- `BrioInstancedMesh` keeps packed instances per camera. Two cameras over one set (a minimap, a split screen) used to
+  pack and upload it again on every frame, even at rest. It costs one more copy of the instance data per camera.
+- Shadows thin out near the edge of the shadow box instead of ending at a hard line.
 - `SpriteDraw` (for custom backends) has two new required fields, `version` and `smooth`.
 
 ### Fixed

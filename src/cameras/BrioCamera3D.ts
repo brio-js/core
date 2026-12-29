@@ -109,6 +109,8 @@ export interface BrioCamera3DOptions {
     exposure?: number;
     /** Distance fog of this camera's passes (none by default). */
     fog?: BrioFog;
+    /** Render layers the camera draws, as bit flags (defaults to all of them). */
+    cullingMask?: number;
 }
 
 /**
@@ -172,6 +174,11 @@ export class BrioCamera3D {
      * ```
      */
     public fog?: BrioFog;
+    /**
+     * Render layers this camera draws, as bit flags: an object is skipped unless its `renderLayers` shares a bit.
+     * Defaults to `-1`, every layer.
+     */
+    public cullingMask: number = -1;
 
     readonly #viewMatrix: Mat4 = Matrix4.create();
     readonly #projectionMatrix: Mat4 = Matrix4.create();
@@ -259,6 +266,7 @@ export class BrioCamera3D {
         this.toneMapping = options.toneMapping ?? "none";
         this.exposure = Math.max(0, options.exposure ?? 1);
         this.fog = options.fog;
+        this.cullingMask = options.cullingMask ?? -1;
     }
 
     /** Unique camera identifier. */

@@ -106,6 +106,9 @@ describe("BrioProfiler", () => {
             objects3DDrawn: 1500,
             objects3DCulled: 20,
             objects3DShadowOnly: 0,
+            objects3DTooFar: 0,
+            objects3DMasked: 0,
+            lodLevels: [0],
             drawCalls3D: 40,
             triangles3D: 123456,
         };

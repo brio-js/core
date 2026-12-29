@@ -1,3 +1,4 @@
+import { BrioLOD, MAX_LOD_LEVELS } from "./BrioLOD";
 import { BrioMesh } from "./BrioMesh";
 import { BrioMaterial } from "./BrioMaterial";
 import { Vec3 } from "../math/vec3";
@@ -378,6 +379,9 @@ export class BrioModel {
      * skin become `BrioSkinnedMesh` parts sharing its pose, and animated nodes move with it. Nothing plays until
      * `animator.play()`.
      *
+     * Sibling nodes named `<name>_LOD0`, `<name>_LOD1` and so on, each with one mesh, become one object with a
+     * `BrioLOD`; assign another to `object.lod` to change the sizes the levels switch at.
+     *
      * Models without a tree (OBJ, `fromData`, glTF with `bake: true`) give the root the mesh when there is one, or
      * one child per mesh (named `<objectName>_part_<index>`).
      *
@@ -430,8 +434,9 @@ export class BrioModel {
             used.add(name);
             return name;
         };
+        const levels = findLevels(nodes, keep);
         for (let i = 0; i < nodes.length; i++) {
-            if (!keep[i]) continue;
+            if (!keep[i] || levels.coarser.has(i)) continue;
             const node = nodes[i];
             const name = unique(`${objectName}/${node.name}`);
             const parts = node.meshes.filter((index) => meshesArr[index] !== undefined);
@@ -457,6 +462,20 @@ export class BrioModel {
             object.transform.scale = node.scale;
             (objects[node.parent] ?? root).addChild(object);
             objects[i] = object;
+            const coarser = levels.of.get(i);
+            if (coarser) {
+                object.lod = new BrioLOD(
+                    [i, ...coarser].map((index, level, all) => {
+                        const mesh = nodes[index].meshes[0];
+                        return {
+                            mesh: meshesArr[mesh].name,
+                            material: this.#materialFor(meshesArr[mesh], mesh),
+                            // A quarter of the view, then a third of it each time; the last level never goes away
+                            screenSize: level === all.length - 1 ? 0 : 0.25 / 3 ** level,
+                        };
+                    }),
+                );
+            }
             if (animator && node.bone !== undefined) animator.bindNode(object, node.bone);
         }
 
@@ -577,6 +596,46 @@ export class BrioModel {
         }
         return BrioModel.#emptyInstance;
     }
+}
+
+/** Levels of detail found among the nodes of a model. */
+interface NodeLevels {
+    /** Coarser nodes of each most detailed node, in order. */
+    readonly of: ReadonlyMap<number, readonly number[]>;
+    /** Every coarser node: drawn through the object of the most detailed one. */
+    readonly coarser: ReadonlySet<number>;
+}
+
+/**
+ * Groups sibling nodes named `<name>_LOD0`, `<name>_LOD1`, ... that each draw one mesh and have no children to keep. A
+ * group without a level 0, or with a gap, stays as separate objects.
+ */
+function findLevels(nodes: readonly ParsedModelNode[], keep: readonly boolean[]): NodeLevels {
+    const of = new Map<number, readonly number[]>();
+    const coarser = new Set<number>();
+    const groups = new Map<string, number[]>();
+    const parents = new Set<number>();
+    for (let i = 0; i < nodes.length; i++) {
+        if (keep[i] && nodes[i].parent >= 0) parents.add(nodes[i].parent);
+    }
+    for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const match = /^(.*?)[_-]?LOD(\d)$/i.exec(node.name);
+        if (!match || !keep[i] || node.meshes.length !== 1 || parents.has(i)) continue;
+        const level = Number(match[2]);
+        if (level >= MAX_LOD_LEVELS) continue;
+        const key = `${node.parent}/${match[1]}`;
+        const group = groups.get(key) ?? [];
+        group[level] ??= i;
+        groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+        const complete = Array.from(group).every((index) => index !== undefined);
+        if (group.length < 2 || !complete) continue;
+        of.set(group[0], group.slice(1));
+        for (const index of group.slice(1)) coarser.add(index);
+    }
+    return { of, coarser };
 }
 
 /** Whether a node's local transform is the identity (within float tolerance). */

@@ -144,8 +144,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
 1. **T-01** slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
-2. **R-09** level of detail and **R-10** visibility (distance, layers, sectors), which build on R-08's instance groups
-   and grid cells (levels per cell).
+2. **R-10** sectors and the grid of static objects; `MSFT_lod` of R-09.
 3. **R-12** lights at scale.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
@@ -445,7 +444,7 @@ Done (slice 4, branch `feat/r-08-grid-culling`):
   against 200 ms. Scenes that see nearly every instance (`meshes-4k-instanced`, `props-10k-static-batch`) are
   unchanged.
 
-#### R-09 Level of detail `[ ]`
+#### R-09 Level of detail `[~]` (`MSFT_lod` open)
 
 P1, M. Depends on R-01, R-08 (instances select levels per cell). Tier: opt-in module, on by default when a `BrioLOD` is assigned. Stones: `rendering`, `assets`.
 
@@ -459,7 +458,12 @@ Design: study section 5, including the API sketch. In addition:
 
 Accept: a scene whose triangle count drops with distance in `renderStats`; no flicker when the camera oscillates around a threshold (test with `game.step`); turning `enabled` off restores level 0.
 
-#### R-10 Visibility: distance, layers, sectors, spatial index `[ ]`
+Done: `BrioLOD` (up to 8 levels with an optional material, 10% hysteresis), `object.lod`, `game.rendering.lod`, levels
+per grid cell of a `BrioInstancedMesh` and per camera, sibling nodes `name_LOD0`, `name_LOD1`, `renderStats.lodLevels`.
+`lod-10k` against `lod-10k-off`, SwiftShader, waiting for the GPU after each frame (median of 3 runs): 99 and 1,420 ms on
+WebGL2; 558 ms on WebGPU, where the scene without levels did not finish 15 frames within minutes. Open: `MSFT_lod`.
+
+#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (sectors and grid open)
 
 P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. Stones: `rendering`, `cameras`, `scenes`.
 
@@ -469,6 +473,10 @@ P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. 
 - Occlusion culling is not in this package; decide it by measurement.
 
 Engine: the test and the API. Developer: sector layout. Accept: a multi-room test scene draws only the visible rooms; `renderStats` reports objects skipped by distance, layer and sector.
+
+Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and
+`camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`. Open: sectors, the default distance per
+layer and the grid of static objects.
 
 #### R-11 Compressed assets `[~]`
 

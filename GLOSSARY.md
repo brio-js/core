@@ -437,3 +437,13 @@ _Avoid_: HDMA Table, Raster Interrupt
 **Layer Scale (`layer.scale`), Zoom Factor (`layer.zoomFactor`)**:
 The size a 2D layer is drawn at around a point of the viewport, and how much of the camera zoom it follows.
 _Avoid_: Parallax Zoom
+
+## 3D Visibility
+
+**Level of Detail (`BrioLOD`)**:
+Simpler meshes for an object that is small on screen, chosen by its size relative to the height of the view.
+_Avoid_: Mesh Quality, Impostor
+
+**Render Layers (`object.renderLayers`), Culling Mask (`camera.cullingMask`)**:
+Bit flags that say which cameras draw a 3D object. They are not the layers of a 2D scene (`BrioLayer`).
+_Avoid_: Visibility Group, Tag
