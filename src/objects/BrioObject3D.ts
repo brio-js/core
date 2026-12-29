@@ -128,7 +128,8 @@ export class BrioObject3D implements VisualSlotOwner {
     /**
      * Distance from the camera, in world units, past which this object and its parts are not drawn and cast no
      * shadow. It is measured from the object's position (from each group of instances for a `BrioInstancedMesh`).
-     * `0` (default) draws it at any distance.
+     * `0` (default) takes the default of its render layers (`game.rendering.layerCullDistances`), or draws it at any
+     * distance; `Infinity` always draws it.
      */
     public cullDistance: number = 0;
     /**
@@ -144,6 +145,11 @@ export class BrioObject3D implements VisualSlotOwner {
      * ```
      */
     public renderLayers: number = 0;
+    /**
+     * Name of the sector this object is in (`game.sectors` or `scene.sectors`): cameras that do not see the sector
+     * skip the object. `""` (default) takes the sector of the parent, or none without one: always considered.
+     */
+    public sector: string = "";
     /**
      * Level of detail drawn last, `-1` before the first frame.
      *
@@ -506,6 +512,7 @@ export class BrioObject3D implements VisualSlotOwner {
         copy.lod = source.lod;
         copy.cullDistance = source.cullDistance;
         copy.renderLayers = source.renderLayers;
+        copy.sector = source.sector;
         copy.transform.position = {
             x: source.transform.position.x,
             y: source.transform.position.y,

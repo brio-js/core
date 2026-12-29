@@ -108,11 +108,21 @@ async function engineBytesPerFrame(page: Page, scenario: Scenario, count: number
                                     shadow: { size: 100, distance: 200 },
                                 }),
                             );
+                            game.sectors
+                                .define("near", {
+                                    volume: { center: { x: 0, y: 5, z: 30 }, radius: 9 },
+                                })
+                                .define("far");
+                            game.rendering.layerCullDistances = [90.5, 80.5, 70.5];
                         }
                         const cube = new B.BrioObject3D(`b${i}`, "box", "mat");
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
                         cube.transform.position.z = -Math.floor(i / 20) * 2;
+                        // Without shadows, every other box is in a sector the camera does not see (R-10)
+                        if (!shadows) cube.sector = i % 2 === 0 ? "near" : "far";
+                        // One layer, or one of two combinations in turn
+                        cube.renderLayers = i % 4 === 0 ? 1 : i % 8 === 2 ? 3 : 5;
                         out.push(cube);
                         moving.push(cube);
                     } else if (scenario === "tilemap") {

@@ -22,6 +22,7 @@ import { BrioCamera2D } from "../cameras/BrioCamera2D";
 import { BrioCamera3D } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
 import { BrioRegistry } from "../core/BrioRegistry";
+import { BrioSectors } from "../core/BrioSectors";
 import {
     BrioCompositor,
     CompositorDebugOptions,
@@ -294,6 +295,18 @@ export interface CanvasRendering {
     autoInstancing?: boolean;
     /** Level of detail selection of objects with a `BrioLOD`. */
     lod?: BrioLODSettings;
+    /**
+     * Default `cullDistance` of the 3D objects of each render layer, by layer number: the entry `n` is for objects
+     * whose `renderLayers` is `1 << n`. `0` or a missing entry sets no limit. An object on several layers takes the
+     * entry of the highest one, and a `cullDistance` of its own comes first.
+     *
+     * @example
+     * ```ts
+     * // Layer 0 (the default one) without a limit, small props (`renderLayers = 2`) up to 40 units away
+     * game.rendering.layerCullDistances = [0, 40];
+     * ```
+     */
+    layerCullDistances?: readonly number[];
 }
 
 /**
@@ -561,6 +574,7 @@ export class BrioGame {
     #ecsWorld: ECSWorld;
     /** Renderable view of the game-level content consumed by the compositor. */
     #source: CompositorSource;
+    readonly #sectors = new BrioSectors();
     /** Per-frame list of sources (game + active scene), reused to avoid allocations. */
     #frameSources: CompositorSource[] = [];
     /** Per-frame debug overlay flags, reused to avoid allocations. */
@@ -822,6 +836,7 @@ export class BrioGame {
             cameras3D: this.#assets.cameras3D.list,
             objects3D: this.#assets.objects3d.list,
             lights: this.#lights.list,
+            sectors: this.#sectors,
         };
 
         if (this.#dimension !== "2d") {
@@ -1038,6 +1053,20 @@ export class BrioGame {
      */
     public get activeScene(): BrioScene | undefined {
         return this.#activeScene;
+    }
+
+    /**
+     * Sectors of the 3D objects added to the game: which rooms can be seen from which. Objects of a scene use
+     * `scene.sectors`.
+     *
+     * @example
+     * ```ts
+     * game.sectors.define("attic", { volume: { center: { x: 0, y: 6, z: 0 }, radius: 4 } });
+     * chest.sector = "attic";
+     * ```
+     */
+    public get sectors(): BrioSectors {
+        return this.#sectors;
     }
 
     /**
@@ -2465,6 +2494,7 @@ export class BrioGame {
         this.#compositor.lodEnabled = lod?.enabled !== false;
         this.#compositor.lodBias = lod?.bias ?? 1;
         this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
+        this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
 
         this.#compositor.renderFrame(
             this.ctx,

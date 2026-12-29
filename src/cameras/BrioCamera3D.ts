@@ -179,6 +179,11 @@ export class BrioCamera3D {
      * Defaults to `-1`, every layer.
      */
     public cullingMask: number = -1;
+    /**
+     * Name of the sector this camera is in (see `BrioSectors`). `""` (default) finds it from the volumes of the
+     * sectors. Set it for a camera placed elsewhere, such as a map that shows what the player sees.
+     */
+    public sector: string = "";
 
     readonly #viewMatrix: Mat4 = Matrix4.create();
     readonly #projectionMatrix: Mat4 = Matrix4.create();

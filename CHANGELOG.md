@@ -25,12 +25,18 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Level of detail** (R-09): `BrioLOD` picks simpler meshes by size on screen, with hysteresis, for each object and for
   each group of instances of a `BrioInstancedMesh`, and for each camera. glTF nodes named `<name>_LOD0`, `<name>_LOD1`, ... load as one
   object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.
-- **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`.
-  `renderStats` gains `objects3DTooFar`, `objects3DMasked`, `lodLevels` and `rasterPlanes`.
+- **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`, and
+  `game.rendering.layerCullDistances`, a default cull distance per render layer. `renderStats` gains `objects3DTooFar`,
+  `objects3DMasked`, `lodLevels` and `rasterPlanes`.
+- **Sectors** (part of R-10): `game.sectors` and `scene.sectors` (`BrioSectors`) say which rooms can be seen from which;
+  a camera skips the objects of the others (`object.sector`). The camera's sector comes from box and sphere volumes or
+  from `camera.sector`, and `connect` / `disconnect` follow doors. In the `3d-sector-museum` example the median frame
+  went from 149 ms to 105 ms, rendered on the CPU by SwiftShader, with 50,000 triangles instead of 227,000.
+  `renderStats.objects3DHiddenBySector` counts what was skipped.
 - glTF materials load their `emissiveFactor` and `KHR_materials_emissive_strength` (part of R-03). A material with an
   emissive texture stays dark, as textures of that kind are not read yet. Canvas2D does not draw emissive light.
-- Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade` and `3d-lod-forest`, and a page that lists every
-  example.
+- Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade`, `3d-lod-forest` and `3d-sector-museum`, and a
+  page that lists every example.
 
 ### Changed
 

@@ -461,7 +461,7 @@ Accept: a scene whose triangle count drops with distance in `renderStats`; no fl
 
 Done: `BrioLOD` (up to 8 levels with an optional material, 10% hysteresis), `object.lod`, `game.rendering.lod`, levels per grid cell of a `BrioInstancedMesh` (one draw per level in use), import of sibling nodes `name_LOD0`, `name_LOD1`, `renderStats.lodLevels`. The level is kept on the object, so two cameras at different distances share one hysteresis state. `lodBias` per object was left out: thresholds are per `BrioLOD`. Measured with SwiftShader (one run of 20 frames), `lod-10k` against `lod-10k-off`: 0.67 M against 20.0 M triangles, 96 ms against 1,376 ms. Open: `MSFT_lod`.
 
-#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (sectors and grid open)
+#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (grid open)
 
 P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. Stones: `rendering`, `cameras`, `scenes`.
 
@@ -472,7 +472,13 @@ P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. 
 
 Engine: the test and the API. Developer: sector layout. Accept: a multi-room test scene draws only the visible rooms; `renderStats` reports objects skipped by distance, layer and sector.
 
-Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and `camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`. Open: sectors, the default distance per layer and the grid of static objects.
+Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and `camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`; `game.rendering.layerCullDistances`; sectors (`BrioSectors` in `game.sectors` and `scene.sectors`, `renderStats.objects3DHiddenBySector`, example `3d-sector-museum`, whose browser test compares the image with and without them). Decisions taken:
+
+- Seeing is mutual: `sees` and `connect()` link both sectors. Doors are `connect()` / `disconnect()` calls of the game.
+- Where volumes overlap, what any of them sees is drawn, so nothing vanishes while crossing a doorway.
+- Sectors are not part of checkpoints; the game that opened a door closes it again after a restore.
+
+Open: the grid of static objects. Measured on 2026-12-29 with everything out of view (Chromium, median of 400 frames): 4,000 objects add about 0.7 ms per frame and 16,000 about 3.4 ms, and that is all the grid could save. Crowded scenes already have `BrioInstancedMesh` and `BrioStaticBatch`, which cull by group, so it waits for a game that needs it.
 
 #### R-11 Compressed assets `[~]`
 
