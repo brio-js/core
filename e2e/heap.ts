@@ -345,16 +345,12 @@ export async function engineBytesPerFrame(
             // so the JIT reaches its optimizing tier (where their fractional numbers stop being boxed) later than the
             // per-object paths: warm them up longer. The instanced scene rebuilds every set each frame, so its frames
             // are costly: a shorter warm-up keeps it inside the test timeout on CI runners
+            // With 300 frames the getters of 100 boxes were still boxing when the measurement began (500 B per frame,
+            // against 105 B once compiled)
             window.__must(
                 window.__run,
                 "window.__run",
-            )(
-                scenario === "physics" || shadows || skinned || levels || mixed
-                    ? 2400
-                    : instanced
-                      ? 1200
-                      : 300,
-            );
+            )(scenario === "physics" || shadows || skinned || levels || mixed ? 2400 : 1200);
         },
         { scenario, count, backend },
     );
