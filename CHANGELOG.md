@@ -25,6 +25,13 @@ While the major version is `0`, minor releases may include breaking changes.
   and WebGL2 bend vertices on the GPU, in the shadow pass too, and draw characters that share a mesh and a material in
   one instanced call, each with its own pose; Canvas2D bends them on the CPU. New loader limits: `maxAnimationChannels`
   and `maxKeyframes`.
+- **Raster planes** (`BrioRasterPlane`, part of T-02): a sprite, tile map or canvas drawn as a rotating and zooming
+  plane or as a floor in perspective, with a table of parameters per screen line that `onLine` can change, distance fog,
+  and `project` / `unproject` / `place` to put sprites on the floor. Added to a layer with `layer.addPlane()`. Runs on
+  WebGPU, WebGL2 and the 2D canvas. `renderStats.rasterPlanes` counts them.
+- **Layer scaling** (part of T-02): `layer.scale` with `scaleOrigin`, `layer.zoomFactor` (how much the layer follows the
+  camera zoom) and `layer.filter` (`"smooth"` or `"pixelated"`). `CameraScreenSpace2D.layer` converts coordinates of a
+  scaled layer.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.
 
 ### Changed
@@ -36,8 +43,16 @@ While the major version is `0`, minor releases may include breaking changes.
 - 2D games follow the same cascade and `renderBackend`: before, they always asked for WebGL2, so
   `renderBackend: "canvas2d"` had no effect on their sprites. Now it draws them on the 2D canvas.
 
+- **2D on the GPU** (T-01, second slice): one batch mixes up to 8 textures; tile map chunks, upright text and
+  `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
+  its camera moves instead of being cached again each frame.
+- Objects outside the view are culled on layers with a `scrollFactor` too.
+- `SpriteDraw` (for custom backends) has two new required fields, `version` and `smooth`.
+
 ### Fixed
 
+- The WebGPU sprite renderer allocated an object per sprite and frame.
+- Scaled tile maps were smoothed in `"pixelated"` mode when every sprite was drawn on the GPU.
 - `renderStats.triangles3D` on WebGL2 counts the triangles of every object drawn into the shadow map. Objects drawn
   one by one were missing, while instanced ones were counted.
 

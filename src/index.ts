@@ -29,6 +29,7 @@ import { GLTFLoader } from "./assets/loaders/GLTFLoader";
 import { BrioObject2D as Object2D } from "./objects/BrioObject2D";
 import { BrioObject3D as Object3D } from "./objects/BrioObject3D";
 import { BrioInstancedMesh as InstancedMesh } from "./objects/BrioInstancedMesh";
+import { BrioRasterPlane as RasterPlane } from "./objects/BrioRasterPlane";
 import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioText as Text } from "./objects/BrioText";
@@ -235,6 +236,14 @@ export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject
 export type { BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
+export type {
+    BrioRasterPlaneOptions,
+    RasterPlaneFog,
+    RasterPlaneLine,
+    RasterPlanePoint,
+    RasterPlaneProjection,
+    RasterPlaneSource,
+} from "./objects/BrioRasterPlane";
 export type { CollisionListener, CollisionPhase } from "./physics/BrioCollisionEvents";
 export type {
     InputBinding,
@@ -349,6 +358,7 @@ export type {
     BrioCharacterContact3D,
 } from "./physics/BrioCharacterBody";
 export type { CameraBounds2D, CameraScreenSpace2D } from "./cameras/BrioCamera2D";
+export type { LayerProjection2D } from "./cameras/layerView";
 export type {
     CameraProjection3D,
     BrioCamera3DOptions,
@@ -363,7 +373,7 @@ export type {
     BrioFirstPersonControlsOptions,
     BrioThirdPersonControlsOptions,
 } from "./cameras/BrioCameraControls";
-export type { LayerPolicy, BrioLayerOptions } from "./core/BrioLayer";
+export type { LayerPolicy, LayerFilter, BrioLayerOptions } from "./core/BrioLayer";
 export type { ViewportRect } from "./core/BrioViewport";
 export type { MouseButton } from "./input/BrioMouse";
 export type { TouchPoint } from "./input/BrioTouch";
@@ -377,6 +387,7 @@ export type {
     RenderPassDescriptor,
     RenderPassParameters,
     LegacyRenderBackend,
+    RasterPlaneDraw,
     SpriteDraw,
     SpriteImage,
 } from "./rendering/contracts/RenderBackend";
@@ -449,6 +460,7 @@ export {
     Object2D as BrioObject2D,
     Object3D as BrioObject3D,
     InstancedMesh as BrioInstancedMesh,
+    RasterPlane as BrioRasterPlane,
     SkinnedMesh as BrioSkinnedMesh,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
@@ -565,6 +577,7 @@ const Brio = {
     Object2D,
     Object3D,
     InstancedMesh,
+    RasterPlane,
     SkinnedMesh,
     StaticBatch,
     Text,

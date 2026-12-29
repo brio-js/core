@@ -122,6 +122,61 @@ export interface SpriteDraw {
     sh: number;
     /** Opacity in `[0, 1]`. */
     opacity: number;
+    /**
+     * Version of the pixels of a canvas image: the backend uploads the canvas again only when it changes. `-1` for a
+     * canvas that can change at any time (uploaded once per run); ignored for images and bitmaps.
+     */
+    version: number;
+    /** Whether the image is filtered when scaled; overrides the run for this sprite. */
+    smooth: boolean;
+}
+
+/**
+ * One raster plane for `RenderBackend.drawRasterPlane()`: a rectangle where every line has its own position and step
+ * on the image. The record is reused by the caller; the backend copies what it keeps.
+ */
+export interface RasterPlaneDraw {
+    /** Identity of the plane, for the resources the backend keeps for it. */
+    key: object;
+    /** Image to sample, fully loaded. */
+    image: SpriteImage;
+    /** Changes with the pixels of `image`. */
+    imageVersion: number;
+    /** Width of the image in plane pixels (the units of the table). */
+    planeWidth: number;
+    /** Height of the image in plane pixels. */
+    planeHeight: number;
+    /** Left edge in canvas pixels. */
+    x: number;
+    /** Top edge in canvas pixels. */
+    y: number;
+    /** Width in canvas pixels. */
+    width: number;
+    /** Height in canvas pixels. */
+    height: number;
+    /** Table steps (`du`, `dv`) per canvas pixel: game pixels per canvas pixel. */
+    unitsPerPixel: number;
+    /**
+     * Eight floats per line: position on the plane at the left edge (2), step per game pixel to the right (2),
+     * opacity, fog share, two unused.
+     */
+    table: Float32Array;
+    /** Lines in `table`, at most 2048, spread evenly over `height`. */
+    lines: number;
+    /** Changes with the contents of `table`. */
+    tableVersion: number;
+    /** Whether the image repeats in every direction; otherwise nothing is drawn past its edges. */
+    repeat: boolean;
+    /** Whether the image is filtered when scaled. */
+    smooth: boolean;
+    /** Opacity of the whole plane in `[0, 1]`. */
+    opacity: number;
+    /** Fog color, sRGB channels in `[0, 1]`. */
+    fogR: number;
+    /** Fog color, green. */
+    fogG: number;
+    /** Fog color, blue. */
+    fogB: number;
 }
 
 /** Counters of the last ended pass (`RenderBackend.stats`). */
@@ -270,6 +325,16 @@ export interface RenderBackend {
      * end the run and draw it through the 2D canvas
      */
     drawSprite?(sprite: Readonly<SpriteDraw>): boolean;
+
+    /**
+     * Optional (`capabilities.sprites2D`): draws a raster plane in the current run, in submission order with its
+     * sprites.
+     *
+     * @param plane Image, rectangle and line table (reused by the caller)
+     * @returns `false` when it cannot be drawn on the GPU (no run, or an image larger than the context allows); the
+     * caller then draws it on the 2D canvas
+     */
+    drawRasterPlane?(plane: Readonly<RasterPlaneDraw>): boolean;
 
     /** Optional (`capabilities.sprites2D`): draws the sprites of the run and blends them over the 2D canvas. */
     endSprites?(): void;

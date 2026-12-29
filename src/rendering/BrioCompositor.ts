@@ -27,7 +27,9 @@ import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
 import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 import { buildLightingEnvironment, createLightingEnvironment } from "./lighting";
-import { drawTileMaps } from "./BrioTileMapRenderer";
+import { drawRasterPlane2D, rasterPlaneDrawOf } from "./BrioRasterPlaneRenderer";
+import { drawTileMaps, type TileChunkSink } from "./BrioTileMapRenderer";
+import { LayerView, resolveLayerView } from "../cameras/layerView";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -121,6 +123,8 @@ export interface CompositorStats {
      * canvas; after `MAX_SPRITE_RUNS_PER_FRAME` the rest of the frame draws on the 2D canvas.
      */
     spriteRuns2D: number;
+    /** Raster planes (`BrioRasterPlane`) drawn in the last frame, on the GPU or the 2D canvas. */
+    rasterPlanes: number;
 }
 
 /**
@@ -144,12 +148,67 @@ interface StaticLayerCache {
     valid: boolean;
     x: number;
     y: number;
-    zoom: number;
+    scaleX: number;
+    scaleY: number;
     rotation: number;
+    /** Frames in a row the view changed. */
+    moves: number;
+    /** Changes with the pixels of `surface`. */
+    version: number;
     width: number;
     height: number;
     scale: number;
     pixelRatio: number;
+}
+
+/** Frames in a row a camera moves before the GPU renderer draws a static layer without its cache. */
+const STATIC_CACHE_MOVES = 2;
+
+/** Draws tile map chunks as sprites of the open run. */
+class ChunkSink implements TileChunkSink {
+    public surface: HTMLCanvasElement | OffscreenCanvas | undefined;
+    public version: number = 0;
+    public x: number = 0;
+    public y: number = 0;
+    public opacity: number = 1;
+    public refused: number = 0;
+    /** `game.scale`. */
+    public scale: number = 1;
+    /** Backend with the open run, set by the compositor. */
+    public backend: RenderBackend | undefined;
+    readonly #sprites: BrioSpriteRenderer;
+    readonly #matrix: Readonly<Affine2D>;
+    readonly #draw: SpriteDraw;
+
+    constructor(sprites: BrioSpriteRenderer, matrix: Readonly<Affine2D>, draw: SpriteDraw) {
+        this.#sprites = sprites;
+        this.#matrix = matrix;
+        this.#draw = draw;
+    }
+
+    public draw(): boolean {
+        const surface = this.surface;
+        if (!surface) return false;
+        const m = this.#matrix;
+        const x = this.x * this.scale;
+        const y = this.y * this.scale;
+        const width = surface.width * this.scale;
+        const height = surface.height * this.scale;
+        const draw = this.#draw;
+        draw.image = surface;
+        draw.version = this.version;
+        draw.smooth = this.#sprites.smooth;
+        draw.x = m.a * x + m.c * y + m.e;
+        draw.y = m.b * x + m.d * y + m.f;
+        draw.ux = m.a * width;
+        draw.uy = m.b * width;
+        draw.vx = m.c * height;
+        draw.vy = m.d * height;
+        draw.sw = 0;
+        draw.sh = 0;
+        draw.opacity = this.opacity;
+        return this.backend?.drawSprite?.(draw) ?? false;
+    }
 }
 
 function compareLayerOrder(a: BrioLayer, b: BrioLayer): number {
@@ -182,6 +241,8 @@ export class BrioCompositor {
     #materials: AssetsById<BrioMaterial> = NO_ASSETS;
     readonly #defaultMaterial = new BrioMaterial("mat_brio_default", { color: "#9ca3af" });
     readonly #defaultCamera = new BrioCamera2D("cam_brio_default");
+    /** Camera of the `ui` layers: always at the origin, so only their own scale moves them. */
+    readonly #screenCamera = new BrioCamera2D("cam_brio_screen");
     readonly #defaultCameraList: BrioCamera2D[] = [this.#defaultCamera];
     readonly #defaultLights: readonly BrioLight[] = BrioLight.createDefaultRig();
     readonly #lightEnvironment = createLightingEnvironment();
@@ -203,6 +264,7 @@ export class BrioCompositor {
         instancedDraws3D: 0,
         gpuSprites2D: 0,
         spriteRuns2D: 0,
+        rasterPlanes: 0,
     };
     /** Material drawn in place of every 3D material by the `wireframe3D` debug view. */
     #wireframeMaterial: BrioMaterial | undefined;
@@ -286,7 +348,14 @@ export class BrioCompositor {
         sw: 0,
         sh: 0,
         opacity: 1,
+        version: -1,
+        smooth: true,
     };
+    /** View of the layer being drawn. */
+    readonly #view = new LayerView();
+    readonly #chunkSink: ChunkSink;
+    /** Number of static cache redraws, the version of their pixels. */
+    #cacheVersion = 0;
 
     /**
      * Creates a new `BrioCompositor`.
@@ -295,6 +364,7 @@ export class BrioCompositor {
      */
     constructor(sprites: BrioSpriteRenderer) {
         this.#sprites = sprites;
+        this.#chunkSink = new ChunkSink(sprites, this.#layerMatrix, this.#spriteDraw);
     }
 
     /** Counters of the most recently rendered frame. */
@@ -331,6 +401,7 @@ export class BrioCompositor {
             backend?.capabilities?.sprites2D && backend.beginSprites && backend.drawSprite
                 ? backend
                 : undefined;
+        this.#chunkSink.backend = this.#backend2D;
     }
 
     /** Whether sprites draw through the GPU 2D renderer (`configure2D()` got a backend with `sprites2D`). */
@@ -375,10 +446,13 @@ export class BrioCompositor {
         stats.instancedDraws3D = 0;
         stats.gpuSprites2D = 0;
         stats.spriteRuns2D = 0;
+        stats.rasterPlanes = 0;
         // A frame that threw left its run open: the backend drops it when the next run begins
         this.#spriteRun = false;
         this.#spritesRefused = false;
         this.#debug = debug;
+        // Before any save(): a layer filter changes it inside one, and restore() brings it back
+        this.#sprites.syncSmoothingState();
         this.#pixelRatio = pixelRatio > 0 ? pixelRatio : 1;
 
         for (let s = 0; s < sources.length; s++) {
@@ -400,7 +474,7 @@ export class BrioCompositor {
                 );
             }
 
-            this.#endSpriteRun();
+            if (source.cameras3D.length > 0) this.#endSpriteRun();
             this.#render3DPasses(ctx, source, width, height);
         }
 
@@ -411,30 +485,17 @@ export class BrioCompositor {
             for (let l = 0; l < layers.length; l++) {
                 const layer = layers[l];
                 if (!layer.visible || layer.policy !== "ui") continue;
-                if (layer.tileMaps.length > 0) {
-                    this.#endSpriteRun();
-                    stats.tileChunksDrawn += drawTileMaps(
-                        ctx,
-                        layer.tileMaps,
-                        0,
-                        0,
-                        width / gameScale,
-                        height / gameScale,
-                        gameScale,
-                    );
-                }
-                const objects = layer.getSortedObjects();
-                if (this.#backend2D) {
-                    const ratio = this.#pixelRatio;
-                    this.#setRunRect(0, 0, width * ratio, height * ratio);
-                    this.#layerMatrix.set(ratio, 0, 0, ratio, 0, 0);
-                    this.#queueObjects(ctx, objects, undefined, 1, undefined, layer, 0, 0, 0, 0);
-                    continue;
-                }
-                for (let i = 0; i < objects.length; i++) {
-                    this.#sprites.renderObject(objects[i], ctx);
-                }
-                stats.objectsDrawn += objects.length;
+                this.#drawLayer(
+                    ctx,
+                    layer,
+                    this.#screenCamera,
+                    0,
+                    0,
+                    width,
+                    height,
+                    gameScale,
+                    false,
+                );
             }
         }
         this.#endSpriteRun();
@@ -472,6 +533,9 @@ export class BrioCompositor {
             camera.size.y = vh;
         }
 
+        const ratio = this.#pixelRatio;
+        // A run left open by the previous pass blends before this one clips the canvas
+        this.#setRunRect(vx * ratio, vy * ratio, vw * ratio, vh * ratio);
         ctx.save();
         ctx.beginPath();
         ctx.rect(vx, vy, vw, vh);
@@ -482,61 +546,30 @@ export class BrioCompositor {
             if (!layer.visible || layer.policy === "ui") continue;
 
             if (layer.policy === "static") {
-                this.#endSpriteRun();
                 this.#renderStaticLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale);
-            } else if (this.#backend2D) {
-                if (layer.tileMaps.length > 0) {
-                    this.#endSpriteRun();
-                    ctx.save();
-                    ctx.translate(vx, vy);
-                    this.#applyCameraTransform(ctx, camera, layer, vw, vh, gameScale);
-                    this.#drawLayerTileMaps(ctx, layer, camera, vw, vh, gameScale);
-                    ctx.restore();
-                }
-                const ratio = this.#pixelRatio;
-                this.#setRunRect(vx * ratio, vy * ratio, vw * ratio, vh * ratio);
-                const matrix = this.#layerMatrix.set(ratio, 0, 0, ratio, 0, 0);
-                matrix.translate(vx, vy);
-                this.#applyCameraTransform(matrix, camera, layer, vw, vh, gameScale);
-                this.#queueObjects(
-                    ctx,
-                    layer.getSortedObjects(),
-                    layer.policy === "dynamic" ? camera : undefined,
-                    gameScale,
-                    camera,
-                    layer,
-                    vx,
-                    vy,
-                    vw,
-                    vh,
-                );
             } else {
-                ctx.save();
-                ctx.translate(vx, vy);
-                this.#applyCameraTransform(ctx, camera, layer, vw, vh, gameScale);
-                this.#drawLayerTileMaps(ctx, layer, camera, vw, vh, gameScale);
-                // Culling stays on for rotated cameras and any game.scale (D-12)
-                this.#drawObjects(
-                    ctx,
-                    layer.getSortedObjects(),
-                    layer.policy === "dynamic" ? camera : undefined,
-                    gameScale,
-                    layer.scrollFactor,
-                );
-                ctx.restore();
+                this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
             }
         }
 
-        // The run blends over the 2D canvas inside this pass's clip, before the debug outlines
-        this.#endSpriteRun();
-        if (debug.showRenderBounds || debug.showCollisionBounds) {
+        const outlines = debug.showRenderBounds || debug.showCollisionBounds;
+        // A run over the whole canvas can go on into the next source and the ui layers: one composite for all of it
+        if (outlines || vx !== 0 || vy !== 0 || vw !== width || vh !== height) this.#endSpriteRun();
+        if (outlines) {
             ctx.save();
             ctx.translate(vx, vy);
             for (let l = 0; l < layers.length; l++) {
                 const layer = layers[l];
                 if (!layer.visible || layer.policy === "ui") continue;
                 ctx.save();
-                this.#applyCameraTransform(ctx, camera, layer, vw, vh, gameScale);
+                this.#applyLayerView(
+                    ctx,
+                    camera,
+                    resolveLayerView(this.#view, camera, layer, vw, vh, gameScale),
+                    vw,
+                    vh,
+                    gameScale,
+                );
                 const objects = layer.getSortedObjects();
                 if (debug.showRenderBounds) this.#sprites.renderBounds(objects);
                 if (debug.showCollisionBounds) this.#sprites.renderCollisions(objects);
@@ -548,72 +581,180 @@ export class BrioCompositor {
         ctx.restore();
     }
 
-    #applyCameraTransform(
-        ctx: Transform2DSink,
-        camera: BrioCamera2D,
-        layer: BrioLayer,
-        vw: number,
-        vh: number,
-        gameScale: number,
-    ): void {
-        const zoom = camera.zoom;
-        if (camera.rotation !== 0) {
-            ctx.translate(vw * 0.5, vh * 0.5);
-            ctx.rotate(-camera.rotation);
-            ctx.translate(-vw * 0.5, -vh * 0.5);
-        }
-        if (zoom !== 1) ctx.scale(zoom, zoom);
-        const sf = layer.scrollFactor;
-        ctx.translate(-camera.renderX * sf.x * gameScale, -camera.renderY * sf.y * gameScale);
-    }
-
-    /** Draws the visible chunks of the layer's tile maps (world rectangle seen by `camera`, rotation-safe). */
-    #drawLayerTileMaps(
+    /**
+     * Draws the planes, tile maps and objects of a layer, in that order, for one viewport: through the GPU 2D
+     * renderer when there is one, or on `ctx`.
+     *
+     * @param cull Whether objects outside the view are skipped (`ui` layers draw all of theirs)
+     */
+    #drawLayer(
         ctx: Context2D,
         layer: BrioLayer,
         camera: BrioCamera2D,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+        cull: boolean,
+    ): void {
+        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        const ratio = this.#pixelRatio;
+        const sprites = this.#sprites;
+        sprites.layerFilter = layer.filter;
+        const planes = layer.planes;
+        const maps = layer.tileMaps;
+        const objects = layer.getSortedObjects();
+        const backend = this.#backend2D;
+        if (backend) {
+            this.#setRunRect(vx * ratio, vy * ratio, vw * ratio, vh * ratio);
+            const matrix = this.#layerMatrix.set(ratio, 0, 0, ratio, 0, 0);
+            matrix.translate(vx, vy);
+            this.#applyLayerView(matrix, camera, view, vw, vh, gameScale);
+        }
+        if (planes.length > 0) {
+            this.#drawPlanes(ctx, layer, vx * ratio, vy * ratio, vw * ratio, vh * ratio, gameScale);
+        }
+        if (maps.length > 0 && !(backend && this.#queueTileMaps(ctx, layer, gameScale))) {
+            this.#endSpriteRun();
+            ctx.save();
+            ctx.translate(vx, vy);
+            this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
+            this.#drawLayerTileMaps(ctx, layer, gameScale);
+            ctx.restore();
+        }
+        if (backend) {
+            this.#queueObjects(ctx, objects, cull, gameScale, camera, vx, vy, vw, vh);
+        } else if (objects.length > 0) {
+            ctx.save();
+            ctx.translate(vx, vy);
+            this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
+            // Culling stays on for rotated cameras and any game.scale (D-12)
+            this.#drawObjects(ctx, layer, objects, cull);
+            ctx.restore();
+        }
+        sprites.layerFilter = undefined;
+    }
+
+    /** Maps the world pixels of a layer (times `gameScale`, which objects apply themselves) to viewport pixels. */
+    #applyLayerView(
+        sink: Transform2DSink,
+        camera: BrioCamera2D,
+        view: Readonly<LayerView>,
         vw: number,
         vh: number,
         gameScale: number,
     ): void {
-        if (layer.tileMaps.length === 0) return;
-        const sf = layer.scrollFactor;
-        const k = 1 / (camera.zoom * gameScale);
-        let left = camera.renderX * sf.x;
-        let top = camera.renderY * sf.y;
-        let right = left + vw * k;
-        let bottom = top + vh * k;
         if (camera.rotation !== 0) {
-            // A rotated view fits in the circle around its center
-            const cx = (left + right) * 0.5;
-            const cy = (top + bottom) * 0.5;
-            const half = Math.hypot(vw, vh) * 0.5 * k;
-            left = cx - half;
-            right = cx + half;
-            top = cy - half;
-            bottom = cy + half;
+            sink.translate(vw * 0.5, vh * 0.5);
+            sink.rotate(-camera.rotation);
+            sink.translate(-vw * 0.5, -vh * 0.5);
         }
+        const scaleX = view.scaleX / gameScale;
+        const scaleY = view.scaleY / gameScale;
+        if (scaleX !== 1 || scaleY !== 1) sink.scale(scaleX, scaleY);
+        sink.translate(-view.x * gameScale, -view.y * gameScale);
+    }
+
+    /**
+     * Draws the raster planes of a layer into a viewport given in canvas pixels. Planes have a camera of their own, so
+     * the layer view does not apply.
+     */
+    #drawPlanes(
+        ctx: Context2D,
+        layer: BrioLayer,
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        gameScale: number,
+        gpu: boolean = true,
+    ): void {
+        const planes = layer.planes;
+        const backend = gpu ? this.#backend2D : undefined;
+        const smooth = this.#sprites.smooth;
+        const pixelsPerUnit = gameScale * this.#pixelRatio;
+        for (let i = 0; i < planes.length; i++) {
+            const plane = planes[i];
+            const draw = rasterPlaneDrawOf(plane, x, y, width, height, pixelsPerUnit, smooth);
+            if (!draw) continue;
+            this.#stats.rasterPlanes++;
+            if (
+                backend?.drawRasterPlane &&
+                this.#openSpriteRun(backend) &&
+                backend.drawRasterPlane(draw)
+            ) {
+                continue;
+            }
+            if (gpu) this.#endSpriteRun();
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            drawRasterPlane2D(ctx, plane, draw);
+            ctx.restore();
+        }
+    }
+
+    /**
+     * Draws the visible chunks of the layer's tile maps through the GPU 2D renderer with `#layerMatrix`, one sprite
+     * per chunk.
+     *
+     * @returns `false` when they must draw on the 2D canvas
+     */
+    #queueTileMaps(ctx: Context2D, layer: BrioLayer, gameScale: number): boolean {
+        const backend = this.#backend2D;
+        if (!backend || !this.#openSpriteRun(backend)) return false;
+        const view = this.#view;
+        const sink = this.#chunkSink;
+        sink.scale = gameScale;
+        sink.refused = 0;
+        const smoothing = ctx.imageSmoothingEnabled;
+        // Chunks are rasterized with the smoothing of the context
+        ctx.imageSmoothingEnabled = this.#sprites.smooth;
+        const drawn = drawTileMaps(
+            ctx,
+            layer.tileMaps,
+            view.left,
+            view.top,
+            view.right,
+            view.bottom,
+            gameScale,
+            sink,
+        );
+        ctx.imageSmoothingEnabled = smoothing;
+        sink.surface = undefined;
+        this.#spriteDraw.image = undefined;
+        this.#stats.tileChunksDrawn += drawn;
+        return drawn > 0 || sink.refused === 0;
+    }
+
+    /** Draws the visible chunks of the layer's tile maps on `ctx`, which holds the layer view. */
+    #drawLayerTileMaps(ctx: Context2D, layer: BrioLayer, gameScale: number): void {
+        if (layer.tileMaps.length === 0) return;
+        const view = this.#view;
+        if (layer.filter !== undefined) this.#sprites.applySmoothingTo(ctx);
         this.#stats.tileChunksDrawn += drawTileMaps(
             ctx,
             layer.tileMaps,
-            left,
-            top,
-            right,
-            bottom,
+            view.left,
+            view.top,
+            view.right,
+            view.bottom,
             gameScale,
         );
     }
 
+    /** Draws `objects` on `ctx`, which holds the layer view. */
     #drawObjects(
         ctx: Context2D,
+        layer: BrioLayer,
         objects: readonly BrioObject2D[],
-        cullCamera?: BrioCamera2D,
-        gameScale: number = 1,
-        scrollFactor?: { readonly x: number; readonly y: number },
+        cull: boolean,
     ): void {
+        const view = this.#view;
+        if (layer.filter !== undefined) this.#sprites.applySmoothingTo(ctx);
         for (let i = 0; i < objects.length; i++) {
             const obj = objects[i];
-            if (cullCamera && !cullCamera.isVisible(obj, gameScale, scrollFactor)) {
+            if (cull && !BrioCamera2D.isVisibleIn(obj, view)) {
                 this.#stats.objectsCulled++;
                 continue;
             }
@@ -648,15 +789,14 @@ export class BrioCompositor {
      * sprite. Objects that need the 2D canvas (text) end the run and draw there with the same camera transform, so
      * the order of the layer is kept.
      *
-     * @param camera Camera of the layer (`undefined` for `ui` layers, drawn in screen space)
+     * @param cull Whether objects outside `#view` are skipped
      */
     #queueObjects(
         ctx: Context2D,
         objects: readonly BrioObject2D[],
-        cullCamera: BrioCamera2D | undefined,
+        cull: boolean,
         gameScale: number,
-        camera: BrioCamera2D | undefined,
-        layer: BrioLayer,
+        camera: BrioCamera2D,
         vx: number,
         vy: number,
         vw: number,
@@ -666,11 +806,11 @@ export class BrioCompositor {
         const sprites = this.#sprites;
         const draw = this.#spriteDraw;
         const matrix = this.#layerMatrix;
-        const scrollFactor = layer.scrollFactor;
+        const view = this.#view;
         const stats = this.#stats;
         for (let i = 0; i < objects.length; i++) {
             const obj = objects[i];
-            if (cullCamera && !cullCamera.isVisible(obj, gameScale, scrollFactor)) {
+            if (cull && !BrioCamera2D.isVisibleIn(obj, view)) {
                 stats.objectsCulled++;
                 continue;
             }
@@ -688,10 +828,9 @@ export class BrioCompositor {
             }
             this.#endSpriteRun();
             ctx.save();
-            if (camera) {
-                ctx.translate(vx, vy);
-                this.#applyCameraTransform(ctx, camera, layer, vw, vh, gameScale);
-            }
+            if (sprites.layerFilter !== undefined) sprites.applySmoothingTo(ctx);
+            ctx.translate(vx, vy);
+            this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
             sprites.renderObject(obj, ctx);
             ctx.restore();
         }
@@ -736,59 +875,90 @@ export class BrioCompositor {
         const cache = this.#getStaticCache(layer, camera, vw, vh);
         if (!cache.ctx) {
             // No offscreen support: degrade to a per-frame redraw
-            ctx.save();
-            ctx.translate(vx, vy);
-            this.#applyCameraTransform(ctx, camera, layer, vw, vh, gameScale);
-            this.#drawLayerTileMaps(ctx, layer, camera, vw, vh, gameScale);
-            this.#drawObjects(ctx, layer.getSortedObjects());
-            ctx.restore();
+            this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
             return;
         }
 
-        const sf = layer.scrollFactor;
-        const camX = camera.renderX * sf.x;
-        const camY = camera.renderY * sf.y;
+        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
         const objects = layer.getSortedObjects();
+        const ratio = this.#pixelRatio;
+        const moved =
+            cache.x !== view.x ||
+            cache.y !== view.y ||
+            cache.scaleX !== view.scaleX ||
+            cache.scaleY !== view.scaleY ||
+            cache.rotation !== camera.rotation;
+        cache.moves = moved ? cache.moves + 1 : 0;
         const stale =
             !cache.valid ||
+            moved ||
             layer.isDirty ||
-            cache.x !== camX ||
-            cache.y !== camY ||
-            cache.zoom !== camera.zoom ||
-            cache.rotation !== camera.rotation ||
             cache.width !== vw ||
             cache.height !== vh ||
             cache.scale !== gameScale ||
-            cache.pixelRatio !== this.#pixelRatio ||
+            cache.pixelRatio !== ratio ||
             this.#hasDirtyObject(source.world, objects);
 
         if (stale) {
-            const cctx = cache.ctx;
-            const ratio = this.#pixelRatio;
-            cctx.setTransform(1, 0, 0, 1, 0, 0);
-            cctx.clearRect(0, 0, cache.surface.width, cache.surface.height);
-            // The cache is rasterized at the canvas resolution, in logical pixels like the main context
-            cctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-            this.#sprites.applySmoothingTo(cctx);
-            cctx.save();
-            this.#applyCameraTransform(cctx, camera, layer, vw, vh, gameScale);
-            this.#drawLayerTileMaps(cctx, layer, camera, vw, vh, gameScale);
-            this.#drawObjects(cctx, objects);
-            cctx.restore();
-
-            this.#stats.staticRedraws++;
-            this.#stats.staticRedrawsTotal++;
-            cache.valid = true;
-            cache.x = camX;
-            cache.y = camY;
-            cache.zoom = camera.zoom;
+            cache.x = view.x;
+            cache.y = view.y;
+            cache.scaleX = view.scaleX;
+            cache.scaleY = view.scaleY;
             cache.rotation = camera.rotation;
             cache.width = vw;
             cache.height = vh;
             cache.scale = gameScale;
-            cache.pixelRatio = this.#pixelRatio;
+            cache.pixelRatio = ratio;
+            // Under a moving camera the cache would be drawn and uploaded whole on every frame, for one use: the GPU
+            // renderer draws the visible content instead, until the camera rests
+            if (this.#backend2D && cache.moves >= STATIC_CACHE_MOVES && !this.#spritesRefused) {
+                cache.valid = false;
+                this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
+                return;
+            }
+            const cctx = cache.ctx;
+            const sprites = this.#sprites;
+            sprites.layerFilter = layer.filter;
+            cctx.setTransform(1, 0, 0, 1, 0, 0);
+            cctx.clearRect(0, 0, cache.surface.width, cache.surface.height);
+            this.#drawPlanes(cctx, layer, 0, 0, vw * ratio, vh * ratio, gameScale, false);
+            // The cache is rasterized at the canvas resolution, in logical pixels like the main context
+            cctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+            sprites.applySmoothingTo(cctx);
+            cctx.save();
+            this.#applyLayerView(cctx, camera, view, vw, vh, gameScale);
+            this.#drawLayerTileMaps(cctx, layer, gameScale);
+            this.#drawObjects(cctx, layer, objects, true);
+            cctx.restore();
+            sprites.layerFilter = undefined;
+
+            this.#stats.staticRedraws++;
+            this.#stats.staticRedrawsTotal++;
+            cache.valid = true;
+            cache.version = ++this.#cacheVersion;
         }
 
+        const backend = this.#backend2D;
+        if (backend) {
+            this.#setRunRect(vx * ratio, vy * ratio, vw * ratio, vh * ratio);
+            const draw = this.#spriteDraw;
+            draw.image = cache.surface;
+            draw.version = cache.version;
+            draw.smooth = false;
+            draw.x = vx * ratio;
+            draw.y = vy * ratio;
+            draw.ux = cache.surface.width;
+            draw.uy = 0;
+            draw.vx = 0;
+            draw.vy = cache.surface.height;
+            draw.sw = 0;
+            draw.sh = 0;
+            draw.opacity = 1;
+            const queued = this.#openSpriteRun(backend) && backend.drawSprite?.(draw);
+            draw.image = undefined;
+            if (queued) return;
+            this.#endSpriteRun();
+        }
         ctx.drawImage(cache.surface as CanvasImageSource, vx, vy, vw, vh);
     }
 
@@ -821,8 +991,11 @@ export class BrioCompositor {
                 valid: false,
                 x: 0,
                 y: 0,
-                zoom: 1,
+                scaleX: 1,
+                scaleY: 1,
                 rotation: 0,
+                moves: 0,
+                version: 0,
                 width: 0,
                 height: 0,
                 scale: 1,

@@ -423,3 +423,17 @@ _Avoid_: Frame, Stance
 **Animator (`BrioAnimator`)**:
 Plays and blends the clips of one character and writes its pose. It is reached through `object.animator`.
 _Avoid_: Animation Player, Mixer
+
+## 2D Planes and Layer Scaling
+
+**Raster Plane (`BrioRasterPlane`)**:
+An image or tile map drawn as a flat plane that rotates, zooms or recedes to a horizon, with parameters per screen line.
+_Avoid_: Mode 7 Layer, Affine Background
+
+**Line Table (`onLine`, `lines`)**:
+The parameters a raster plane uses on each screen line; changing them per line gives waves, curves and split effects.
+_Avoid_: HDMA Table, Raster Interrupt
+
+**Layer Scale (`layer.scale`), Zoom Factor (`layer.zoomFactor`)**:
+The size a 2D layer is drawn at around a point of the viewport, and how much of the camera zoom it follows.
+_Avoid_: Parallax Zoom

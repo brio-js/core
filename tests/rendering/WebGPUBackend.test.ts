@@ -14,7 +14,14 @@ import { fake, must } from "../helpers/fake";
 import { createFakeWebGL2 } from "../helpers/fakeWebGL2";
 import { installFakeWebGPU, removeFakeWebGPU, type FakeGPU } from "../helpers/fakeWebGPU";
 import { createRecordingContext } from "../helpers/recordingContext";
-import { drawPass, placed, RENDER_SCENES } from "../helpers/renderScenes";
+import {
+    bitmap,
+    drawPass,
+    placed,
+    planeDraw,
+    RENDER_SCENES,
+    spriteDraw,
+} from "../helpers/renderScenes";
 
 // What the WebGPU backend records and submits, on a device double that throws where a browser would raise a validation
 // error. The pixels are compared with WebGL2 in real browsers (`e2e/webgpu/`).
@@ -176,7 +183,73 @@ describe("WebGPUBackend drawing", () => {
         // A disposed backend ignores draws
         drawBox(backend, new BrioMaterial("late"));
         backend.finish();
-        expect(backend.beginSprites(0, 0, 10, 10, true)).toBe(false);
+        expect(backend.beginSprites(0, 0, 10, 10)).toBe(false);
+    });
+
+    it("mixes up to eight images in one sprite draw", async () => {
+        const backend = await createBackend();
+        const images = Array.from({ length: 9 }, () => bitmap(8, 8));
+        const draw = (count: number): number[] => {
+            backend.beginSprites(0, 0, 320, 240);
+            // Two rounds: a batch keeps the slots of the images it already has
+            for (let i = 0; i < count * 2; i++) {
+                backend.drawSprite(
+                    spriteDraw(images[i % count], i, 0, { smooth: i % count !== 1 }),
+                );
+            }
+            backend.endSprites();
+            const { passes } = gpu.devices[0];
+            return passes[passes.length - 1].draws.map((d) => d.instances);
+        };
+        expect(draw(8)).toEqual([16]);
+        expect(draw(9)).toEqual([8, 8, 2]);
+    });
+
+    it("keeps the pixels that queued sprites wait for when a canvas changes", async () => {
+        const backend = await createBackend();
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 8;
+        const run = (versions: number[]): number => {
+            backend.beginSprites(0, 0, 320, 240);
+            for (const version of versions) {
+                backend.drawSprite(spriteDraw(canvas, 0, 0, { version }));
+            }
+            backend.endSprites();
+            return gpu.devices[0].live();
+        };
+        const live = run([1]);
+        // Two versions in one run need two textures; the old one goes away with the run
+        expect(run([1, 2])).toBe(live);
+        expect(run([2, 3, 4])).toBe(live);
+    });
+
+    it("draws a raster plane between the sprites around it, with a table per camera", async () => {
+        const backend = await createBackend();
+        const [device] = gpu.devices;
+        const image = bitmap(32, 16);
+        const plane = planeDraw(image, 40);
+        const frame = (): void => {
+            backend.beginSprites(0, 0, 320, 240);
+            backend.drawSprite(spriteDraw(image, 0, 0));
+            expect(backend.drawRasterPlane(plane)).toBe(true);
+            plane.tableVersion++;
+            expect(backend.drawRasterPlane(plane)).toBe(true);
+            plane.tableVersion++;
+            backend.drawSprite(spriteDraw(image, 0, 0));
+            backend.endSprites();
+        };
+        frame();
+        const live = device.live();
+        frame();
+        expect(device.live()).toBe(live);
+        const { draws } = device.passes[device.passes.length - 1];
+        expect(draws.map((d) => d.firstInstance)).toEqual([0, 0, 1, 1]);
+        expect(draws[1].pipeline).not.toBe(draws[0].pipeline);
+        expect(backend.stats.drawCalls).toBe(4);
+        backend.beginSprites(0, 0, 320, 240);
+        expect(backend.drawRasterPlane({ ...plane, image: bitmap(9000, 1) })).toBe(false);
+        backend.endSprites();
+        expect(backend.drawRasterPlane(plane)).toBe(false);
     });
 
     it("clips a viewport that ends outside the canvas", async () => {

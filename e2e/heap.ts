@@ -13,6 +13,7 @@ export const PER_OBJECT_BUDGET = 4;
 
 export type Scenario =
     | "sprites2d"
+    | "mixed2d"
     | "collisions"
     | "text"
     | "tilemap"
@@ -28,7 +29,7 @@ export type Scenario =
  * @param page Playwright page
  * @param scenario What the game does
  * @param count Number of objects
- * @param backend Backend the scenarios with a GPU must run on
+ * @param backend Backend the 3D scenarios and `mixed2d` must run on
  */
 export async function engineBytesPerFrame(
     page: Page,
@@ -47,16 +48,19 @@ export async function engineBytesPerFrame(
             const instanced = scenario === "instances3d";
             // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
             const skinned = scenario === "skinned3d";
+            // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01)
+            const mixed = scenario === "mixed2d";
             const is3D = scenario === "boxes3d" || shadows || instanced || skinned;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
                 encodeURIComponent(
                     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="red"/></svg>`,
                 );
-            // The instanced scene draws hundreds of boxes near the camera: a small canvas keeps SwiftShader fast
+            // The instanced scene draws hundreds of boxes near the camera, and the mixed one a plane under many
+            // sprites: a small canvas keeps SwiftShader fast
             const game = new B.BrioGame({
-                width: instanced ? 160 : 640,
-                height: instanced ? 90 : 360,
+                width: instanced || mixed ? 160 : 640,
+                height: instanced || mixed ? 90 : 360,
                 container: window.__must(
                     document.getElementById("game"),
                     'document.getElementById("game")',
@@ -104,7 +108,12 @@ export async function engineBytesPerFrame(
                           skinned ? bent : B.BrioMesh.createBox("box"),
                           new B.BrioMaterial("mat", { color: "#f80" }),
                       ]
-                    : [new B.BrioSprite("spr", svg(16, 16)), sheet],
+                    : [
+                          new B.BrioSprite("spr", svg(16, 16)),
+                          new B.BrioSprite("spr1", svg(16, 12)),
+                          new B.BrioSprite("spr2", svg(12, 16)),
+                          sheet,
+                      ],
             );
             const moving: (
                 | InstanceType<typeof B.BrioObject2D>
@@ -112,6 +121,7 @@ export async function engineBytesPerFrame(
             )[] = [];
             // A character that walks back and forth over the floor and a one-way ledge (P-03)
             const hero = new B.BrioObject2D("hero");
+            let floor: InstanceType<typeof B.BrioRasterPlane> | undefined;
             let pan: InstanceType<typeof B.BrioCamera3D> | undefined;
             let field: InstanceType<typeof B.BrioObject3D> | undefined;
             game.load(() => {
@@ -140,6 +150,13 @@ export async function engineBytesPerFrame(
                 }
                 const ui = new B.BrioLayer({ name: "objects", order: 1, policy: "dynamic" });
                 out.push(ui);
+                if (mixed) {
+                    floor = new B.BrioRasterPlane("floor", new B.BrioSprite("spr3", svg(64, 64)), {
+                        projection: "perspective",
+                    });
+                    floor.rect = { x: 0, y: 0.5, width: 1, height: 0.5 };
+                    ui.addPlane(floor);
+                }
                 for (let i = 0; i < count; i++) {
                     if (is3D) {
                         if (i === 0) {
@@ -176,9 +193,12 @@ export async function engineBytesPerFrame(
                         out.push(map);
                     } else {
                         const object =
-                            scenario === "text"
+                            scenario === "text" || (mixed && i % 4 === 3)
                                 ? new B.BrioText(`t${i}`, `Label ${i}`, { strokeWidth: 2 })
-                                : new B.BrioObject2D(`o${i}`, "spr");
+                                : new B.BrioObject2D(
+                                      `o${i}`,
+                                      mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
+                                  );
                         object.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
                         if (scenario === "collisions") {
                             B.BrioCollision.addRectangle({
@@ -242,7 +262,8 @@ export async function engineBytesPerFrame(
             });
             await game.ready();
             const actual = game.renderBackend?.backendType;
-            if (is3D && actual !== backend) throw new Error(`runs on ${actual}, not ${backend}`);
+            if ((is3D || mixed) && actual !== backend)
+                throw new Error(`runs on ${actual}, not ${backend}`);
             const body = new B.BrioCharacterBody2D(hero, game.physics, { stepHeight: 4 });
             let frame = 0;
             const walk = () => {
@@ -269,6 +290,7 @@ export async function engineBytesPerFrame(
                     pan.position.x = x;
                     pan.target.x = x;
                 }
+                if (floor) floor.angle += 0.01;
                 if (field) field.transform.position.y = Math.sin(frame * 0.05) * 0.1;
                 for (let i = 0; i < moving.length; i++) {
                     const t = moving[i].transform;
@@ -296,7 +318,13 @@ export async function engineBytesPerFrame(
             window.__must(
                 window.__run,
                 "window.__run",
-            )(scenario === "physics" || shadows || skinned ? 2400 : instanced ? 1200 : 300);
+            )(
+                scenario === "physics" || shadows || skinned || mixed
+                    ? 2400
+                    : instanced
+                      ? 1200
+                      : 300,
+            );
         },
         { scenario, count, backend },
     );

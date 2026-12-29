@@ -8,6 +8,8 @@ import { BrioAssetManager } from "./BrioAssetManager";
 import { ScratchVec2 } from "../math/scratch";
 import { Affine2D, type Transform2DSink } from "../rendering/gpu/Affine2D";
 import type { SpriteDraw } from "../rendering/contracts/RenderBackend";
+import { TextRasterCache } from "../rendering/TextRasterCache";
+import type { LayerFilter } from "../core/BrioLayer";
 
 /**
  * Screen anchor positions for the debug FPS counter overlay.
@@ -35,7 +37,8 @@ const SPRITE_FRAME = new Affine2D();
 
 /**
  * What `BrioSpriteRenderer.spriteDrawOf()` found for an object: nothing to draw (invisible or fully transparent), a
- * sprite described in `out`, or an object that draws through the 2D canvas only (text).
+ * sprite described in `out`, or an object that draws through the 2D canvas only (a turned
+ * text).
  *
  * @internal
  */
@@ -78,6 +81,13 @@ export class BrioSpriteRenderer {
     /** Image offset left by `#applyObjectFrame()`. */
     #frameDx = 0;
     #frameDy = 0;
+    readonly #texts = new TextRasterCache();
+    /**
+     * Filter of the layer being drawn, set by the compositor; `undefined` follows `game.rendering.mode`.
+     *
+     * @internal
+     */
+    public layerFilter: LayerFilter | undefined;
     /** Most recent measured frames-per-second value displayed by `renderFPSOverlay`. */
     public gameLastFPS: number;
 
@@ -145,16 +155,17 @@ export class BrioSpriteRenderer {
     }
 
     /**
-     * Applies `game.rendering` smoothing settings to an auxiliary context (e.g. a `"static"` layer cache).
+     * Applies the smoothing settings of the layer being drawn (`layerFilter`, then `game.rendering`) to a context,
+     * such as a `"static"` layer cache.
      *
      * @param ctx Target 2D context
      */
     public applySmoothingTo(
         ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     ): void {
-        const mode = this.#game.rendering.mode;
-        ctx.imageSmoothingEnabled = mode === "smooth";
-        if (mode === "smooth") {
+        const smooth = this.smooth;
+        ctx.imageSmoothingEnabled = smooth;
+        if (smooth) {
             ctx.imageSmoothingQuality = this.#game.rendering.smoothness;
         }
     }
@@ -253,8 +264,6 @@ export class BrioSpriteRenderer {
         if (!transform.visibility) return SpriteDrawResult.Nothing;
         const opacity = transform.opacity;
         if (opacity === 0) return SpriteDrawResult.Nothing;
-        if (object instanceof BrioText) return SpriteDrawResult.Canvas;
-
         const renderSize = transform.renderSize;
         const size = transform.size;
         const renderWidth = renderSize.x || size.x;
@@ -263,6 +272,20 @@ export class BrioSpriteRenderer {
         this.#applyObjectFrame(m, transform, renderWidth, renderHeight);
         const dx = this.#frameDx;
         const dy = this.#frameDy;
+        out.opacity = opacity;
+        if (object instanceof BrioText) {
+            // The box starts at the frame offset, like the glyphs drawText() would draw
+            m.translate(dx, dy);
+            return this.#texts.describe(
+                object,
+                m,
+                size.x > 0 ? renderWidth / size.x : 1,
+                size.y > 0 ? renderHeight / size.y : 1,
+                out,
+            )
+                ? SpriteDrawResult.Sprite
+                : SpriteDrawResult.Canvas;
+        }
 
         const sprite = this.#assets.sprites.byId(object.spriteId) ?? BrioSprite.getEmptyInstance();
         out.image = sprite.element;
@@ -284,13 +307,14 @@ export class BrioSpriteRenderer {
             out.sw = 0;
             out.sh = 0;
         }
-        out.opacity = opacity;
+        out.version = -1;
+        out.smooth = this.smooth;
         return SpriteDrawResult.Sprite;
     }
 
-    /** Whether images are filtered when scaled (`game.rendering.mode === "smooth"`). */
+    /** Whether images are filtered when scaled (`layerFilter`, then `game.rendering.mode`). */
     public get smooth(): boolean {
-        return this.#game.rendering.mode === "smooth";
+        return (this.layerFilter ?? this.#game.rendering.mode) === "smooth";
     }
 
     /**
@@ -304,7 +328,7 @@ export class BrioSpriteRenderer {
         renderWidth: number,
         renderHeight: number,
     ): void {
-        const isPixelated = this.#game.rendering.mode === "pixelated";
+        const isPixelated = !this.smooth;
 
         // A child is drawn inside its ancestors' frames (D-01): game scale first, then every ancestor from the root
         // down, so the object's own transform below is relative to its parent

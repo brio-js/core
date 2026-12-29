@@ -3,6 +3,7 @@ import { clamp, lerp } from "../math/BrioMath";
 import { BrioVec2, Vec2 } from "../math/vec2";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import { ScratchVec2 } from "../math/scratch";
+import { LayerView, resolveLayerView, type LayerProjection2D } from "./layerView";
 
 /** Distance (world pixels) under which a following camera snaps to its destination. */
 const FOLLOW_SNAP_EPSILON = 0.01;
@@ -49,6 +50,11 @@ export interface CameraScreenSpace2D {
      * @default { x: 1, y: 1 }
      */
     scrollFactor?: Vec2;
+    /**
+     * Layer the point belongs to: its `scrollFactor`, `scale`, `scaleOrigin` and `zoomFactor` all apply. Takes the
+     * place of `scrollFactor`.
+     */
+    layer?: LayerProjection2D;
 }
 
 /** Scratch storage for a resolved `CameraScreenSpace2D`, so coordinate conversions do not allocate. */
@@ -57,9 +63,15 @@ const SCREEN_SPACE = {
     offsetY: 0,
     viewW: 0,
     viewH: 0,
-    scale: 1,
-    scrollX: 1,
-    scrollY: 1,
+};
+/** Layer view of the conversion or culling test in progress. */
+const SCREEN_VIEW = new LayerView();
+/** Projection of a bare `scrollFactor`. */
+const SCROLL_ONLY = {
+    scrollFactor: { x: 1, y: 1 },
+    scale: { x: 1, y: 1 },
+    scaleOrigin: { x: 0.5, y: 0.5 },
+    zoomFactor: 1,
 };
 
 /** Scratch vectors for world positions read every frame (follow target, culling). */
@@ -401,12 +413,12 @@ export class BrioCamera2D {
         const result = out ?? { x: 0, y: 0 };
         this.#resolveScreenSpace(space);
         const sp = SCREEN_SPACE;
-        const k = this.#zoom * sp.scale;
+        const view = SCREEN_VIEW;
         const halfW = sp.viewW * 0.5;
         const halfH = sp.viewH * 0.5;
         // Relative to the viewport center, before the camera rotation
-        let x = (worldPos.x - this.renderX * sp.scrollX) * k - halfW;
-        let y = (worldPos.y - this.renderY * sp.scrollY) * k - halfH;
+        let x = (worldPos.x - view.x) * view.scaleX - halfW;
+        let y = (worldPos.y - view.y) * view.scaleY - halfH;
         if (this.#rotation !== 0) {
             // The compositor rotates the canvas by `-rotation`
             const cos = Math.cos(this.#rotation);
@@ -444,7 +456,7 @@ export class BrioCamera2D {
         const result = out ?? { x: 0, y: 0 };
         this.#resolveScreenSpace(space);
         const sp = SCREEN_SPACE;
-        const k = this.#zoom * sp.scale;
+        const view = SCREEN_VIEW;
         const halfW = sp.viewW * 0.5;
         const halfH = sp.viewH * 0.5;
         let x = screenPos.x - sp.offsetX - halfW;
@@ -456,8 +468,8 @@ export class BrioCamera2D {
             y = x * sin + y * cos;
             x = rx;
         }
-        result.x = (x + halfW) / k + this.renderX * sp.scrollX;
-        result.y = (y + halfH) / k + this.renderY * sp.scrollY;
+        result.x = (x + halfW) / view.scaleX + view.x;
+        result.y = (y + halfH) / view.scaleY + view.y;
         return result;
     }
 
@@ -483,30 +495,35 @@ export class BrioCamera2D {
         gameScale: number = 1,
         scrollFactor?: { readonly x: number; readonly y: number },
     ): boolean {
-        if (!object.transform.visibility || object.transform.opacity <= 0) return false;
-        const transform = object.transform;
-
-        // Reads the shake-adjusted position directly so per-object culling does not allocate
-        const sfx = scrollFactor ? scrollFactor.x : 1;
-        const sfy = scrollFactor ? scrollFactor.y : 1;
-        const k = 1 / (this.#zoom * (gameScale > 0 ? gameScale : 1));
-        const viewW = this.#size.x * k;
-        const viewH = this.#size.y * k;
-        let left = (this.#pos.x + this.#shakeOffset.x) * sfx;
-        let top = (this.#pos.y + this.#shakeOffset.y) * sfy;
-        let right = left + viewW;
-        let bottom = top + viewH;
-        if (this.#rotation !== 0) {
-            // A rotated view fits in the circle around its center
-            const half = Math.hypot(viewW, viewH) * 0.5;
-            const cx = (left + right) * 0.5;
-            const cy = (top + bottom) * 0.5;
-            left = cx - half;
-            right = cx + half;
-            top = cy - half;
-            bottom = cy + half;
+        let layer: LayerProjection2D | undefined;
+        if (scrollFactor) {
+            SCROLL_ONLY.scrollFactor.x = scrollFactor.x;
+            SCROLL_ONLY.scrollFactor.y = scrollFactor.y;
+            layer = SCROLL_ONLY;
         }
+        const size = this.#size;
+        const view = resolveLayerView(
+            SCREEN_VIEW,
+            this,
+            layer,
+            size.x,
+            size.y,
+            gameScale > 0 ? gameScale : 1,
+        );
+        return BrioCamera2D.isVisibleIn(object, view);
+    }
 
+    /**
+     * The culling test of `isVisible()` against a view resolved once per layer.
+     *
+     * @param object 2D object to test
+     * @param view What the camera sees of the object's layer
+     * @returns `true` if `object` is visible and overlaps the view
+     * @internal Used by the compositor.
+     */
+    public static isVisibleIn(object: BrioObject2D, view: Readonly<LayerView>): boolean {
+        const transform = object.transform;
+        if (!transform.visibility || transform.opacity <= 0) return false;
         const pos = transform.getWorldPosition(CULL_POSITION);
         let ow = transform.renderSize.x || transform.size.x;
         let oh = transform.renderSize.y || transform.size.y;
@@ -531,7 +548,7 @@ export class BrioCamera2D {
             oh += margin * 2;
         }
 
-        return !(ox + ow < left || ox > right || oy + oh < top || oy > bottom);
+        return !(ox + ow < view.left || ox > view.right || oy + oh < view.top || oy > view.bottom);
     }
 
     /**
@@ -567,9 +584,13 @@ export class BrioCamera2D {
             sp.viewH = this.#size.y;
         }
         const scale = space?.scale ?? 1;
-        sp.scale = scale > 0 ? scale : 1;
-        sp.scrollX = space?.scrollFactor?.x ?? 1;
-        sp.scrollY = space?.scrollFactor?.y ?? 1;
+        let layer = space?.layer;
+        if (!layer && space?.scrollFactor) {
+            SCROLL_ONLY.scrollFactor.x = space.scrollFactor.x;
+            SCROLL_ONLY.scrollFactor.y = space.scrollFactor.y;
+            layer = SCROLL_ONLY;
+        }
+        resolveLayerView(SCREEN_VIEW, this, layer, sp.viewW, sp.viewH, scale > 0 ? scale : 1);
     }
 
     #applyBounds(): void {

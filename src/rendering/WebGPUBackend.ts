@@ -15,6 +15,7 @@ import type {
     RenderBackendType,
     RenderCapabilities,
     RenderPassDescriptor,
+    RasterPlaneDraw,
     SpriteDraw,
 } from "./contracts/RenderBackend";
 import { CanvasComposite, copyCanvasRect } from "./gpu/CanvasComposite";
@@ -1267,13 +1268,7 @@ export class WebGPUBackend implements RenderBackend {
      *
      * @returns `false` without a device or outside the canvas (sprites then draw through the 2D canvas)
      */
-    public beginSprites(
-        x: number,
-        y: number,
-        width: number,
-        height: number,
-        smooth: boolean,
-    ): boolean {
+    public beginSprites(x: number, y: number, width: number, height: number): boolean {
         const state = this.#state;
         const surface = this.#surface;
         // A run never ended (an exception mid-frame): its sprites are dropped, not blended over newer 2D draws
@@ -1282,7 +1277,7 @@ export class WebGPUBackend implements RenderBackend {
         const w = Math.max(1, surface.width);
         const h = Math.max(1, surface.height);
         if (!this.#spriteRect.open(x, y, width, height, w, h)) return false;
-        state.sprites.begin(w, h, smooth);
+        state.sprites.begin(w, h);
         this.#spriteRunOpen = true;
         return true;
     }
@@ -1296,6 +1291,17 @@ export class WebGPUBackend implements RenderBackend {
     public drawSprite(sprite: Readonly<SpriteDraw>): boolean {
         if (!this.#spriteRunOpen || !this.#state?.sprites.add(sprite)) return false;
         this.#spriteRect.include(sprite);
+        return true;
+    }
+
+    /**
+     * Draws a raster plane in the open run, after the sprites queued before it.
+     *
+     * @returns `false` when no run is open or its image is larger than the device allows
+     */
+    public drawRasterPlane(plane: Readonly<RasterPlaneDraw>): boolean {
+        if (!this.#spriteRunOpen || !this.#state?.sprites.addPlane(plane)) return false;
+        this.#spriteRect.includeRect(plane.x, plane.y, plane.width, plane.height);
         return true;
     }
 

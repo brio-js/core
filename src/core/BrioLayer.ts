@@ -1,6 +1,8 @@
 import type { BrioTileMap } from "../assets/BrioTileMap";
 import { BrioVec2, Vec2 } from "../math/vec2";
 import { BrioObject2D } from "../objects/BrioObject2D";
+import type { BrioRasterPlane } from "../objects/BrioRasterPlane";
+import type { LayerProjection2D } from "../cameras/layerView";
 
 /**
  * Rendering and update policy for a `BrioLayer`:
@@ -10,6 +12,12 @@ import { BrioObject2D } from "../objects/BrioObject2D";
  * - `"ui"`: Renders in Screen Space (ignoring world camera offset/zoom), ordered by `order` for stacked UI (e.g. dialogue boxes under HUD overlays).
  */
 export type LayerPolicy = "static" | "parallax" | "dynamic" | "ui";
+
+/**
+ * How the images of a layer are sampled when they are drawn larger or smaller than their pixels: `"smooth"` filters
+ * them, `"pixelated"` takes the nearest pixel (hard pixel edges, and rows and columns dropped when shrinking).
+ */
+export type LayerFilter = "smooth" | "pixelated";
 
 /** Module-level comparator so in-place sorting never allocates a closure per frame. */
 function compareDepth(a: BrioObject2D, b: BrioObject2D): number {
@@ -31,6 +39,23 @@ export interface BrioLayerOptions {
      * `"ui"` layers).
      */
     scrollFactor?: Vec2;
+    /**
+     * Scale of the whole layer around `scaleOrigin`, without touching the objects (defaults to `{ x: 1, y: 1 }`).
+     * The axes are independent.
+     */
+    scale?: Vec2;
+    /**
+     * Point of the viewport that `scale` keeps still, as fractions of the viewport size (defaults to the center,
+     * `{ x: 0.5, y: 0.5 }`).
+     */
+    scaleOrigin?: Vec2;
+    /**
+     * How much of the camera zoom the layer follows (defaults to `1`). `0` keeps the size of the layer whatever the
+     * zoom; `0.5` follows half of it, so distant layers grow less than near ones.
+     */
+    zoomFactor?: number;
+    /** Image filter of the layer (defaults to `game.rendering.mode`). */
+    filter?: LayerFilter;
     /** Whether this layer is visible (defaults to `true`). */
     visible?: boolean;
 }
@@ -38,8 +63,8 @@ export interface BrioLayerOptions {
 /**
  * Discrete rendering plane (`BrioLayer`) with a defined update policy (`"static"`, `"parallax"`, `"dynamic"`, or `"ui"`)
  * and stacking `order`. Maintains a pre-sorted list of objects and a dirty flag so sorting and static redraws
- * happen only when needed rather than on every frame. Tile maps added with `addTileMap` are drawn before the
- * layer's objects, in insertion order.
+ * happen only when needed rather than on every frame. Raster planes added with `addPlane` are drawn first, then the
+ * tile maps added with `addTileMap`, then the layer's objects.
  *
  * @example
  * ```ts
@@ -50,11 +75,15 @@ export interface BrioLayerOptions {
  * const hudLayer = new BrioLayer({ name: "ui_hud", order: 110, policy: "ui" });
  * ```
  */
-export class BrioLayer {
+export class BrioLayer implements LayerProjection2D {
     readonly #name: string;
     #order: number = 0;
     #policy: LayerPolicy;
     readonly #scrollFactor: BrioVec2;
+    readonly #scale: BrioVec2;
+    readonly #scaleOrigin: BrioVec2;
+    #zoomFactor: number = 1;
+    #filter: LayerFilter | undefined;
     #visible: boolean;
     #dirty: boolean = true;
     #orderDirty: boolean = false;
@@ -62,6 +91,9 @@ export class BrioLayer {
     readonly #tileMaps: BrioTileMap[] = [];
     /** `version` of each tile map (same index as `#tileMaps`) at the last `clearDirty()`. */
     readonly #tileMapVersions: number[] = [];
+    readonly #planes: BrioRasterPlane[] = [];
+    /** `version` of each plane at the last `clearDirty()`. */
+    readonly #planeVersions: number[] = [];
 
     /**
      * Creates a new `BrioLayer`.
@@ -74,9 +106,18 @@ export class BrioLayer {
         this.#policy = options.policy ?? "dynamic";
         const sf =
             options.scrollFactor ?? (this.#policy === "ui" ? { x: 0, y: 0 } : { x: 1, y: 1 });
-        this.#scrollFactor = new BrioVec2(sf.x, sf.y, () => {
+        const markDirty = (): void => {
             this.#dirty = true;
-        });
+        };
+        this.#scrollFactor = new BrioVec2(sf.x, sf.y, markDirty);
+        this.#scale = new BrioVec2(options.scale?.x ?? 1, options.scale?.y ?? 1, markDirty);
+        this.#scaleOrigin = new BrioVec2(
+            options.scaleOrigin?.x ?? 0.5,
+            options.scaleOrigin?.y ?? 0.5,
+            markDirty,
+        );
+        this.#zoomFactor = options.zoomFactor ?? 1;
+        this.#filter = options.filter;
         this.#visible = options.visible ?? true;
     }
 
@@ -117,6 +158,55 @@ export class BrioLayer {
         this.#scrollFactor.set(value.x, value.y);
     }
 
+    /**
+     * Scale of the whole layer around `scaleOrigin`: every object, tile map and text of the layer is drawn larger or
+     * smaller, while the objects keep their positions and sizes for gameplay. The axes are independent, and `0` or a
+     * negative value draws nothing visible.
+     *
+     * @example
+     * ```ts
+     * // The arena shrinks toward the ground line as the fighters move apart
+     * arena.scaleOrigin = { x: 0.5, y: 0.85 };
+     * arena.scale = { x: zoom, y: zoom };
+     * ```
+     */
+    public get scale(): Vec2 {
+        return this.#scale;
+    }
+    public set scale(value: Vec2) {
+        this.#scale.set(value.x, value.y);
+    }
+
+    /** Point of the viewport that `scale` keeps still, as fractions of its size (`{ x: 0.5, y: 0.5 }`: the center). */
+    public get scaleOrigin(): Vec2 {
+        return this.#scaleOrigin;
+    }
+    public set scaleOrigin(value: Vec2) {
+        this.#scaleOrigin.set(value.x, value.y);
+    }
+
+    /**
+     * How much of the camera zoom the layer follows: `1` all of it, `0` none. The counterpart of `scrollFactor` for
+     * zoom: distant layers with a low factor grow less than near ones. Below `1` the layer stays around the center of
+     * the viewport when the camera zooms around what it looks at.
+     */
+    public get zoomFactor(): number {
+        return this.#zoomFactor;
+    }
+    public set zoomFactor(value: number) {
+        this.#zoomFactor = value;
+        this.#dirty = true;
+    }
+
+    /** Image filter of the layer; `undefined` follows `game.rendering.mode`. */
+    public get filter(): LayerFilter | undefined {
+        return this.#filter;
+    }
+    public set filter(value: LayerFilter | undefined) {
+        this.#filter = value;
+        this.#dirty = true;
+    }
+
     /** Controls whether this layer is rendered. */
     public get visible(): boolean {
         return this.#visible;
@@ -129,13 +219,17 @@ export class BrioLayer {
     /**
      * Indicates whether this layer needs to be redrawn: always `true` for `"dynamic"` layers; otherwise `true`
      * after `markDirty`, a membership, order or visibility change, or when one of its tile maps changed
-     * (its `version` differs from the one seen at the last `clearDirty()`).
+     * (its `version` differs from the one seen at the last `clearDirty()`), or one of its planes did.
      */
     public get isDirty(): boolean {
         if (this.#policy === "dynamic" || this.#dirty) return true;
         const maps = this.#tileMaps;
         for (let i = 0; i < maps.length; i++) {
             if (maps[i].version !== this.#tileMapVersions[i]) return true;
+        }
+        const planes = this.#planes;
+        for (let i = 0; i < planes.length; i++) {
+            if (planes[i].version !== this.#planeVersions[i]) return true;
         }
         return false;
     }
@@ -155,6 +249,10 @@ export class BrioLayer {
         const maps = this.#tileMaps;
         for (let i = 0; i < maps.length; i++) {
             this.#tileMapVersions[i] = maps[i].version;
+        }
+        const planes = this.#planes;
+        for (let i = 0; i < planes.length; i++) {
+            this.#planeVersions[i] = planes[i].version;
         }
     }
 
@@ -218,6 +316,49 @@ export class BrioLayer {
      */
     public get tileMaps(): readonly BrioTileMap[] {
         return this.#tileMaps;
+    }
+
+    /**
+     * Adds a `BrioRasterPlane` to this layer (once). Planes are drawn before the tile maps and the objects of the
+     * layer, in insertion order. A plane fills its own rectangle of the viewport: the scroll, scale and zoom of the
+     * layer do not move it.
+     *
+     * @param plane Plane to add
+     * @example
+     * ```ts
+     * const track = new BrioRasterPlane("track", trackMap, { rect: { x: 0, y: 0.4, width: 1, height: 0.6 } });
+     * groundLayer.addPlane(track);
+     * ```
+     */
+    public addPlane(plane: BrioRasterPlane): void {
+        if (this.#planes.includes(plane)) return;
+        this.#planes.push(plane);
+        this.#planeVersions.push(plane.version);
+        this.#dirty = true;
+    }
+
+    /**
+     * Removes a `BrioRasterPlane` from this layer.
+     *
+     * @param plane Plane to remove
+     * @returns `true` if removed
+     * @example
+     * ```ts
+     * groundLayer.removePlane(track);
+     * ```
+     */
+    public removePlane(plane: BrioRasterPlane): boolean {
+        const idx = this.#planes.indexOf(plane);
+        if (idx === -1) return false;
+        this.#planes.splice(idx, 1);
+        this.#planeVersions.splice(idx, 1);
+        this.#dirty = true;
+        return true;
+    }
+
+    /** Raster planes of this layer in insertion order (the live list; do not modify it). */
+    public get planes(): readonly BrioRasterPlane[] {
+        return this.#planes;
     }
 
     /**

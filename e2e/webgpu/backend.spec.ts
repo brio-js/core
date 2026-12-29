@@ -397,6 +397,7 @@ test.describe("passes and render targets", () => {
                 h.backend.beginSprites(0, 0, 64, 64, false);
                 h.backend.drawSprite({
                     image, x: i * 4, y: 0, ux: 3, uy: 0, vx: 0, vy: 8, sx: 0, sy: 0, sw: 0, sh: 0, opacity: 1,
+                    version: -1, smooth: false,
                 });
                 h.backend.endSprites();
             }
@@ -466,15 +467,16 @@ test("compiles every shader variant of the engine", async ({ page }) => {
             "ERROR_MATERIAL_WGSL",
             "FILL_WGSL",
             "MIPMAP_WGSL",
-            "SPRITE_WGSL",
+            "PLANE_WGSL",
         ] as const) {
             await check(name, wgsl[name]);
         }
+        for (const slots of [1, 8]) await check(`sprites ${slots}`, wgsl.buildSpriteWgsl(slots));
         return { modules, messages, combinations: SHADER_FEATURE_COMBINATIONS.length };
     });
     expect(result.messages).toEqual([]);
     expect(result.combinations).toBeGreaterThan(20);
-    expect(result.modules).toBe(result.combinations * 4 + 6);
+    expect(result.modules).toBe(result.combinations * 4 + 8);
 });
 
 test("finish() waits for the GPU and the timer measures its frames", async ({ page }) => {

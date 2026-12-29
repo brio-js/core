@@ -433,25 +433,100 @@ struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 }
 @fragment fn fs(v: V) -> @location(0) vec4f { return textureSample(source, linearSampler, v.uv); }`;
 
-/** Instanced sprite quads, placed in canvas pixels: the twin of the shaders of `WebGL2SpriteBatcher`. @internal */
-export const SPRITE_WGSL = `
+/**
+ * WGSL of the sprite batches of `slots` images. One image, the most common batch, is read without branches; with more,
+ * the slot differs between pixels of one draw, so the derivatives are taken before the branch. No helper function takes
+ * a texture and a sampler: a compatibility device allows 16 pairs, and it counts every pair such a function could get.
+ *
+ * @internal
+ * @param slots Images (and samplers) bound to the batch
+ */
+export function buildSpriteWgsl(slots: number): string {
+    const indices = Array.from({ length: slots }, (_, i) => i);
+    const bindings = indices.map(
+        (i) => `@group(1) @binding(${i * 2}) var image${i}: texture_2d<f32>;
+@group(1) @binding(${i * 2 + 1}) var sampler${i}: sampler;`,
+    );
+    const cases = indices.map((i) => {
+        const uv = `inside(v, vec2f(textureDimensions(image${i})))`;
+        const read = `return textureSampleGrad(image${i}, sampler${i}, ${uv}, dx, dy) * v.opacity;`;
+        return `        ${i === slots - 1 ? "default" : `case ${i}u`}: { ${read} }`;
+    });
+    const body =
+        slots === 1
+            ? "    return textureSample(image0, sampler0, inside(v, vec2f(textureDimensions(image0)))) * v.opacity;"
+            : `    let dx = dpdx(v.uv);
+    let dy = dpdy(v.uv);
+    switch v.slot {
+${cases.join("\n")}
+    }`;
+    return `
+struct Run { invSize: vec4f };
+@group(0) @binding(0) var<uniform> run: Run;
+${bindings.join("\n")}
+struct V {
+    @builtin(position) p: vec4f, @location(0) uv: vec2f,
+    @location(1) @interpolate(flat, either) uvRect: vec4f, @location(2) opacity: f32,
+    @location(3) @interpolate(flat, either) slot: u32,
+};
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f) -> V {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let p = origin + edges.xy * corner.x + edges.zw * corner.y;
+    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), mix(uvRect.xy, uvRect.zw, corner),
+        uvRect, look.x, u32(look.y));
+}
+// Like drawImage() with a source rectangle, filtering never reads texels outside it
+fn inside(v: V, size: vec2f) -> vec2f {
+    let low = v.uvRect.xy + 0.5 / size;
+    return clamp(v.uv, low, max(low, v.uvRect.zw - 0.5 / size));
+}
+@fragment fn fs(v: V) -> @location(0) vec4f {
+${body}
+}`;
+}
+
+/**
+ * WGSL of the raster planes, the twin of the shaders of `WebGL2PlaneRenderer`: every pixel reads the record of its
+ * line and walks along it, with the gradients of the table, so filtering is right even where lines jump.
+ *
+ * @internal
+ */
+export const PLANE_WGSL = `
 struct Run { invSize: vec4f };
 @group(0) @binding(0) var<uniform> run: Run;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var imageSampler: sampler;
+@group(1) @binding(2) var table: texture_2d<f32>;
 struct V {
-    @builtin(position) p: vec4f, @location(0) uv: vec2f,
-    @location(1) @interpolate(flat, either) uvClamp: vec4f, @location(2) opacity: f32,
+    @builtin(position) p: vec4f, @location(0) pos: vec2f,
+    @location(1) @interpolate(flat, either) height: f32,
+    // One over the plane size (2), table units per pixel, lines
+    @location(2) @interpolate(flat, either) plane: vec4f,
+    @location(3) @interpolate(flat, either) fog: vec4f,
+    @location(4) @interpolate(flat, either) repeats: f32,
 };
-@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) opacity: vec2f) -> V {
-    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
-    let p = origin + edges.xy * corner.x + edges.zw * corner.y;
-    let half = 0.5 / vec2f(textureDimensions(image));
-    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), mix(uvRect.xy, uvRect.zw, corner),
-        vec4f(uvRect.xy + half, uvRect.zw - half), opacity.x);
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) rect: vec4f, @location(1) plane: vec4f, @location(2) fog: vec4f, @location(3) repeats: f32) -> V {
+    let pos = vec2f(f32(i & 1u), f32(i >> 1u)) * rect.zw;
+    let p = rect.xy + pos;
+    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), pos, rect.w, plane, fog, repeats);
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
-    return textureSample(image, imageSampler, clamp(v.uv, v.uvClamp.xy, max(v.uvClamp.xy, v.uvClamp.zw))) * v.opacity;
+    let lines = i32(v.plane.w);
+    let perPixel = v.plane.w / v.height;
+    let line = clamp(i32(v.pos.y * perPixel), 0, lines - 1);
+    let place = textureLoad(table, vec2i(0, line), 0);
+    let look = textureLoad(table, vec2i(1, line), 0);
+    if (look.x <= 0.0) { return vec4f(0.0); }
+    let x = v.pos.x * v.plane.z;
+    let other = select(max(line - 1, 0), line + 1, line + 1 < lines);
+    let next = textureLoad(table, vec2i(0, other), 0);
+    let uv = (place.xy + place.zw * x) * v.plane.xy;
+    let dx = place.zw * v.plane.z * v.plane.xy;
+    let dy = ((next.xy + next.zw * x) * v.plane.xy - uv) * perPixel;
+    var color = textureSampleGrad(image, imageSampler, uv, dx, dy);
+    if (v.repeats < 0.5 && (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)))) { color = vec4f(0.0); }
+    let faded = mix(color.rgb, v.fog.rgb * color.a, clamp(look.y, 0.0, 1.0));
+    return vec4f(faded, color.a) * min(look.x, 1.0) * v.fog.a;
 }`;
 
 /**

@@ -4,11 +4,13 @@ import { BrioShader } from "../../src/assets/BrioShader";
 import { BrioTexture } from "../../src/assets/BrioTexture";
 import { Matrix4 } from "../../src/math/index";
 import { BrioLight } from "../../src/objects/BrioLight";
+import { RASTER_LINE_FLOATS } from "../../src/objects/BrioRasterPlane";
 import { BrioRenderTarget } from "../../src/rendering/BrioRenderTarget";
 import {
     SHADOW_CAST,
     SHADOW_RECEIVE,
     type RenderBackend,
+    type RasterPlaneDraw,
     type RenderPassParameters,
     type SpriteDraw,
     type SpriteImage,
@@ -139,6 +141,40 @@ export function spriteDraw(
         sw: 0,
         sh: 0,
         opacity: 1,
+        version: -1,
+        smooth: true,
+        ...overrides,
+    };
+}
+
+/** A plane of `image` that fills 100 x 40 pixels, with `lines` lines one pixel apart, changed by `overrides`. */
+export function planeDraw(
+    image: SpriteImage,
+    lines: number,
+    overrides: Partial<RasterPlaneDraw> = {},
+): RasterPlaneDraw {
+    const table = new Float32Array(lines * RASTER_LINE_FLOATS);
+    for (let i = 0; i < lines; i++) table.set([0, i, 1, 0, 1, i / lines], i * RASTER_LINE_FLOATS);
+    return {
+        key: {},
+        image,
+        imageVersion: 1,
+        planeWidth: 32,
+        planeHeight: 16,
+        x: 10,
+        y: 20,
+        width: 100,
+        height: 40,
+        unitsPerPixel: 1,
+        table,
+        lines,
+        tableVersion: 1,
+        repeat: true,
+        smooth: true,
+        opacity: 1,
+        fogR: 0.5,
+        fogG: 0.6,
+        fogB: 0.7,
         ...overrides,
     };
 }
@@ -456,7 +492,7 @@ void surface(inout BrioSurface s) { s.baseColor = uDeep * uPair.x * uQuad.y; }`,
         const b = bitmap(8, 8);
         const run = (smooth: boolean): void => {
             if (!backend.beginSprites?.(4, 8, 200, 100, smooth)) return;
-            backend.drawSprite?.(spriteDraw(a, 10, 10));
+            backend.drawSprite?.(spriteDraw(a, 10, 10, { smooth }));
             backend.drawSprite?.(
                 spriteDraw(a, 30, 12, {
                     ux: 12,
@@ -467,10 +503,11 @@ void surface(inout BrioSurface s) { s.baseColor = uDeep * uPair.x * uQuad.y; }`,
                     sy: 0,
                     sw: 8,
                     sh: 8,
+                    smooth,
                 }),
             );
-            backend.drawSprite?.(spriteDraw(b, 50.5, 20.25, { opacity: 0.5 }));
-            backend.drawSprite?.(spriteDraw(a, 70, 20));
+            backend.drawSprite?.(spriteDraw(b, 50.5, 20.25, { opacity: 0.5, smooth }));
+            backend.drawSprite?.(spriteDraw(a, 70, 20, { smooth }));
             backend.endSprites?.();
         };
         run(true);
@@ -480,5 +517,20 @@ void surface(inout BrioSurface s) { s.baseColor = uDeep * uPair.x * uQuad.y; }`,
         backend.present();
         run(false);
         if (backend.beginSprites?.(0, 0, 50, 50, true)) backend.endSprites?.();
+    },
+    planes(backend) {
+        const image = bitmap(32, 16);
+        const floor = planeDraw(image, 40);
+        const sky = planeDraw(image, 8, { y: 60, repeat: false, smooth: false, opacity: 0.5 });
+        for (let frame = 0; frame < 2; frame++) {
+            if (!backend.beginSprites?.(0, 0, 320, 240, true)) return;
+            backend.drawSprite?.(spriteDraw(image, 10, 10));
+            backend.drawRasterPlane?.(floor);
+            backend.drawRasterPlane?.(sky);
+            backend.drawSprite?.(spriteDraw(image, 30, 30));
+            backend.endSprites?.();
+            // Only the table of the floor changes in the second frame
+            floor.tableVersion++;
+        }
     },
 };

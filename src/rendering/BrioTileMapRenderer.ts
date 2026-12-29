@@ -23,6 +23,8 @@ interface ChunkCache {
     readonly contexts: (Context2D | null)[];
     /** `map.getChunkVersion(i)` at the last rasterization (`0` = never rasterized). */
     readonly rasterVersions: Uint32Array;
+    /** Number of the rasterization that filled each chunk, unique across every map. */
+    readonly rasterIds: Float64Array;
     /** Draw stamp of the last call that drew each chunk. */
     readonly lastUsed: Float64Array;
     /** Number of non-null `surfaces`. */
@@ -33,6 +35,29 @@ interface ChunkCache {
 
 const chunkCaches = new WeakMap<BrioTileMap, ChunkCache>();
 let drawStamp = 0;
+let rasterCount = 0;
+
+/**
+ * Receives the visible chunks of tile maps one by one: `drawTileMaps` fills the fields and calls `draw()`.
+ *
+ * @internal
+ */
+export interface TileChunkSink {
+    /** Chunk image, one pixel per world pixel. */
+    surface: Surface | undefined;
+    /** Changes with the pixels of `surface`. */
+    version: number;
+    /** World X of the left edge. */
+    x: number;
+    /** World Y of the top edge. */
+    y: number;
+    /** Opacity of the map. */
+    opacity: number;
+    /** Chunks that could not be drawn. */
+    refused: number;
+    /** Draws the chunk described by the fields; `false` when it cannot. */
+    draw(): boolean;
+}
 
 function createSurface(width: number, height: number): Surface {
     if (typeof OffscreenCanvas !== "undefined") {
@@ -52,6 +77,7 @@ function getChunkCache(map: BrioTileMap): ChunkCache {
             surfaces: new Array<Surface | null>(count).fill(null),
             contexts: new Array<Context2D | null>(count).fill(null),
             rasterVersions: new Uint32Array(count),
+            rasterIds: new Float64Array(count),
             lastUsed: new Float64Array(count),
             live: 0,
             direct: false,
@@ -175,6 +201,8 @@ function acquireChunkSurface(
  * @param bottom Bottom edge of the visible world rectangle
  * @param scale World-to-context scale applied around the draw (e.g. `game.scale`, since the camera transform
  * of the compositor works in scaled pixels); the visible rectangle stays in world pixels (defaults to `1`)
+ * @param sink Takes each chunk image instead of `ctx` (the GPU 2D renderer); a chunk it refuses, or one without a
+ * surface, is left out of the call and counted in `sink.refused`
  * @returns Number of chunks drawn (chunk images, or chunks drawn tile by tile in direct mode)
  * @example
  * ```ts
@@ -191,11 +219,13 @@ export function drawTileMaps(
     right: number,
     bottom: number,
     scale: number = 1,
+    sink?: TileChunkSink,
 ): number {
     if (maps.length === 0) return 0;
     drawStamp++;
     let drawn = 0;
-    const scaled = scale !== 1;
+    // A sink applies the scale itself
+    const scaled = scale !== 1 && !sink;
     if (scaled) {
         ctx.save();
         ctx.scale(scale, scale);
@@ -244,6 +274,10 @@ export function drawTileMaps(
                 const col1 = Math.min(map.columns, col0 + chunkW) - 1;
 
                 if (cache.direct) {
+                    if (sink) {
+                        sink.refused++;
+                        continue;
+                    }
                     drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, ox, oy);
                     drawn++;
                     continue;
@@ -257,6 +291,10 @@ export function drawTileMaps(
                     const height = (row1 - row0 + 1) * th;
                     if (!cctx) cctx = acquireChunkSurface(cache, index, width, height);
                     if (!cctx) {
+                        if (sink) {
+                            sink.refused++;
+                            continue;
+                        }
                         drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, ox, oy);
                         drawn++;
                         continue;
@@ -278,13 +316,23 @@ export function drawTileMaps(
                         -row0 * th,
                     );
                     cache.rasterVersions[index] = version;
+                    cache.rasterIds[index] = ++rasterCount;
                 }
 
-                ctx.drawImage(
-                    cache.surfaces[index] as CanvasImageSource,
-                    ox + col0 * tw,
-                    oy + row0 * th,
-                );
+                const surface = cache.surfaces[index];
+                if (!surface) continue;
+                if (sink) {
+                    sink.surface = surface;
+                    // Surfaces move between chunks when the cache is full, so the version names the raster
+                    sink.version = cache.rasterIds[index];
+                    sink.x = ox + col0 * tw;
+                    sink.y = oy + row0 * th;
+                    sink.opacity = map.opacity;
+                    if (sink.draw()) drawn++;
+                    else sink.refused++;
+                    continue;
+                }
+                ctx.drawImage(surface, ox + col0 * tw, oy + row0 * th);
                 drawn++;
             }
         }
@@ -294,6 +342,87 @@ export function drawTileMaps(
 
     if (scaled) ctx.restore();
     return drawn;
+}
+
+/** Largest side of a tile map drawn as one surface (`tileMapSurface`); larger maps are rasterized smaller. */
+const MAX_MAP_SURFACE = 4096;
+
+/** A whole tile map as one canvas. */
+interface MapSurface {
+    readonly surface: Surface;
+    readonly ctx: Context2D | null;
+    readonly scale: number;
+    /** `map.getChunkVersion(i)` when each chunk was last drawn. */
+    readonly chunkVersions: Uint32Array;
+    /** `map.version` of the last check. */
+    mapVersion: number;
+    /** Grows whenever pixels change. */
+    version: number;
+}
+
+const mapSurfaces = new WeakMap<BrioTileMap, MapSurface>();
+
+/**
+ * The whole of `map` as one canvas, for raster planes that sample any part of it. Only the chunks that changed are
+ * drawn again. Maps above 4096 pixels on a side are drawn smaller to fit.
+ *
+ * @param map Tile map to draw
+ * @returns The canvas and its version, or `undefined` while the tileset has not loaded or without canvas support
+ * @internal
+ */
+export function tileMapSurface(
+    map: BrioTileMap,
+): { readonly surface: Surface; readonly version: number } | undefined {
+    const sheet = map.tileset;
+    const texture = sheet?.texture;
+    const width = map.columns * map.tileWidth;
+    const height = map.rows * map.tileHeight;
+    if (!sheet || !texture || !(texture.width > 0) || width === 0 || height === 0) return undefined;
+    let entry = mapSurfaces.get(map);
+    if (!entry) {
+        const scale = Math.min(1, MAX_MAP_SURFACE / width, MAX_MAP_SURFACE / height);
+        const surface = createSurface(
+            Math.max(1, Math.round(width * scale)),
+            Math.max(1, Math.round(height * scale)),
+        );
+        entry = {
+            surface,
+            ctx: surface.getContext("2d") as Context2D | null,
+            scale,
+            chunkVersions: new Uint32Array(map.chunkColumns * map.chunkRows),
+            mapVersion: -1,
+            version: 0,
+        };
+        mapSurfaces.set(map, entry);
+    }
+    const ctx = entry.ctx;
+    if (!ctx) return undefined;
+    if (entry.mapVersion === map.version) return entry;
+    entry.mapVersion = map.version;
+    const source: TileSource = texture.bitmap ?? texture.element;
+    ctx.setTransform(entry.scale, 0, 0, entry.scale, 0, 0);
+    ctx.imageSmoothingEnabled = entry.scale < 1;
+    for (let cy = 0; cy < map.chunkRows; cy++) {
+        for (let cx = 0; cx < map.chunkColumns; cx++) {
+            const index = cy * map.chunkColumns + cx;
+            const version = map.getChunkVersion(index);
+            if (entry.chunkVersions[index] === version) continue;
+            entry.chunkVersions[index] = version;
+            const col0 = cx * map.chunkWidth;
+            const row0 = cy * map.chunkHeight;
+            const col1 = Math.min(map.columns, col0 + map.chunkWidth) - 1;
+            const row1 = Math.min(map.rows, row0 + map.chunkHeight) - 1;
+            ctx.clearRect(
+                col0 * map.tileWidth,
+                row0 * map.tileHeight,
+                (col1 - col0 + 1) * map.tileWidth,
+                (row1 - row0 + 1) * map.tileHeight,
+            );
+            drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, 0, 0);
+            entry.version++;
+        }
+    }
+    return entry;
 }
 
 /**

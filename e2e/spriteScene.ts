@@ -172,17 +172,18 @@ export async function expectSpritesMatchCanvas(
 
     if (result.error !== undefined) throw new Error(result.error);
     expect(result.backend).toBe(backend);
-    // Every sprite but the text went through the GPU path; the 2D canvas game drew none there
+    // Every sprite went through the GPU path, and the text too except under the turned camera of "split"; the 2D
+    // canvas game drew none there
     expect(result.canvasSprites).toBe(0);
     expect(result.drawn).toBe(result.canvasDrawn);
-    expect(result.gpuSprites).toBe(result.drawn - (variant === "split" ? 2 : 1));
+    expect(result.gpuSprites).toBe(result.drawn - (variant === "split" ? 1 : 0));
     if (variant === "single") {
         expect(result.drawn).toBe(10);
-        expect(result.runs).toBe(2);
+        expect(result.runs).toBe(1);
     } else {
         expect(result.width).toBe(320);
-        // Each camera splits at the text; the ui layer adds a run
-        expect(result.runs).toBeGreaterThanOrEqual(4);
+        // One for the left camera, two around the text of the right one, one for the ui layer
+        expect(result.runs).toBe(4);
     }
     // The scene paints a good part of the canvas, and both paths agree except along filtered edges
     expect(result.painted).toBeGreaterThan(2000);

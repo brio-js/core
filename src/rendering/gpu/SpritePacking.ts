@@ -2,7 +2,14 @@ import type { SpriteDraw, SpriteImage } from "../contracts/RenderBackend";
 
 /** Sprites per instance buffer (Godot's default batch size); a full buffer is drawn and refilled. @internal */
 export const SPRITE_BATCH_CAPACITY = 16384;
-/** Floats per sprite: origin (2), edges (4), UV rectangle (4), opacity (1), padding (1). @internal */
+/**
+ * Images one draw call can mix. Eight fit the 16 textures every WebGL2 context and WebGPU device allows, and keep the
+ * branch in the shader short.
+ *
+ * @internal
+ */
+export const SPRITE_TEXTURE_SLOTS = 8;
+/** Floats per sprite: origin (2), edges (4), UV rectangle (4), opacity (1), texture slot (1). @internal */
 export const FLOATS_PER_SPRITE = 12;
 
 /** Natural width of `image`, `0` while an image element has not decoded. @internal */
@@ -25,11 +32,12 @@ export function isDynamicImage(image: SpriteImage): boolean {
 
 /**
  * Writes `sprite` as instance `index` of `data` (`FLOATS_PER_SPRITE` floats): its parallelogram in canvas pixels, its
- * source rectangle in texture coordinates and its opacity.
+ * source rectangle in texture coordinates, its opacity and the slot of its texture.
  *
  * @internal
  * @param width Width of the image in pixels
  * @param height Height of the image in pixels
+ * @param slot Slot of the image in the batch
  */
 export function packSprite(
     data: Float32Array,
@@ -37,6 +45,7 @@ export function packSprite(
     sprite: Readonly<SpriteDraw>,
     width: number,
     height: number,
+    slot: number,
 ): void {
     const whole = sprite.sw === 0 || sprite.sh === 0;
     const o = index * FLOATS_PER_SPRITE;
@@ -51,6 +60,7 @@ export function packSprite(
     data[o + 8] = whole ? 1 : (sprite.sx + sprite.sw) / width;
     data[o + 9] = whole ? 1 : (sprite.sy + sprite.sh) / height;
     data[o + 10] = sprite.opacity;
+    data[o + 11] = slot;
 }
 
 /**
@@ -118,6 +128,14 @@ export class SpriteRunRect {
         this.#inkRight = Math.max(this.#inkRight, x0, x1, x2, x3);
         this.#inkTop = Math.min(this.#inkTop, y0, y1, y2, y3);
         this.#inkBottom = Math.max(this.#inkBottom, y0, y1, y2, y3);
+    }
+
+    /** Extends the bounding box by a rectangle. */
+    public includeRect(x: number, y: number, width: number, height: number): void {
+        this.#inkLeft = Math.min(this.#inkLeft, x);
+        this.#inkRight = Math.max(this.#inkRight, x + width);
+        this.#inkTop = Math.min(this.#inkTop, y);
+        this.#inkBottom = Math.max(this.#inkBottom, y + height);
     }
 
     /**

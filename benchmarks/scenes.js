@@ -435,6 +435,69 @@ export const SCENES = {
         },
     },
 
+    "tilemap-text": {
+        description:
+            "two scrolling tile maps, 600 sprites over 3 sheets and 200 labels (batching across textures, T-01)",
+        objects: 800,
+        async build(B) {
+            const game = createGame(B, "2d", 1024);
+            const sheet = new B.BrioSpriteSheet("sheet_tiles", square(64, "#46603a"), 16, 16, 4, 4);
+            const colors = ["#5b7f3a", "#8a6f42", "#4c6f8f"];
+            game.preload(() => [
+                sheet,
+                ...colors.map((color, i) => new B.BrioSprite(`spr_${i}`, square(12, color))),
+            ]);
+            const movers = [];
+            const camera = new B.BrioCamera2D("cam");
+            game.load(() => {
+                const out = [camera];
+                for (let m = 0; m < 2; m++) {
+                    const tiles = new Array(400 * 60)
+                        .fill(0)
+                        .map((_, i) => (i * (m + 7)) % (4 + m * 9));
+                    const map = new B.BrioTileMap(`map_${m}`, 16, 16, {
+                        columns: 400,
+                        rows: 60,
+                        tiles,
+                    });
+                    map.tileset = sheet;
+                    const layer = new B.BrioLayer({
+                        name: `ground_${m}`,
+                        order: m,
+                        policy: "dynamic",
+                    });
+                    layer.scrollFactor = { x: 0.5 + m * 0.5, y: 1 };
+                    layer.addTileMap(map);
+                    out.push(layer);
+                }
+                const layer = new B.BrioLayer({ name: "actors", order: 3, policy: "dynamic" });
+                out.push(layer);
+                for (let i = 0; i < 800; i++) {
+                    // Sprites of three textures and labels interleave in draw order
+                    const object =
+                        i % 4 === 3
+                            ? new B.BrioText(`label_${i}`, `HP ${i}`, { size: 12, color: "#fff" })
+                            : new B.BrioObject2D(`obj_${i}`, `spr_${i % 3}`);
+                    object.transform.position = { x: (i * 37) % 2400, y: (i * 53) % HEIGHT };
+                    layer.addObject(object);
+                    out.push(object);
+                    movers.push(object.transform.position);
+                }
+                return out;
+            });
+            await game.ready();
+            let t = 0;
+            return {
+                game,
+                tick() {
+                    t++;
+                    camera.position = { x: (t * 2) % 1100, y: 0 };
+                    for (let i = 0; i < movers.length; i++) movers[i].x = (movers[i].x + 1) % 2400;
+                },
+            };
+        },
+    },
+
     "skinned-16": {
         description:
             "16 skinned characters of 7,680 triangles with 60 bones, each playing its own clip",
