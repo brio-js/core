@@ -39,6 +39,8 @@ While the major version is `0`, minor releases may include breaking changes.
   `renderStats` gains `objects3DTooFar`, `objects3DMasked` and `lodLevels`.
 - glTF materials load their `emissiveFactor` and `KHR_materials_emissive_strength` (part of R-03). A material with an
   emissive texture stays dark, as textures of that kind are not read yet. Canvas2D does not draw emissive light.
+- Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade` and `3d-lod-forest`, and a page that lists every
+  example.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.
 
 ### Changed
