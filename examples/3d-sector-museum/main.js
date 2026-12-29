@@ -339,7 +339,7 @@ function buildRoom(room, index) {
     place("lamp", "mesh_lamp", "mat_lamp", [0, WALL - 0.04, 0], [0.9, 1, 0.9], LAYER.ceiling);
     place("plinth", "mesh_drum", "mat_plinth", [0, 0.35, 0], [2.4, 0.7, 2.4]);
     const piece = place("knot", `mesh_knot_${index}`, accent, [0, 1.95, 0], [1.15, 1.15, 1.15]);
-    // Tilted by its parent, so it can turn around its own axis
+    // Upright; the update turns it around its own axis
     piece.transform.rotation = { x: Math.PI / 2, y: 0, z: 0 };
     knots.push(piece);
     let corner = index;
@@ -379,10 +379,14 @@ game.load(() => {
             box(`door_${i}_${side}`, "", "mat_door", [door.x, DOOR.height / 2, door.z], size),
         );
     }
-    marker = new BrioObject3D("obj_marker", "mesh_arrow", "mat_marker");
+    // The cone lies along +Z inside a parent that turns with the visitor
+    const arrow = new BrioObject3D("obj_marker_arrow", "mesh_arrow", "mat_marker");
+    arrow.castShadow = false;
+    arrow.transform.rotation = { x: Math.PI / 2, y: 0, z: 0 };
+    arrow.transform.scale = { x: 1, y: 1.4, z: 0.3 };
+    marker = new BrioObject3D("obj_marker");
     marker.renderLayers = LAYER.marker;
-    marker.castShadow = false;
-    marker.transform.scale = { x: 1, y: 1.4, z: 0.3 };
+    marker.addChild(arrow);
     // Plates vanish past 9 units, without setting a distance on each
     game.rendering.layerCullDistances = [0, 0, 0, 9];
     return [
@@ -497,7 +501,7 @@ game.update((updater, dt) => {
     camera.position = { x: visitor.x, y: 1.68, z: visitor.z };
     camera.target = { x: visitor.x + sin, y: 1.66, z: visitor.z + cos };
     marker.transform.position = { x: visitor.x, y: 6, z: visitor.z };
-    marker.transform.rotation = { x: Math.PI / 2, y: 0, z: -visitor.heading };
+    marker.transform.rotation.y = visitor.heading;
 
     // Lamps follow the rooms in sight, so nine rooms need five lights
     const current = game.sectors.sectorAt(camera.position) ?? ROOMS[0].id;

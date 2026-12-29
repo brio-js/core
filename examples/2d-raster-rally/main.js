@@ -309,8 +309,9 @@ function drawCamera(dt) {
         const clear = Math.max(1, view.height / 30);
         track.fog = {
             color: "#f4dfb8",
-            start: 260 * clear,
-            end: 900 * Math.sqrt(clear) + 260 * clear - 260,
+            // No farther than the copies of the trees reach, so high views have no bare ground
+            start: Math.min(420, 260 * clear),
+            end: Math.min(1250, 900 * Math.sqrt(clear) + 260 * clear - 260),
         };
         track.position = {
             x: camera.x - Math.sin(camera.angle) * back,
