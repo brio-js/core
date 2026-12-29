@@ -4,6 +4,7 @@ import { BrioMesh } from "../assets/BrioMesh";
 import { BrioCamera2D } from "../cameras/BrioCamera2D";
 import { BrioCamera3D } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
+import type { BrioSectors } from "../core/BrioSectors";
 import { BrioRegistry } from "../core/BrioRegistry";
 import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
@@ -63,6 +64,8 @@ export interface CompositorSource {
     readonly objects3D: readonly BrioObject3D[];
     /** Lights of the 3D passes; when empty or omitted, the default rig (`BrioLight.createDefaultRig()`) is used. */
     readonly lights?: readonly BrioLight[];
+    /** Sectors of `objects3D`; objects in those a camera does not see are skipped. */
+    readonly sectors?: BrioSectors;
 }
 
 /**
@@ -114,6 +117,8 @@ export interface CompositorStats {
     objects3DTooFar: number;
     /** Objects skipped in the last frame because the camera's `cullingMask` leaves their `renderLayers` out. */
     objects3DMasked: number;
+    /** Objects skipped in the last frame because the camera does not see their sector (`BrioSectors`). */
+    objects3DHiddenBySector: number;
     /** Objects (groups of instances for a `BrioInstancedMesh`) drawn at each level of detail in the last frame. */
     readonly lodLevels: number[];
     /** Draw calls the 3D backend issued in the last frame (`0` when the backend does not report them). */
@@ -277,6 +282,7 @@ export class BrioCompositor {
         objects3DShadowOnly: 0,
         objects3DTooFar: 0,
         objects3DMasked: 0,
+        objects3DHiddenBySector: 0,
         lodLevels: new Array<number>(MAX_LOD_LEVELS).fill(0),
         drawCalls3D: 0,
         triangles3D: 0,
@@ -314,6 +320,13 @@ export class BrioCompositor {
     public lodEnabled: boolean = true;
     /** Factor on the size of objects in level selection. */
     public lodBias: number = 1;
+    /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
+    readonly #layerLimits = new Float64Array(32);
+    #hasLayerLimits: boolean = false;
+    /** Sectors of the pass being drawn, or `undefined` when its camera sees all of them. */
+    #sectors: BrioSectors | undefined;
+    /** Cull distance of the object being drawn (`0`: none). An array, since a number field would allocate. */
+    readonly #cullLimit = new Float64Array(1);
     /** Most detailed level used. */
     public lodMaxLevel: number = 0;
     /** Size on screen of the object or cell being tested, in an array so it is never boxed. */
@@ -474,6 +487,7 @@ export class BrioCompositor {
         stats.objects3DShadowOnly = 0;
         stats.objects3DTooFar = 0;
         stats.objects3DMasked = 0;
+        stats.objects3DHiddenBySector = 0;
         stats.lodLevels.fill(0);
         stats.drawCalls3D = 0;
         stats.triangles3D = 0;
@@ -1154,10 +1168,12 @@ export class BrioCompositor {
         eye[2] = position.z;
         eye[3] = projection[5];
         eye[4] = projection[15];
+        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
         for (let i = 0; i < source.objects3D.length; i++) {
             const obj = source.objects3D[i];
             if (!obj.parent) this.#renderObject3D(obj, camera);
         }
+        this.#sectors = undefined;
         backend.submit(submission);
         backend.endPass();
         const stats = backend.stats;
@@ -1232,19 +1248,29 @@ export class BrioCompositor {
         camera: BrioCamera3D,
         parentOpacity: number = 1,
         parentLayers: number = 1,
+        parentHidden: boolean = false,
     ): void {
         if (!obj.transform.visibility) return;
         // Opacity multiplies down the hierarchy, so fading a model fades its parts (D-06)
         const opacity = parentOpacity * obj.transform.opacity;
         if (opacity <= 0) return;
         const instanced = obj instanceof BrioInstancedMesh;
-        if (obj.cullDistance > 0 && !instanced && this.#isTooFar(obj)) {
+        // Parts may be on layers and in sectors of their own, so an object left out does not take them with it
+        const layers = obj.renderLayers === 0 ? parentLayers : obj.renderLayers;
+        const sectors = this.#sectors;
+        const hidden =
+            sectors !== undefined && obj.sector !== ""
+                ? sectors.isHidden(obj.sector)
+                : parentHidden;
+        this.#cullLimit[0] = 0;
+        const limited = obj.cullDistance > 0 || this.#hasLayerLimits;
+        if (limited && !hidden && this.#isTooFar(obj, layers, instanced)) {
             this.#stats.objects3DTooFar++;
             return;
         }
-        // Parts may be on layers of their own, so an object left out does not take them with it
-        const layers = obj.renderLayers === 0 ? parentLayers : obj.renderLayers;
-        if ((layers & camera.cullingMask) === 0) {
+        if (hidden) {
+            if (obj.mesh) this.#stats.objects3DHiddenBySector++;
+        } else if ((layers & camera.cullingMask) === 0) {
             if (obj.mesh) this.#stats.objects3DMasked++;
         } else if (obj.mesh) {
             const full = this.#meshes.byId(obj.meshId);
@@ -1281,18 +1307,48 @@ export class BrioCompositor {
         }
         const children = obj.children;
         for (let i = 0; i < children.length; i++) {
-            this.#renderObject3D(children[i], camera, opacity, layers);
+            this.#renderObject3D(children[i], camera, opacity, layers, hidden);
         }
     }
 
-    /** Whether the position of `obj` is past its `cullDistance`. */
-    #isTooFar(obj: BrioObject3D): boolean {
+    /**
+     * Sets the default `cullDistance` of each render layer.
+     *
+     * @param distances Distances by layer number; a missing entry, or one that is not positive, sets no limit
+     */
+    public setLayerCullDistances(distances: readonly number[] | undefined): void {
+        this.#hasLayerLimits = distances !== undefined && distances.length > 0;
+        if (!distances) return;
+        for (let i = 0; i < 32; i++) {
+            const distance = i < distances.length ? distances[i] : 0;
+            this.#layerLimits[i] = distance > 0 ? distance : 0;
+        }
+    }
+
+    /**
+     * Writes into `#cullLimit` the distance past which `obj` is not drawn: its own `cullDistance`, or the default of
+     * its highest layer. Parts that take the layers of their parent stay with it instead of vanishing one by one.
+     * One read and no loop: with more code here, V8 allocates a number for each object (checked by the `levels3d`
+     * scenario of `e2e/heap.spec.ts`).
+     */
+    #findCullLimit(obj: BrioObject3D, layers: number): void {
+        if (obj.cullDistance > 0) this.#cullLimit[0] = obj.cullDistance;
+        else if (obj.renderLayers !== 0 || !obj.parent) {
+            this.#cullLimit[0] = this.#layerLimits[31 - Math.clz32(layers)];
+        }
+    }
+
+    /** Finds the `#cullLimit` of `obj`, and whether its position is past it; instanced meshes test their cells. */
+    #isTooFar(obj: BrioObject3D, layers: number, instanced: boolean): boolean {
+        this.#findCullLimit(obj, layers);
+        const limit = this.#cullLimit[0];
+        if (instanced || !(limit > 0)) return false;
         const world = obj.transform.frameWorldMatrix;
         const eye = this.#eye;
         const dx = world[12] - eye[0];
         const dy = world[13] - eye[1];
         const dz = world[14] - eye[2];
-        return dx * dx + dy * dy + dz * dz > obj.cullDistance * obj.cullDistance;
+        return dx * dx + dy * dy + dz * dz > limit * limit;
     }
 
     /**
@@ -1387,7 +1443,7 @@ export class BrioCompositor {
         const flags = obj.cellFlags;
         const cellSpheres = obj.cellBounds;
         const planes = camera.frustumPlanes;
-        const choose = lod !== undefined || obj.cullDistance > 0;
+        const choose = lod !== undefined || this.#cullLimit[0] > 0;
         let inView = 0;
         let shadowOnly = 0;
         // The sphere around the whole set first: a set entirely out of view and out of the shadow box skips its cells
@@ -1460,7 +1516,7 @@ export class BrioCompositor {
     }
 
     /**
-     * Whether cell `k` is within the `cullDistance` of `obj` and large enough to draw; writes its level of detail,
+     * Whether cell `k` is within `#cullLimit` and large enough to draw; writes its level of detail,
      * chosen from its largest instance at the distance of the nearest one.
      */
     #chooseCell(obj: BrioInstancedMesh, lod: BrioLOD | undefined, k: number): boolean {
@@ -1472,7 +1528,8 @@ export class BrioCompositor {
         const dy = spheres[k * 4 + 1] - eye[1];
         const dz = spheres[k * 4 + 2] - eye[2];
         const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (obj.cullDistance > 0 && distance - reach > obj.cullDistance) return false;
+        const limit = this.#cullLimit[0];
+        if (limit > 0 && distance - reach > limit) return false;
         if (!lod) return true;
         const radius = obj.cellRadius[k];
         let size = radius * Math.abs(eye[3]) * this.lodBias;

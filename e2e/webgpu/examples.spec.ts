@@ -11,6 +11,8 @@ interface Example {
     name: string;
     path: string;
     frames: number;
+    /** Calls `game.step()` for the frames, drawing only the last one, instead of running the page clock, like the test of the WebGL2 golden. */
+    stepped?: boolean;
     /** Hides texts, whose fonts depend on the host. */
     hide: boolean;
     /** WebGL2 golden of the same step. */
@@ -72,6 +74,14 @@ const EXAMPLES: readonly Example[] = [
         hide: true,
         webgl2: "../feature-demos.spec.ts-snapshots/forest-chromium-linux.png",
     },
+    {
+        name: "sector-museum",
+        path: "/examples/3d-sector-museum/",
+        frames: 88,
+        stepped: true,
+        hide: true,
+        webgl2: "../feature-demos.spec.ts-snapshots/museum-chromium-linux.png",
+    },
 ];
 
 /** Fraction of pixels of the shown game canvas that differ by more than 8 levels from an image file. */
@@ -98,7 +108,16 @@ for (const example of EXAMPLES) {
         expect(await page.evaluate(() => window.__game().renderBackend?.backendType)).toBe(
             "webgpu",
         );
-        await advanceFrames(page, example.frames);
+        if (example.stepped) {
+            await page.evaluate((count) => {
+                const game = window.__game();
+                const { renderFrame } = game;
+                game.renderFrame = () => {};
+                for (let i = 1; i < count; i++) game.step(1 / 60);
+                game.renderFrame = renderFrame;
+                game.step(1 / 60);
+            }, example.frames);
+        } else await advanceFrames(page, example.frames);
         if (example.hide) await hideTexts(page);
         // The screenshot waits for the frames still queued on the GPU, which takes seconds on a CI runner: reading a pixel
         // waits for them here

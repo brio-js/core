@@ -185,3 +185,84 @@ test.describe("3d-lod-forest", () => {
         expect(off.lodLevels.slice(1).every((n) => n === 0)).toBe(true);
     });
 });
+
+test.describe("3d-sector-museum", () => {
+    const PAGE = "/examples/3d-sector-museum/";
+    test.setTimeout(120_000);
+
+    test("draws the same image with fewer objects when hidden sectors are skipped", async ({
+        page,
+    }) => {
+        await openExample(page, PAGE, { frozen: true });
+        // The whole map, so the two images only differ if something in sight was skipped
+        await advanceFrames(page, 2);
+        await page.keyboard.press("m");
+        await advanceFrames(page, 2);
+        /** Pixels that change when hidden sectors are drawn as well, and the counters of both frames. */
+        const compare = () =>
+            page.evaluate(() => {
+                const game = window.__game();
+                window.__must(game.gameObjects.get("txt_hud"), "hud").transform.visibility = false;
+                const canvas = window.__must(document.querySelector("canvas"), "canvas");
+                const copy = new OffscreenCanvas(canvas.width, canvas.height);
+                const context = window.__must(copy.getContext("2d"), "context");
+                const frame = (enabled: boolean) => {
+                    game.sectors.enabled = enabled;
+                    game.renderFrame();
+                    context.drawImage(canvas, 0, 0);
+                    const { objects3DDrawn, objects3DHiddenBySector } = game.renderStats;
+                    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+                    return { pixels, drawn: objects3DDrawn, hidden: objects3DHiddenBySector };
+                };
+                const off = frame(false);
+                const on = frame(true);
+                let changed = 0;
+                for (let i = 0; i < on.pixels.length; i += 4) {
+                    let most = 0;
+                    for (let c = 0; c < 3; c++) {
+                        most = Math.max(most, Math.abs(on.pixels[i + c] - off.pixels[i + c]));
+                    }
+                    if (most > 2) changed++;
+                }
+                return { changed, hidden: on.hidden, drawn: on.drawn, drawnOff: off.drawn };
+            });
+        // A room missing from the picture, as when the game forgets that an open door joins two rooms
+        await step(page, 47);
+        await page.evaluate(() => window.__game().sectors.disconnect("room_0", "room_1"));
+        expect((await compare()).changed).toBeGreaterThan(5000);
+        // In rooms, at doors opening and closing, and through them
+        for (let stop = 0; stop < 9; stop++) {
+            await step(page, 47);
+            const { changed, hidden, drawn, drawnOff } = await compare();
+            expect(hidden).toBeGreaterThan(300);
+            expect(drawn).toBeLessThan(drawnOff);
+            // Walls seen edge-on leave lines one pixel wide through what is in front of them (multisampling), and
+            // hidden rooms take theirs away
+            expect(changed, `pixels changed at stop ${stop}`).toBeLessThan(300);
+        }
+    });
+
+    test("walks through a door that opens, and matches its golden frame", async ({ page }) => {
+        await openExample(page, PAGE, { frozen: true });
+        await step(page, 88);
+        await hideTexts(page);
+        await expect(page.locator("#game canvas")).toHaveScreenshot("museum.png");
+        const canSee = () =>
+            page.evaluate(() => window.__game().sectors.canSee("room_0", "room_1"));
+        expect(await canSee()).toBe(true);
+        expect(await textOf(page, "txt_hud")).toContain("Coral Hall");
+        const hold = async (key: string, frames: number) => {
+            await page.keyboard.down(key);
+            await step(page, frames);
+            await page.keyboard.up(key);
+        };
+        await hold("w", 60);
+        expect(await textOf(page, "txt_hud")).toContain("Amber Hall");
+        // Around the knot and away from the door, which closes: the rooms stop seeing each other
+        await hold("a", 47);
+        await hold("w", 60);
+        await hold("d", 47);
+        await hold("w", 100);
+        expect(await canSee()).toBe(false);
+    });
+});

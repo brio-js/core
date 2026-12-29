@@ -11,6 +11,7 @@ import { BrioSerializer } from "../storage/BrioSerializer";
 import { CompositorSource } from "../rendering/BrioCompositor";
 import { BrioLayer } from "./BrioLayer";
 import { BrioRegistry } from "./BrioRegistry";
+import { BrioSectors } from "./BrioSectors";
 import { BrioTimer } from "./BrioTimer";
 import type { AssetLoaderParam, PreloadAsset } from "../game/BrioGame";
 
@@ -100,6 +101,7 @@ export class BrioScene {
     readonly #cameras2D = new BrioRegistry<BrioCamera2D>();
     readonly #cameras3D = new BrioRegistry<BrioCamera3D>();
     readonly #lights = new BrioRegistry<BrioLight>();
+    readonly #sectors = new BrioSectors();
     readonly #source: { -readonly [K in keyof CompositorSource]: CompositorSource[K] };
 
     #checkpointState?: BrioSceneState;
@@ -134,6 +136,7 @@ export class BrioScene {
             cameras3D: this.#cameras3D.list,
             objects3D: this.#objects3D.list,
             lights: this.#lights.list,
+            sectors: this.#sectors,
         };
         this.addLayer(new BrioLayer({ name: "default", order: 0, policy: "dynamic" }));
     }
@@ -656,6 +659,11 @@ export class BrioScene {
         return this;
     }
 
+    /** Sectors of the 3D objects of this scene: which rooms can be seen from which (see `BrioSectors`). */
+    public get sectors(): BrioSectors {
+        return this.#sectors;
+    }
+
     /** Map of registered lights in this scene. */
     public get lights(): ReadonlyMap<string, BrioLight> {
         return this.#lights.map;
@@ -880,6 +888,7 @@ export class BrioScene {
         this.#cameras2D.clear();
         this.#cameras3D.clear();
         this.#lights.clear();
+        this.#sectors.clear();
         this.#tileMaps.clear();
         this.#layers.clear();
         this.addLayer(new BrioLayer({ name: "default", order: 0, policy: "dynamic" }));

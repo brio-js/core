@@ -49,7 +49,8 @@ export async function engineBytesPerFrame(
             const instanced = scenario === "instances3d";
             // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
             const skinned = scenario === "skinned3d";
-            // Objects that change their level of detail and pass their cull distance while the camera moves (R-09, R-10)
+            // Objects that change their level of detail, pass their cull distance and leave the sectors in sight while the
+            // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01)
             const mixed = scenario === "mixed2d";
@@ -171,7 +172,16 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
-                            if (levels) pan = cam;
+                            if (levels) {
+                                pan = cam;
+                                // The camera passes in and out of the only volume
+                                game.sectors
+                                    .define("near", {
+                                        volume: { center: { x: 0, y: 5, z: 30 }, radius: 9 },
+                                    })
+                                    .define("far");
+                                game.rendering.layerCullDistances = [90.5, 40.5, 35.5];
+                            }
                             out.push(cam);
                             out.push(
                                 new B.BrioLight("sun", "directional", {
@@ -185,7 +195,10 @@ export async function engineBytesPerFrame(
                             : new B.BrioObject3D(`b${i}`, "box", "mat");
                         if (levels) {
                             cube.lod = lod;
-                            cube.cullDistance = 40;
+                            if (i % 3 === 0) cube.cullDistance = 40;
+                            cube.sector = i % 2 === 0 ? "near" : "far";
+                            // One layer, or one of two combinations in turn
+                            cube.renderLayers = i % 4 === 0 ? 1 : i % 8 === 2 ? 3 : 5;
                         }
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
