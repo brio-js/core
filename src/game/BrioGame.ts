@@ -263,6 +263,19 @@ interface GameStateCapture {
     scene?: { scene: BrioScene; state: BrioSceneState };
 }
 
+/** Settings of level of detail selection (`game.rendering.lod`). */
+export interface BrioLODSettings {
+    /** Whether levels are selected; `false` draws every object at `maxLevel`'s mesh (defaults to `true`). */
+    enabled?: boolean;
+    /**
+     * Factor on the size of every object when its level is chosen: above `1` keeps detailed levels for longer, below
+     * `1` drops them sooner (defaults to `1`).
+     */
+    bias?: number;
+    /** Most detailed level used: `1` never draws level `0` where a coarser one exists (defaults to `0`). */
+    maxLevel?: number;
+}
+
 /**
  * Rendering settings exposed via `game.rendering`: 2D image interpolation, and 3D draw merging.
  */
@@ -282,6 +295,8 @@ export interface CanvasRendering {
      * ```
      */
     autoInstancing?: boolean;
+    /** Level of detail selection of objects with a `BrioLOD`. */
+    lod?: BrioLODSettings;
 }
 
 /**
@@ -2265,7 +2280,6 @@ export class BrioGame {
         }
     }
 
-    /** Detects contacts among the game and active-scene objects and calls their collision listeners. */
     /** Runs the systems of `phase`, then applies the structural changes they queued. */
     #runSystems(phase: BrioSystemPhase, deltaTime: number): void {
         if (this.#systems.run(phase, deltaTime)) this.#playbackCommands();
@@ -2288,6 +2302,7 @@ export class BrioGame {
         if (sceneWorld && sceneWorld.commands.pending > 0) sceneWorld.commands.playback();
     }
 
+    /** Detects contacts among the game and active-scene objects and calls their collision listeners. */
     #dispatchCollisionEvents(): void {
         const scene = this.#activeScene;
         const collisions2D = this.#collisions2D;
@@ -2517,6 +2532,10 @@ export class BrioGame {
         if (this.#activeScene) sources.push(this.#activeScene.compositorSource);
         const backend = this.#backend3D;
         if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
+        const lod = this.#rendering.lod;
+        this.#compositor.lodEnabled = lod?.enabled !== false;
+        this.#compositor.lodBias = lod?.bias ?? 1;
+        this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
 
         this.#compositor.renderFrame(
             this.ctx,
@@ -2657,9 +2676,7 @@ export class BrioGame {
     #releaseFromECS(object: BrioObject2D | BrioObject3D): void {
         // The GPU copy of an instanced mesh goes with it, instead of waiting for garbage collection
         if (object instanceof BrioInstancedMesh) {
-            this.#backend3D?.release?.(object.instanceData);
-            const shadow = object.shadowInstanceData;
-            if (shadow) this.#backend3D?.release?.(shadow);
+            for (const data of object.allInstanceData()) this.#backend3D?.release?.(data);
         }
         if (this.#ecsWorld.isAlive(object.entityId, object.entityGeneration)) {
             this.#ecsWorld.destroyEntity(object.entityId);

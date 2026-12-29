@@ -71,13 +71,13 @@ function camera(options = {}) {
     });
 }
 
-function sunAndFill(castShadow) {
+function sunAndFill(castShadow, size = 8) {
     return [
         new B.BrioLight("sun", "directional", {
             intensity: 1.8,
             direction: { x: 0.6, y: -1, z: -0.4 },
             castShadow,
-            shadow: { size: 8, resolution: 1024 },
+            shadow: { size, resolution: 1024 },
         }),
         new B.BrioLight("fill", "ambient", { intensity: 0.25 }),
     ];
@@ -91,7 +91,15 @@ function place(object, x, y, z, turn = 0, scale = undefined) {
 }
 
 /** A sphere, a box, a mirrored box (negative scale) and a floor, with one material on the three objects. */
-function still({ material = {}, map, floorMap = map, shadow = false, view = {}, more = () => [] }) {
+function still({
+    material = {},
+    map,
+    floorMap = map,
+    shadow = false,
+    shadowSize,
+    view = {},
+    more = () => [],
+}) {
     return {
         preload: () => [
             B.BrioMesh.createSphere("mesh_sphere", 0.9, 24, 16),
@@ -109,7 +117,7 @@ function still({ material = {}, map, floorMap = map, shadow = false, view = {}, 
         ],
         load: () => [
             camera(view),
-            ...sunAndFill(shadow),
+            ...sunAndFill(shadow, shadowSize),
             place(new B.BrioObject3D("sphere", "mesh_sphere", "mat"), -1.2, 0.9, 0, 0.4),
             place(new B.BrioObject3D("box", "mesh_box", "mat"), 1.2, 0.5, 0.6, 0.7),
             place(new B.BrioObject3D("mirrored", "mesh_box", "mat"), 0.4, 0.4, 2, 0.3, {
@@ -173,6 +181,68 @@ const instances = {
         return [
             camera({ position: { x: 0, y: 8, z: 11 }, target: { x: 0, y: 0, z: 0 } }),
             ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            set,
+            ...objects,
+        ];
+    },
+};
+
+/**
+ * A near camera and a far one beside each other over objects and an instanced mesh with three levels of detail, each
+ * level in its own color. The far camera does not draw the render layer of the row in front.
+ */
+const levels = {
+    size: [320, 180],
+    preload: () => [
+        B.BrioMesh.createSphere("mesh_fine", 0.6, 24, 16),
+        B.BrioMesh.createSphere("mesh_middle", 0.6, 8, 6),
+        B.BrioMesh.createBox("mesh_coarse", 1, 1, 1),
+        B.BrioMesh.createPlane("mesh_plane", 40, 40, 2),
+        new B.BrioMaterial("mat", { color: "#e07a3f", shading: "standard", roughness: 0.6 }),
+        new B.BrioMaterial("mat_middle", { color: "#40c070", shading: "standard", roughness: 0.6 }),
+        new B.BrioMaterial("mat_coarse", { color: "#5b8bd8", shading: "standard", roughness: 0.6 }),
+        new B.BrioMaterial("mat_floor", { color: "#b8b8b8" }),
+    ],
+    load: () => {
+        const lod = new B.BrioLOD([
+            { mesh: "mesh_fine", screenSize: 0.12 },
+            { mesh: "mesh_middle", material: "mat_middle", screenSize: 0.06 },
+            { mesh: "mesh_coarse", material: "mat_coarse", screenSize: 0 },
+        ]);
+        const set = new B.BrioInstancedMesh("set", "mesh_fine", "mat", 60);
+        const m = new Float32Array(16);
+        m[0] = m[5] = m[10] = m[15] = 1;
+        for (let i = 0; i < 60; i++) {
+            m[12] = (i % 6) * 1.6 + 1;
+            m[13] = 0.6;
+            m[14] = 4 - Math.floor(i / 6) * 2;
+            set.setMatrixAt(i, m);
+        }
+        set.lod = lod;
+        set.castShadow = true;
+        const objects = Array.from({ length: 20 }, (_, i) => {
+            const object = new B.BrioObject3D(`o${i}`, "mesh_fine", "mat");
+            object.lod = lod;
+            if (i < 4) object.renderLayers = 2;
+            return place(object, (i % 4) * -1.6 - 1, 0.6, 4 - Math.floor(i / 4) * 4);
+        });
+        return [
+            camera({
+                name: "cam_near",
+                // Off round numbers: an edge through the middle of a row of pixels rounds either way
+                position: { x: 0.13, y: 4.17, z: 9 },
+                target: { x: 0, y: 0, z: 0 },
+                viewport: B.BrioViewport.fromPreset("split-vertical-left"),
+            }),
+            camera({
+                name: "cam_far",
+                position: { x: 0, y: 12, z: 24 },
+                target: { x: 0, y: 0, z: -4 },
+                viewport: B.BrioViewport.fromPreset("split-vertical-right"),
+                cullingMask: 1,
+            }),
+            ...sunAndFill(true, 16),
             new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
             set,
             ...objects,
@@ -347,6 +417,11 @@ export const scenes = {
     transparent: still({ material: { opacity: 0.45, shading: "standard" } }),
     "double-sided": still({ material: { doubleSided: true, shading: "flat" } }),
     shadow: still({ material: { shading: "standard", roughness: 0.6 }, shadow: true }),
+    "shadow-edge": still({
+        material: { shading: "standard", roughness: 0.6 },
+        shadow: true,
+        shadowSize: 1.5,
+    }),
     lamps: still({ material: { shading: "standard", roughness: 0.4 }, more: lamps }),
     "translucent-clear": still({ view: { clearColor: "rgba(200, 40, 40, 0.4)" } }),
     "no-clear": still({ view: { clearColor: undefined } }),
@@ -366,6 +441,7 @@ export const scenes = {
     "bare-mesh": bareMesh,
     instances,
     skinning,
+    levels,
     split: split(240),
     "split-odd": split(241),
 };

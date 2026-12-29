@@ -21,6 +21,7 @@ export type Scenario =
     | "shadows3d"
     | "instances3d"
     | "skinned3d"
+    | "levels3d"
     | "physics";
 
 /**
@@ -48,9 +49,11 @@ export async function engineBytesPerFrame(
             const instanced = scenario === "instances3d";
             // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
             const skinned = scenario === "skinned3d";
+            // Objects that change their level of detail and pass their cull distance while the camera moves (R-09, R-10)
+            const levels = scenario === "levels3d";
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01)
             const mixed = scenario === "mixed2d";
-            const is3D = scenario === "boxes3d" || shadows || instanced || skinned;
+            const is3D = scenario === "boxes3d" || shadows || instanced || skinned || levels;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
                 encodeURIComponent(
@@ -106,6 +109,7 @@ export async function engineBytesPerFrame(
                 is3D
                     ? [
                           skinned ? bent : B.BrioMesh.createBox("box"),
+                          B.BrioMesh.createBox("far"),
                           new B.BrioMaterial("mat", { color: "#f80" }),
                       ]
                     : [
@@ -115,6 +119,10 @@ export async function engineBytesPerFrame(
                           sheet,
                       ],
             );
+            const lod = new B.BrioLOD([
+                { mesh: "box", screenSize: 0.06 },
+                { mesh: "far", screenSize: 0 },
+            ]);
             const moving: (
                 | InstanceType<typeof B.BrioObject2D>
                 | InstanceType<typeof B.BrioObject3D>
@@ -160,9 +168,11 @@ export async function engineBytesPerFrame(
                 for (let i = 0; i < count; i++) {
                     if (is3D) {
                         if (i === 0) {
-                            out.push(
-                                new B.BrioCamera3D("cam", { position: { x: 0, y: 5, z: 30 } }),
-                            );
+                            const cam = new B.BrioCamera3D("cam", {
+                                position: { x: 0, y: 5, z: 30 },
+                            });
+                            if (levels) pan = cam;
+                            out.push(cam);
                             out.push(
                                 new B.BrioLight("sun", "directional", {
                                     castShadow: shadows || skinned,
@@ -173,6 +183,10 @@ export async function engineBytesPerFrame(
                         const cube = skinned
                             ? character(`b${i}`)
                             : new B.BrioObject3D(`b${i}`, "box", "mat");
+                        if (levels) {
+                            cube.lod = lod;
+                            cube.cullDistance = 40;
+                        }
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
                         cube.transform.position.z = -Math.floor(i / 20) * 2;
@@ -287,8 +301,11 @@ export async function engineBytesPerFrame(
             const move = () => {
                 if (pan) {
                     const x = Math.sin(frame++ * 0.02) * 30;
-                    pan.position.x = x;
-                    pan.target.x = x;
+                    if (levels) pan.position.z = 30 + x * 0.5;
+                    else {
+                        pan.position.x = x;
+                        pan.target.x = x;
+                    }
                 }
                 if (floor) floor.angle += 0.01;
                 if (field) field.transform.position.y = Math.sin(frame * 0.05) * 0.1;
@@ -315,16 +332,12 @@ export async function engineBytesPerFrame(
             // so the JIT reaches its optimizing tier (where their fractional numbers stop being boxed) later than the
             // per-object paths: warm them up longer. The instanced scene rebuilds every set each frame, so its frames
             // are costly: a shorter warm-up keeps it inside the test timeout on CI runners
+            // With 300 frames the getters of 100 boxes were still boxing when the measurement began (500 B per frame,
+            // against 105 B once compiled)
             window.__must(
                 window.__run,
                 "window.__run",
-            )(
-                scenario === "physics" || shadows || skinned || mixed
-                    ? 2400
-                    : instanced
-                      ? 1200
-                      : 300,
-            );
+            )(scenario === "physics" || shadows || skinned || levels || mixed ? 2400 : 1200);
         },
         { scenario, count, backend },
     );

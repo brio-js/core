@@ -1,0 +1,270 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrioLOD } from "../../src/assets/BrioLOD";
+import { BrioMaterial } from "../../src/assets/BrioMaterial";
+import { BrioMesh } from "../../src/assets/BrioMesh";
+import { BrioModel } from "../../src/assets/BrioModel";
+import { BrioCamera3D } from "../../src/cameras/BrioCamera3D";
+import { BrioGame } from "../../src/game/BrioGame";
+import type { RenderBackend } from "../../src/index";
+import { Matrix4 } from "../../src/math/index";
+import { BrioInstancedMesh } from "../../src/objects/BrioInstancedMesh";
+import { BrioObject3D } from "../../src/objects/BrioObject3D";
+import { BrioRenderer } from "../../src/rendering/BrioRenderer";
+import type { LegacyRenderBackend } from "../../src/rendering/contracts/RenderBackend";
+import { stubCanvasContext } from "../helpers/canvas";
+import { fake, must } from "../helpers/fake";
+import { buildGLB, packBuffers, type GLTFFixture } from "../helpers/glb";
+import { createRecordingContext } from "../helpers/recordingContext";
+
+const LEVELS = [
+    { mesh: "mesh_full", screenSize: 0.3 },
+    { mesh: "mesh_mid", material: "mat_mid", screenSize: 0.1 },
+    { mesh: "mesh_low", screenSize: 0.02 },
+];
+
+describe("BrioLOD", () => {
+    it("picks the first level whose size is reached", () => {
+        const lod = new BrioLOD(LEVELS);
+        const sizes = [0.5, 0.3, 0.29, 0.1, 0.05, 0.01];
+        expect(sizes.map((_, i) => lod.select(sizes, i, -1))).toEqual([0, 0, 1, 1, 2, 3]);
+    });
+
+    it("keeps the current level inside the hysteresis band, both ways", () => {
+        const lod = new BrioLOD(LEVELS);
+        const at = (size: number, current: number): number => lod.select([size], 0, current);
+        expect(at(0.28, 0)).toBe(0);
+        expect(at(0.26, 0)).toBe(1);
+        expect(at(0.32, 1)).toBe(1);
+        expect(at(0.34, 1)).toBe(0);
+        // A jump goes straight to its level
+        expect(at(0.005, 0)).toBe(3);
+        expect(at(0.9, 3)).toBe(0);
+        // Not drawn, and back
+        expect(at(0.021, 3)).toBe(3);
+        expect(at(0.023, 3)).toBe(2);
+    });
+
+    it("rejects levels that do not get smaller", () => {
+        expect(() => new BrioLOD([])).toThrow(/1 to 8/);
+        expect(() => new BrioLOD([LEVELS[1], LEVELS[0]])).toThrow(/must decrease/);
+        expect(() => new BrioLOD([{ mesh: "m", screenSize: Number.NaN }])).toThrow(RangeError);
+    });
+});
+
+describe("visibility in a game", () => {
+    beforeEach(() => stubCanvasContext(() => createRecordingContext().ctx));
+    afterEach(() => vi.restoreAllMocks());
+
+    async function start(objects: () => BrioObject3D[]) {
+        const renderMesh3D = vi.fn();
+        const backend = fake<LegacyRenderBackend>({
+            backendType: "webgl2",
+            init: vi.fn(async () => true),
+            beginFrame: vi.fn(),
+            setLights: vi.fn(),
+            setPassParameters: vi.fn(),
+            renderMesh3D,
+            renderShadowCaster3D: vi.fn(),
+            endFrame: vi.fn(),
+            dispose: vi.fn(),
+        });
+        vi.spyOn(BrioRenderer, "initBackend").mockResolvedValue(
+            fake<RenderBackend>(backend as object),
+        );
+        const game = new BrioGame({
+            width: 100,
+            height: 100,
+            container: document.createElement("div"),
+            dimension: "3d",
+        });
+        const camera = new BrioCamera3D("cam", { position: { x: 0, y: 0, z: 10 } });
+        game.preload(() => [
+            BrioMesh.createBox("mesh_full"),
+            BrioMesh.createBox("mesh_mid"),
+            BrioMesh.createBox("mesh_low"),
+            new BrioMaterial("mat_mid", { color: "#00ff00" }),
+        ]).load(() => [camera, ...objects()]);
+        await game.ready();
+        /** Meshes drawn by one frame seen from `z`, with their materials. */
+        const drawnFrom = (z: number): string[] => {
+            camera.position.z = z;
+            renderMesh3D.mockClear();
+            game.renderFrame();
+            return renderMesh3D.mock.calls.map((call) => {
+                const [mesh, material] = call as [BrioMesh, BrioMaterial];
+                return `${mesh.name}/${material.name}`;
+            });
+        };
+        return { game, camera, drawnFrom };
+    }
+
+    it("draws coarser meshes as an object gets smaller, then nothing", async () => {
+        const { game, drawnFrom } = await start(() => {
+            const box = new BrioObject3D("box", "mesh_full", "");
+            box.lod = new BrioLOD(LEVELS);
+            return [box];
+        });
+        expect(drawnFrom(4)).toEqual(["mesh_full/mat_brio_default"]);
+        expect(game.renderStats.lodLevels.slice(0, 3)).toEqual([1, 0, 0]);
+        expect(drawnFrom(10)).toEqual(["mesh_mid/mat_mid"]);
+        expect(drawnFrom(40)).toEqual(["mesh_low/mat_brio_default"]);
+        expect(game.renderStats.lodLevels.slice(0, 3)).toEqual([0, 0, 1]);
+        expect(drawnFrom(200)).toEqual([]);
+        expect(game.renderStats.objects3DTooFar).toBe(1);
+
+        // No flicker while the camera swings around a threshold
+        const swing = new Set<string>();
+        drawnFrom(4);
+        for (let i = 0; i < 20; i++) {
+            for (const name of drawnFrom(5 + (i % 2) * 0.2)) swing.add(name);
+        }
+        expect(swing.size).toBe(1);
+
+        game.rendering.lod = { bias: 10 };
+        expect(drawnFrom(10)).toEqual(["mesh_full/mat_brio_default"]);
+        game.rendering.lod = { maxLevel: 2 };
+        expect(drawnFrom(4)).toEqual(["mesh_low/mat_brio_default"]);
+        game.rendering.lod = { enabled: false };
+        expect(drawnFrom(200)).toEqual(["mesh_full/mat_brio_default"]);
+    });
+
+    it("measures the size in an orthographic view without the distance", async () => {
+        const { game, camera } = await start(() => {
+            const box = new BrioObject3D("box", "mesh_full", "");
+            box.lod = new BrioLOD(LEVELS);
+            return [box];
+        });
+        camera.cullingMask = 0;
+        const flat = new BrioCamera3D("flat", { projection: "orthographic", orthoSize: 5 });
+        game.addCamera(flat);
+        for (const z of [10, 90]) {
+            flat.position.z = z;
+            game.renderFrame();
+            expect(game.renderStats.lodLevels.slice(0, 3)).toEqual([0, 1, 0]);
+        }
+    });
+
+    it("picks a level for each group of instances", async () => {
+        let field: BrioInstancedMesh | undefined;
+        const { game, drawnFrom } = await start(() => {
+            field = new BrioInstancedMesh("field", "mesh_full", "", 400);
+            for (let i = 0; i < 400; i++) {
+                const m = Matrix4.create();
+                field.setMatrixAt(
+                    i,
+                    Matrix4.translate(m, m, { x: (i % 4) - 1.5, y: 0, z: -i * 0.5 }),
+                );
+            }
+            field.lod = new BrioLOD(LEVELS);
+            return [field];
+        });
+        const drawn = drawnFrom(4);
+        const count = (mesh: string): number => drawn.filter((n) => n.startsWith(mesh)).length;
+        expect(count("mesh_full")).toBeGreaterThan(0);
+        expect(count("mesh_mid")).toBeGreaterThan(0);
+        expect(count("mesh_low")).toBeGreaterThan(count("mesh_mid"));
+        expect(drawn.length).toBeLessThanOrEqual(400);
+        // Packed once per level while the camera rests
+        const set = must(field);
+        const versions = (): number[] => Array.from(set.allInstanceData(), (d) => d.version);
+        const before = versions();
+        expect(before).toHaveLength(3);
+        drawnFrom(4);
+        expect(versions()).toEqual(before);
+        // Past the cull distance, whole groups go
+        set.cullDistance = 30;
+        expect(drawnFrom(4).length).toBeLessThan(drawn.length / 2);
+        expect(game.renderStats.objects3DTooFar).toBeGreaterThan(0);
+    });
+
+    it("skips objects past their cull distance or outside the camera's layers, with their parts", async () => {
+        let part: BrioObject3D | undefined;
+        const { game, camera, drawnFrom } = await start(() => {
+            const root = new BrioObject3D("root", "mesh_full", "");
+            part = new BrioObject3D("part", "mesh_mid", "");
+            root.addChild(part);
+            root.cullDistance = 20;
+            root.renderLayers = 2;
+            return [root];
+        });
+        expect(drawnFrom(10)).toHaveLength(2);
+        expect(drawnFrom(21)).toEqual([]);
+        expect(game.renderStats.objects3DTooFar).toBe(1);
+        camera.cullingMask = 1 | 4;
+        expect(drawnFrom(10)).toEqual([]);
+        // The part is on the layers of its parent
+        expect(game.renderStats.objects3DMasked).toBe(2);
+        camera.cullingMask = 2;
+        expect(drawnFrom(10)).toHaveLength(2);
+        must(part).renderLayers = 4;
+        camera.cullingMask = 4;
+        expect(drawnFrom(10)).toEqual(["mesh_mid/mat_brio_default"]);
+    });
+
+    it("keeps the levels of each camera apart, so a second view does not make them flicker", async () => {
+        const { game, drawnFrom } = await start(() => {
+            const box = new BrioObject3D("box", "mesh_full", "");
+            box.lod = new BrioLOD(LEVELS);
+            const boxes = new BrioInstancedMesh("boxes", "mesh_full", "", 1);
+            boxes.setMatrixAt(0, Matrix4.identity(new Float32Array(16)));
+            boxes.lod = box.lod;
+            return [box, boxes];
+        });
+        game.addCamera(new BrioCamera3D("cam_far", { position: { x: 0, y: 0, z: 40 } }));
+        const swing = new Set<string>();
+        drawnFrom(4);
+        // Around the size at which an object drawn with the lowest level, as in the far view, returns to the first
+        for (let i = 0; i < 6; i++) swing.add(drawnFrom(4.5 + (i % 2) * 0.2).join());
+        expect(swing.size).toBe(1);
+        expect([...swing][0]).toContain("mesh_low");
+    });
+
+    it("copies the visibility settings to clones", () => {
+        const source = new BrioObject3D("a", "mesh_full", "");
+        source.lod = new BrioLOD(LEVELS);
+        source.cullDistance = 12;
+        source.renderLayers = 6;
+        const copy = BrioObject3D.clone(source, "b");
+        expect([copy.lod, copy.cullDistance, copy.renderLayers]).toEqual([source.lod, 12, 6]);
+    });
+});
+
+describe("levels of detail in glTF files", () => {
+    const realFetch = globalThis.fetch;
+    afterEach(() => {
+        globalThis.fetch = realFetch;
+    });
+
+    async function instantiate(names: string[]): Promise<BrioObject3D> {
+        const { bin, views } = packBuffers([new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])]);
+        const json: GLTFFixture = {
+            asset: { version: "2.0" },
+            buffers: [{ byteLength: bin.byteLength }],
+            bufferViews: views,
+            accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }],
+            meshes: names.map((name) => ({ name, primitives: [{ attributes: { POSITION: 0 } }] })),
+            nodes: names.map((name, mesh) => ({ name, mesh })),
+            scenes: [{ nodes: names.map((_, i) => i) }],
+        };
+        globalThis.fetch = () => Promise.resolve(new Response(buildGLB(json, bin)));
+        const model = await new BrioModel("mod", "levels.glb").load();
+        return model.instantiate("obj");
+    }
+
+    it("turns sibling nodes named _LOD0, _LOD1 into one object with levels", async () => {
+        const root = await instantiate(["rock_LOD0", "rock_LOD2", "tree", "rock_LOD1"]);
+        expect(root.children.map((c) => c.name)).toEqual(["obj/rock_LOD0", "obj/tree"]);
+        const levels = must(root.children[0].lod).levels;
+        expect(levels).toHaveLength(3);
+        expect(levels[1].mesh).toContain("LOD1");
+        expect(levels[2].mesh).toContain("LOD2");
+        expect(levels.at(-1)?.screenSize).toBe(0);
+        expect(root.children[1].lod).toBeUndefined();
+    });
+
+    it("keeps nodes apart when a level is missing", async () => {
+        const root = await instantiate(["rock_LOD0", "rock_LOD2", "far_LOD1"]);
+        expect(root.children).toHaveLength(3);
+        expect(root.children[0].lod).toBeUndefined();
+    });
+});

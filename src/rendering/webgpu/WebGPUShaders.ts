@@ -227,7 +227,10 @@ fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
             sum += textureSampleCompareLevel(shadowMap, shadowSampler, p.xy + vec2f(f32(x), f32(y)) * frame.shadowParams.z, depth);
         }
     }
-    return mix(1.0, sum / 9.0, frame.shadowStrength.x);
+    // Shadows thin out over the last part of the box, instead of being cut along its sides
+    let inside = min(p.xy, 1.0 - p.xy);
+    let fade = saturate(min(inside.x, inside.y) * 12.0);
+    return mix(1.0, sum / 9.0, frame.shadowStrength.x * fade);
 }
 #endif
 fn toneMap(input: vec3f, mode: f32) -> vec3f {
