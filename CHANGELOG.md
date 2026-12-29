@@ -38,6 +38,9 @@ While the major version is `0`, minor releases may include breaking changes.
   `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
   its camera moves instead of being cached again each frame. In the new `tilemap-text` benchmark (two scrolling tile maps, 600
   sprites, 200 labels) the median frame went from 91 ms to 34 ms, rendered on the CPU by SwiftShader.
+- `BrioInstancedMesh` keeps packed instances per camera. Two cameras over one set (a minimap, a split screen) used to
+  pack and upload it again on every frame: in the `3d-lod-forest` example that was 403 KB per frame with both cameras at
+  rest and 409 KB in flight, now 0 and 55 KB. It costs one more copy of the instance data per camera.
 - Shadows thin out near the edge of the shadow box instead of ending at a hard line.
 - Objects outside the view are culled on layers with a `scrollFactor` too.
 - `SpriteDraw` (for custom backends) has two new required fields, `version` and `smooth`.

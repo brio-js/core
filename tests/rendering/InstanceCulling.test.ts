@@ -353,10 +353,12 @@ describe("Grid culling in a game", () => {
         expect(second.length).toBeGreaterThan(0);
         expect(first.every((v) => Math.abs(v + 200) < 60)).toBe(true);
         expect(second.every((v) => Math.abs(v - 200) < 60)).toBe(true);
-        // One instance data serves both passes: it is packed again for each camera, every frame
-        const version = must(set).instanceData.version;
+        // Each camera keeps packed data of its own, so resting cameras pack and upload nothing
+        const versions = () => Array.from(must(set).allInstanceData(), (d) => d.version);
+        const before = versions();
+        expect(before).toHaveLength(2);
         game.renderFrame();
-        expect(must(set).instanceData.version).toBe(version + 2);
+        expect(versions()).toEqual(before);
     });
 
     it("releases both instance data of a destroyed set", async () => {

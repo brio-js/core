@@ -2605,10 +2605,7 @@ export class BrioGame {
     #releaseFromECS(object: BrioObject2D | BrioObject3D): void {
         // The GPU copy of an instanced mesh goes with it, instead of waiting for garbage collection
         if (object instanceof BrioInstancedMesh) {
-            this.#backend3D?.release?.(object.instanceData);
-            const shadow = object.shadowInstanceData;
-            if (shadow) this.#backend3D?.release?.(shadow);
-            for (const level of object.levelInstanceData()) this.#backend3D?.release?.(level);
+            for (const data of object.allInstanceData()) this.#backend3D?.release?.(data);
         }
         if (this.#ecsWorld.isAlive(object.entityId, object.entityGeneration)) {
             this.#ecsWorld.destroyEntity(object.entityId);

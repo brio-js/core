@@ -175,8 +175,11 @@ interface StaticLayerCache {
 /** Frames in a row a camera moves before the GPU renderer draws a static layer without its cache. */
 const STATIC_CACHE_MOVES = 2;
 
-/** Cameras with levels of detail of their own; later ones share them, which only weakens the hysteresis. */
-const LOD_VIEWS = 8;
+/**
+ * Cameras with levels of detail and packed instances of their own. Later ones share them, which draws the same image
+ * but weakens the hysteresis and packs instances again on every frame.
+ */
+const SEPARATE_VIEWS = 8;
 
 /** Draws tile map chunks as sprites of the open run. */
 class ChunkSink implements TileChunkSink {
@@ -318,8 +321,8 @@ export class BrioCompositor {
     readonly #screenSize = new Float64Array(1);
     /** Eye of the pass, and what turns radius (over distance, unless orthographic) into size on screen. */
     readonly #eye = new Float64Array(5);
-    /** Index of the camera being drawn, which picks the levels of detail its hysteresis starts from. */
-    #lodView: number = 0;
+    /** Index of the camera being drawn, which picks its levels of detail and packed instances. */
+    #viewIndex: number = 0;
     /** Game time in seconds, set by `BrioGame` every frame step (custom shaders read it as `TIME`). */
     public time: number = 0;
     /** Pass parameters handed to the 3D backend, reused for every camera. */
@@ -1085,7 +1088,7 @@ export class BrioCompositor {
 
         for (let c = 0; c < source.cameras3D.length; c++) {
             const camera = source.cameras3D[c];
-            this.#lodView = c % LOD_VIEWS;
+            this.#viewIndex = c % SEPARATE_VIEWS;
             const views = camera.views;
             if (views.length === 0) {
                 // Keeps the projection undistorted for any viewport shape (split-screen, minimaps)
@@ -1327,7 +1330,7 @@ export class BrioCompositor {
     #levelMesh(obj: BrioObject3D, lod: BrioLOD, full: BrioMesh, world: Mat4): BrioMesh | undefined {
         if (!this.#worldSphere(this.#boundsOf(obj, full), world)) return full;
         this.#measure();
-        const shift = this.#lodView * 4;
+        const shift = this.#viewIndex * 4;
         const level = this.#levelOf(lod, ((obj.lodMemory >>> shift) & 15) - 1);
         obj.lodMemory = (obj.lodMemory & ~(15 << shift)) | ((level + 1) << shift);
         obj.lodLevel = level;
@@ -1370,7 +1373,7 @@ export class BrioCompositor {
         opacity: number,
         camera: BrioCamera3D,
     ): void {
-        obj.useLevelView(this.#lodView);
+        obj.useView(this.#viewIndex);
         obj.updateInstances(world, this.#localBounds(mesh));
         const cells = obj.cellCount;
         // Nothing to draw or cast

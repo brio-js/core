@@ -227,7 +227,7 @@ function follow(racer, dt) {
 
 function advance(racer) {
     // A wide turn may miss a point of the route: any of the next ones counts too
-    for (let ahead = 0; ahead < 10; ahead++) {
+    for (let ahead = 0; ahead < 24; ahead++) {
         const goal = ROUTE[(racer.target + ahead) % ROUTE.length];
         if (Math.hypot(goal.x - racer.x, goal.y - racer.y) > 46) continue;
         for (let i = 0; i <= ahead; i++) {
@@ -241,10 +241,10 @@ function advance(racer) {
 const inside = (v) => ((v % TRACK_SIZE) + TRACK_SIZE) % TRACK_SIZE;
 const near = { x: 0, y: 0 };
 
-/** The copy of a point closest to the camera: the picture repeats, and what stands on it repeats with it. */
-function closest(point) {
-    near.x = point.x + Math.round((camera.x - point.x) / TRACK_SIZE) * TRACK_SIZE;
-    near.y = point.y + Math.round((camera.y - point.y) / TRACK_SIZE) * TRACK_SIZE;
+/** The copy of a point closest to `center`: the picture repeats, and what stands on it repeats with it. */
+function closest(point, center = camera) {
+    near.x = point.x + Math.round((center.x - point.x) / TRACK_SIZE) * TRACK_SIZE;
+    near.y = point.y + Math.round((center.y - point.y) / TRACK_SIZE) * TRACK_SIZE;
     return near;
 }
 
@@ -340,16 +340,24 @@ game.update((updater, dt) => {
     minimap.layout(WIDTH, HEIGHT);
 
     const { start, end } = track.fog;
+    // One copy of each tree is drawn, so the copies are chosen around a point ahead of the camera
+    const ahead = view.mode === "race" ? 330 : 0;
+    const center = {
+        x: camera.x + Math.sin(camera.angle) * ahead,
+        y: camera.y - Math.cos(camera.angle) * ahead,
+    };
     for (const item of scenery) {
-        const point = closest(item.point);
+        const point = closest(item.point, center);
         if (!track.place(item.object, point) || view.mode !== "race") {
             item.object.transform.opacity = 1;
             continue;
         }
-        // Sprites fade out where the fog hides the ground they stand on
+        // Sprites fade out where the fog hides the ground they stand on, and before they change to another copy
         track.project(point, spot);
         const fog = (spot.distance - start) / (end - start);
-        item.object.transform.opacity = Math.min(1, Math.max(0, 1.6 - fog * 1.6));
+        const away = Math.max(Math.abs(point.x - center.x), Math.abs(point.y - center.y));
+        const edge = (TRACK_SIZE / 2 - away) / 110;
+        item.object.transform.opacity = Math.min(1, Math.max(0, Math.min(1.6 - fog * 1.6, edge)));
     }
     for (let i = 0; i < crafts.length; i++) {
         const { racer, body, shadow } = crafts[i];

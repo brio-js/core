@@ -166,9 +166,9 @@ describe("visibility in a game", () => {
         expect(drawn.length).toBeLessThanOrEqual(400);
         // Packed once per level while the camera rests
         const set = must(field);
-        const versions = (): number[] => Array.from(set.levelInstanceData(), (d) => d.version);
+        const versions = (): number[] => Array.from(set.allInstanceData(), (d) => d.version);
         const before = versions();
-        expect(before).toHaveLength(2);
+        expect(before).toHaveLength(3);
         drawnFrom(4);
         expect(versions()).toEqual(before);
         // Past the cull distance, whole groups go

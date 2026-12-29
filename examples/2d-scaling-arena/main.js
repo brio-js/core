@@ -111,8 +111,8 @@ layers.floor.addPlane(floor);
 
 // -> FIGHTERS
 const MOVES = {
-    punch: { frames: ["punch0", "punch1", "punch1", "punch2"], rate: 13, reach: 58, damage: 8 },
-    kick: { frames: ["kick0", "kick1", "kick1", "kick2"], rate: 10, reach: 70, damage: 12 },
+    punch: { frames: ["punch0", "punch1", "punch1", "punch2"], rate: 13, reach: 50, damage: 8 },
+    kick: { frames: ["kick0", "kick1", "kick1", "kick2"], rate: 10, reach: 62, damage: 12 },
 };
 const makeFighter = (id, x, facing) => ({
     id,
@@ -322,7 +322,7 @@ function decide(fighter, rival) {
     if (game.time > plan.until) {
         const roll = game.random.float(0, 1);
         plan.action =
-            gap > 72 ? (roll < 0.74 ? "advance" : roll < 0.86 ? "jump" : "retreat") : undefined;
+            gap > 60 ? (roll < 0.74 ? "advance" : roll < 0.86 ? "jump" : "retreat") : undefined;
         plan.action ??=
             roll < 0.34 ? "punch" : roll < 0.58 ? "kick" : roll < 0.76 ? "block" : "retreat";
         const spans = {
@@ -336,7 +336,7 @@ function decide(fighter, rival) {
         plan.until = game.time + spans[plan.action] * game.random.float(0.7, 1.3);
     }
     const toward = Math.sign(rival.x - fighter.x);
-    const near = gap < 54;
+    const near = gap < 47;
     return {
         walk: plan.action === "advance" && !near ? toward : plan.action === "retreat" ? -toward : 0,
         jump: plan.action === "jump",
@@ -387,6 +387,7 @@ function nextRound() {
     Object.assign(match, { message: `ROUND ${match.round}`, messageTime: 1.4 });
     fighters.forEach((fighter, i) => {
         Object.assign(fighter, { x: i === 0 ? 300 : 660, y: 0, vx: 0, vy: 0, health: 100 });
+        fighter.facing = i === 0 ? 1 : -1;
         enter(fighter, "idle");
     });
     // The fighters jump back to their corners, so the view does too
@@ -438,7 +439,9 @@ function frameFight(dt) {
     const goal = settings.scaling
         ? Math.max(FAR_ZOOM, Math.min(NEAR_ZOOM, WIDTH / span, (EYE - 26) / head))
         : FAR_ZOOM;
-    zoom += (goal - zoom) * (1 - Math.pow(0.02, dt));
+    // Quick enough to keep a jumping head in view, slow otherwise
+    const air = ember.y < 0 || tide.y < 0;
+    zoom += (goal - zoom) * (1 - Math.pow(air && goal < zoom ? 1e-7 : 0.02, dt));
     const half = WIDTH / 2 / zoom;
     // A hit shakes the view sideways: through the camera and the floor alike, so the feet hold on
     const jolt = Math.sin(game.time * 85) * effect.punch * 4;
@@ -502,7 +505,7 @@ game.update((updater, dt) => {
     stand(parts.spark, effect.x, effect.y);
 
     texts.message.text = match.messageTime > 0 ? match.message : "";
-    texts.message.transform.position = { x: (WIDTH - texts.message.transform.size.x) / 2, y: 58 };
+    texts.message.transform.position = { x: (WIDTH - texts.message.transform.size.x) / 2, y: 46 };
     texts.info.text =
         `zoom ${zoom.toFixed(2)}${settings.scaling ? "" : " (scaling off)"}   ${layers.fighters.filter ?? "pixelated"}   ` +
         `${game.renderStats.gpuSprites2D} gpu sprites${match.driven ? "" : "   demo play"}`;
