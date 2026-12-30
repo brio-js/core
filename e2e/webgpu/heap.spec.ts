@@ -8,6 +8,7 @@ const FIXED_BUDGET = 1536;
 
 for (const [scenario, few, many] of [
     ["mixed2d", 12, 200],
+    ["shaded2d", 12, 200],
     ["boxes3d", 5, 100],
     ["shadows3d", 6, 100],
     ["instances3d", 3, 20],

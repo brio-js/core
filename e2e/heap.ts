@@ -14,6 +14,7 @@ export const PER_OBJECT_BUDGET = 4;
 export type Scenario =
     | "sprites2d"
     | "mixed2d"
+    | "shaded2d"
     | "collisions"
     | "text"
     | "tilemap"
@@ -52,8 +53,10 @@ export async function engineBytesPerFrame(
             // Objects that change their level of detail, pass their cull distance and leave the sectors in sight while the
             // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
-            // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01)
-            const mixed = scenario === "mixed2d";
+            // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01);
+            // "shaded2d" gives them custom shaders
+            const shaded = scenario === "shaded2d";
+            const mixed = scenario === "mixed2d" || shaded;
             const is3D = scenario === "boxes3d" || shadows || instanced || skinned || levels;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
@@ -118,6 +121,25 @@ export async function engineBytesPerFrame(
                           new B.BrioSprite("spr1", svg(16, 12)),
                           new B.BrioSprite("spr2", svg(12, 16)),
                           sheet,
+                          new B.BrioShader("shd2d", {
+                              domain: "canvas",
+                              glsl: {
+                                  fragment:
+                                      "uniform vec3 uTint; uniform float uMix; void fragment(inout vec4 c) { c.rgb = mix(c.rgb, uTint, uMix * abs(sin(TIME))); }",
+                              },
+                              wgsl: {
+                                  fragment:
+                                      "struct BrioParameters { uTint: vec3f, uMix: f32 }; fn fragment(c: ptr<function, vec4f>) { *c = vec4f(mix((*c).rgb, parameters.uTint, parameters.uMix * abs(sin(TIME))), (*c).a); }",
+                              },
+                          }),
+                          new B.BrioMaterial("mat1", {
+                              shader: "shd2d",
+                              parameters: { uTint: "#0af", uMix: 0.5 },
+                          }),
+                          new B.BrioMaterial("mat2", {
+                              shader: "shd2d",
+                              parameters: { uTint: [1, 0, 1], uMix: 0.25 },
+                          }),
                       ],
             );
             const lod = new B.BrioLOD([
@@ -227,6 +249,8 @@ export async function engineBytesPerFrame(
                                       mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
                                   );
                         object.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
+                        // Two materials between plain sprites and texts: every sprite is a batch
+                        if (shaded && i % 4 > 0) object.material = `mat${1 + (i % 2)}`;
                         if (scenario === "collisions") {
                             B.BrioCollision.addRectangle({
                                 object,

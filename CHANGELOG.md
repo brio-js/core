@@ -32,6 +32,12 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Layer scaling** (part of T-02): `layer.scale` with `scaleOrigin`, `layer.zoomFactor` (how much the layer follows the
   camera zoom) and `layer.filter` (`"smooth"` or `"pixelated"`). `CameraScreenSpace2D.layer` converts coordinates of a
   scaled layer.
+- **Custom shaders on 2D objects** (T-01, third slice). `BrioShader` takes `domain: "canvas"`, with hooks for sprites:
+  `fragment(inout vec4 color)` and `vertex(inout vec2 position)`, and the built-ins `TIME`, `RESOLUTION`, `UV`,
+  `SCREEN_UV`, `SPRITE_SIZE` and `sampleSprite()`. `BrioObject2D.material` names the material, for sprites and texts, and
+  is part of copies, checkpoints and saves. Runs on WebGPU and WebGL2 (one GLSL and one WGSL variant); the 2D canvas
+  draws the plain sprite and warns once. For custom backends, `SpriteDraw.material` and the `time` argument of
+  `beginSprites()` are optional.
 - **Level of detail** (R-09): `BrioLOD` picks simpler meshes by size on screen, with hysteresis, for each object, for
   each group of instances of a `BrioInstancedMesh`, and for each camera. glTF nodes named `<name>_LOD0`, `<name>_LOD1`,
   ... load as one object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.

@@ -1,5 +1,6 @@
 import type { BrioShader } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
+import { type CompilerWatch, compilerErrors, createModule } from "./CompilerWatch";
 import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
 import { FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
@@ -145,15 +146,17 @@ export class WebGPUPipelines {
     readonly #shaderVersions = new Map<number, number>();
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
-    readonly #pending = new Set<Promise<void>>();
     #errorVariant: ShaderVariant | undefined;
     #count: number = 0;
-    /** Variants rejected so far. */
-    #failures: number = 0;
+    readonly #compiler: CompilerWatch;
 
-    /** @param device Device that owns the pipelines */
-    public constructor(device: GPUDevice) {
+    /**
+     * @param device Device that owns the pipelines
+     * @param compiler Follows what the compiler says about the shaders of the device
+     */
+    public constructor(device: GPUDevice, compiler: CompilerWatch) {
         this.#device = device;
+        this.#compiler = compiler;
         const { VERTEX, FRAGMENT } = GPUShaderStage;
         this.frameLayout = device.createBindGroupLayout({
             entries: [
@@ -191,33 +194,6 @@ export class WebGPUPipelines {
     /** Pipelines created so far. */
     public get count(): number {
         return this.#count;
-    }
-
-    /** Whether the compiler still owes an answer for a pipeline. */
-    public get compiling(): boolean {
-        return this.#pending.size > 0;
-    }
-
-    /**
-     * Follows the validation of commands encoded while `compiling`: an error that comes with a rejected shader is only
-     * its consequence, and the shader is reported on its own; any other error goes to `report`.
-     *
-     * @param errors Error scope of the commands
-     * @param report Receives an error no shader explains
-     */
-    public explain(errors: Promise<GPUError | null>, report: (error: GPUError) => void): void {
-        const failures = this.#failures;
-        const compilers = [...this.#pending];
-        Promise.all([errors, ...compilers])
-            .then(([error]) => {
-                if (error && this.#failures === failures) report(error);
-            })
-            .catch(ignore);
-    }
-
-    /** Resolves when the compiler has answered for every variant created so far (for tests). */
-    public async settled(): Promise<void> {
-        while (this.#pending.size > 0) await Promise.all(this.#pending);
     }
 
     /**
@@ -262,12 +238,13 @@ export class WebGPUPipelines {
             sources = buildWgslSources(features);
             this.#report(features, shader, err instanceof Error ? err.message : String(err));
         }
+        const device = this.#device;
         const variant: ShaderVariant = {
             features,
             shader,
             failed,
-            vertex: this.#module(sources.vertex),
-            fragment: this.#module(sources.fragment),
+            vertex: createModule(device, sources.vertex),
+            fragment: createModule(device, sources.fragment),
             vertexParameters,
             fragmentParameters,
             pipelines: [],
@@ -277,7 +254,7 @@ export class WebGPUPipelines {
     }
 
     #createErrorVariant(): ShaderVariant {
-        const module = this.#module(ERROR_MATERIAL_WGSL);
+        const module = createModule(this.#device, ERROR_MATERIAL_WGSL);
         return {
             features: 0,
             shader: undefined,
@@ -289,14 +266,6 @@ export class WebGPUPipelines {
             pipelines: [],
             sources: undefined,
         };
-    }
-
-    /** Creates a shader module; its errors surface again in every pipeline that uses it, so they are dropped here. */
-    #module(code: string): GPUShaderModule {
-        this.#device.pushErrorScope("validation");
-        const module = this.#device.createShaderModule({ code });
-        this.#device.popErrorScope().catch(ignore);
-        return module;
     }
 
     /**
@@ -347,12 +316,7 @@ export class WebGPUPipelines {
                 : undefined,
             multisample: { count: target.samples },
         });
-        const answer = device
-            .popErrorScope()
-            .then((error) => (error ? this.#fail(variant, error) : undefined))
-            .catch(ignore)
-            .finally(() => this.#pending.delete(answer));
-        this.#pending.add(answer);
+        this.#compiler.follow(device.popErrorScope(), (error) => this.#fail(variant, error));
         variant.pipelines[target.id * STATE_SPAN + state] = pipeline;
         this.#count++;
         return pipeline;
@@ -362,7 +326,6 @@ export class WebGPUPipelines {
     async #fail(variant: ShaderVariant, error: GPUError): Promise<void> {
         if (variant.failed) return;
         variant.failed = true;
-        this.#failures++;
         const { sources } = variant;
         const messages = [
             ...(await compilerErrors(variant.vertex, "vertex", sources?.vertexHookOffset)),
@@ -461,25 +424,3 @@ function primitiveOf(state: number): GPUPrimitiveState {
         cullMode: state & STATE_CULL ? "back" : "none",
     };
 }
-
-/** Errors of a module, with lines of the hook where they are in it. */
-async function compilerErrors(
-    module: GPUShaderModule,
-    stage: string,
-    hookOffset: number | undefined,
-): Promise<string[]> {
-    const { messages } = await module.getCompilationInfo();
-    return messages
-        .filter((message) => message.type === "error")
-        .map((message) => {
-            const line = message.lineNum - (hookOffset ?? 0);
-            const place =
-                hookOffset !== undefined && hookOffset >= 0 && line > 0
-                    ? `${stage} hook, line ${line}`
-                    : `${stage} shader, line ${message.lineNum}`;
-            return `${place}: ${message.message}`;
-        });
-}
-
-/** A lost device rejects its pending scopes; the loss itself is handled by the backend. */
-function ignore(): void {}

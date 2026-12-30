@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SHADER_FEATURE_COMBINATIONS } from "../../src/rendering/gpu/MaterialFeatures";
 import {
+    buildCanvasWgsl,
     buildWgslSources,
     FEATURE_TINT,
     MAX_PARAMETER_FLOATS,
@@ -35,6 +36,23 @@ describe("buildWgslSources()", () => {
         const sources = buildWgslSources(0, { vertex: "// VERTEX", fragment: "// $& SURFACE" });
         expect(sources.vertex.split("\n")[sources.vertexHookOffset]).toBe("// VERTEX");
         expect(sources.fragment.split("\n")[sources.fragmentHookOffset]).toBe("// $& SURFACE");
+    });
+});
+
+describe("buildCanvasWgsl()", () => {
+    it("declares parameters only in the stage whose hook has them", () => {
+        const fragment =
+            "struct BrioParameters { a: f32 };\nfn fragment(c: ptr<function, vec4f>) {}";
+        const vertex = "fn vertex(p: ptr<function, vec2f>) {}";
+        const sources = buildCanvasWgsl({ fragment, vertex });
+        expect(sources.vertex + sources.fragment).not.toMatch(/^\s*#/m);
+        expect(sources.fragment).toContain("@group(2) @binding(0)");
+        expect(sources.vertex).not.toContain("@group(2)");
+        expect(sources.vertex.split("\n")[sources.vertexHookOffset]).toBe(vertex);
+        expect(sources.fragment.split("\n")[sources.fragmentHookOffset]).toBe(
+            fragment.split("\n")[0],
+        );
+        expect(buildCanvasWgsl({}).fragment).not.toContain("fragment(&color)");
     });
 });
 

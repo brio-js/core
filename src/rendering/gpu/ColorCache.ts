@@ -15,6 +15,7 @@ export class ColorCache {
     /** 2D context that parses the colors; without one only the forms of `parseCanvasColor()` are understood. */
     public context: Context2D | null = null;
     readonly #linear = new Map<string, Float32Array>();
+    readonly #srgb = new Map<string, Float32Array>();
     /** Resolved clear colors (`null` when unresolvable). */
     readonly #clear = new Map<string, ResolvedColor | null>();
 
@@ -37,6 +38,22 @@ export class ColorCache {
             this.#linear.set(color, linear);
         }
         return linear;
+    }
+
+    /**
+     * sRGB `[r, g, b, a]` of a CSS color, each in `0..1`.
+     *
+     * @param color Any CSS color
+     * @returns The cached color (do not write to it), white when it cannot be resolved
+     */
+    public srgb(color: string): Float32Array {
+        let srgb = this.#srgb.get(color);
+        if (!srgb) {
+            const rgba = this.#resolve(color) ?? [255, 255, 255, 1];
+            srgb = new Float32Array([rgba[0] / 255, rgba[1] / 255, rgba[2] / 255, rgba[3]]);
+            this.#srgb.set(color, srgb);
+        }
+        return srgb;
     }
 
     /**

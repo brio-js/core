@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Affine2D } from "../../src/rendering/gpu/Affine2D";
+import { BrioMaterial } from "../../src/assets/BrioMaterial";
+import { BrioShader } from "../../src/assets/BrioShader";
 import { BrioSprite } from "../../src/assets/BrioSprite";
 import { BrioAssetMap } from "../../src/game/BrioAssetMap";
 import { BrioSpriteRenderer, SpriteDrawResult } from "../../src/game/BrioSpriteRenderer";
@@ -406,6 +408,62 @@ describe("WebGL2Backend sprite runs", () => {
         expect(gl.count("texImage2D")).toBe(1);
     });
 
+    it("gives each material and image with a canvas shader a batch, in order", async () => {
+        const backend = await createBackend();
+        const shader = new BrioShader("shd", {
+            domain: "canvas",
+            fragment: "uniform float uAmount; void fragment(inout vec4 color) {}",
+        });
+        const one = new BrioMaterial("one", { shader, parameters: { uAmount: 1 } });
+        const two = new BrioMaterial("two", { shader, parameters: { uAmount: 2 } });
+        const plain = new BrioMaterial("plain");
+        const a = loadedImage();
+        const b = loadedImage();
+        const run = (): void => {
+            backend.beginSprites(0, 0, 320, 240, true, 1.5);
+            const queue: [HTMLImageElement, BrioMaterial | undefined][] = [
+                [a, one],
+                [a, one],
+                [b, one],
+                [b, two],
+                [a, undefined],
+                [b, plain],
+            ];
+            for (const [img, material] of queue) backend.drawSprite({ ...sprite(img), material });
+            backend.endSprites();
+        };
+        run();
+        expect(gl.callsOf("drawArraysInstanced").map((args) => args[3])).toEqual([2, 1, 1, 2]);
+        const values = gl.callsOf("uniform1f").map((args) => args[1]);
+        expect(values).toEqual([1.5, 1, 1.5, 1, 1.5, 2]);
+        // One program for both materials, kept between runs and built again when the source changes
+        const linked = gl.count("linkProgram");
+        run();
+        expect(gl.count("linkProgram")).toBe(linked);
+        shader.fragment = "void fragment(inout vec4 color) { color.r = 0.0; }";
+        run();
+        expect(gl.count("linkProgram")).toBe(linked + 1);
+        expect(gl.count("deleteProgram")).toBe(1);
+    });
+
+    it("copies the whole run when a shader can move the corners of a sprite", async () => {
+        const backend = await createBackend();
+        const shader = new BrioShader("shd", {
+            domain: "canvas",
+            vertex: "void vertex(inout vec2 position) { position += 2.0; }",
+        });
+        const material = new BrioMaterial("mat", { shader });
+        backend.beginSprites(10, 20, 100, 50);
+        backend.drawSprite({ ...sprite(loadedImage(), 30), material });
+        backend.endSprites();
+        expect(
+            rec.calls
+                .filter((c) => c.name === "drawImage")
+                .at(-1)
+                ?.args.slice(1, 5),
+        ).toEqual([10, 20, 100, 50]);
+    });
+
     it("maps the source rectangle to texture coordinates and keeps opacity", async () => {
         const backend = await createBackend();
         backend.beginSprites(0, 0, 320, 240);
@@ -675,6 +733,55 @@ describe("compositor with the GPU 2D renderer", () => {
             200 * game.pixelRatio,
             100 * game.pixelRatio,
         ]);
+    });
+
+    it("hands the material of each object to the backend, and warns once on the 2D canvas", async () => {
+        const game = await game2D();
+        const shader = new BrioShader("shd", { domain: "canvas", fragment: "" });
+        const material = new BrioMaterial("mat_2d", { shader });
+        game.preload(() => [material]);
+        await game.ready();
+        const seen: (string | undefined)[] = [];
+        accept = (draw) => seen.push(draw.material?.name) > 0;
+        const a = new BrioObject2D("obj_a", "spr", 1);
+        a.material = "mat_2d";
+        const b = new BrioObject2D("obj_b", "spr", 2);
+        const c = new BrioObject2D("obj_c", "spr", 3);
+        c.material = "mat_missing";
+        for (const object of [a, b, c]) game.addObject(object);
+        game.renderFrame();
+        expect(seen).toEqual(["mat_2d", undefined, undefined]);
+
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        accept = () => false;
+        game.renderFrame();
+        game.renderFrame();
+        const lines = warn.mock.calls.map((args) => args.join(" "));
+        expect(lines.filter((line) => line.includes("'mat_2d'"))).toHaveLength(1);
+    });
+
+    it("draws a static layer without its cache while one of its objects has a material", async () => {
+        const game = await game2D();
+        const shader = new BrioShader("shd", { domain: "canvas", fragment: "" });
+        game.preload(() => [new BrioMaterial("mat_2d", { shader })]);
+        await game.ready();
+        game.addLayer(new BrioLayer({ name: "still", order: 1, policy: "static" }));
+        const a = new BrioObject2D("obj_a", "spr", 1);
+        const b = new BrioObject2D("obj_b", "spr", 2);
+        game.addObject(a, "still");
+        game.addObject(b, "still");
+        const drawn = (): number => {
+            log.length = 0;
+            game.renderFrame();
+            return log.filter((call) => call.name === "drawSprite").length;
+        };
+        expect(drawn()).toBe(1);
+        a.material = "mat_2d";
+        expect(drawn()).toBe(2);
+        expect(game.renderStats.staticRedraws).toBe(0);
+        a.material = "";
+        expect(drawn()).toBe(1);
+        expect(game.renderStats.staticRedraws).toBe(1);
     });
 
     it("draws upright text in the run, rasterized once while it does not change", async () => {

@@ -10,6 +10,7 @@ import {
     SHADOW_DEPTH_SHADERS,
 } from "../../src/rendering/WebGL2Backend";
 import { SHADER_FEATURE_COMBINATIONS } from "../../src/rendering/gpu/MaterialFeatures";
+import { buildCanvasShaderSources } from "../../src/rendering/WebGL2CanvasShaders";
 import { PLANE_SHADERS } from "../../src/rendering/WebGL2PlaneRenderer";
 import { SPRITE_SHADERS } from "../../src/rendering/WebGL2SpriteBatcher";
 
@@ -59,6 +60,20 @@ void surface(inout BrioSurface s) {
                     name: `hooks ${features}`,
                     sources: buildShaderSources(features, hooks),
                 });
+            }
+            const canvasVertex = `uniform vec2 uMove;
+void vertex(inout vec2 position) { position += uMove * sin(TIME) / RESOLUTION; }`;
+            const canvasFragment = `uniform vec3 uTint;
+void fragment(inout vec4 color) {
+    if (UV.x > 0.5) color = sampleSprite(UV + 1.0 / SPRITE_SIZE);
+    color.rgb = mix(color.rgb, uTint, SCREEN_UV.y * sin(TIME) / RESOLUTION.x);
+}`;
+            for (const [name, canvasHooks] of Object.entries({
+                "canvas fragment": { fragment: canvasFragment },
+                "canvas vertex": { vertex: canvasVertex },
+                "canvas both": { fragment: canvasFragment, vertex: canvasVertex },
+            })) {
+                variants.push({ name, sources: buildCanvasShaderSources(canvasHooks) });
             }
             for (const { name, sources } of variants) {
                 for (const [stage, source] of [

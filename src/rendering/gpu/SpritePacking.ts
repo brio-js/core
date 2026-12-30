@@ -114,8 +114,13 @@ export class SpriteRunRect {
         return true;
     }
 
-    /** Extends the bounding box by the corners of `sprite`. */
+    /** Extends the bounding box by what `sprite` can cover: its corners, or the whole run when a shader moves them. */
     public include(sprite: Readonly<SpriteDraw>): void {
+        const shader = sprite.material?.shader;
+        if (typeof shader === "object" && (shader.vertex || shader.wgsl?.vertex)) {
+            this.includeRect(this.left, this.top, this.right - this.left, this.bottom - this.top);
+            return;
+        }
         const x0 = sprite.x;
         const x1 = x0 + sprite.ux;
         const x2 = x0 + sprite.vx;

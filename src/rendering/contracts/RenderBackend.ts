@@ -129,6 +129,11 @@ export interface SpriteDraw {
     version: number;
     /** Whether the image is filtered when scaled; overrides the run for this sprite. */
     smooth: boolean;
+    /**
+     * Material whose custom shader (`BrioShader` with `domain: "canvas"`) draws the sprite; only its `shader` and
+     * `parameters` apply. Plain sprite when omitted, or when the backend cannot use the shader.
+     */
+    material?: BrioMaterial | undefined;
 }
 
 /**
@@ -311,10 +316,18 @@ export interface RenderBackend {
      * @param width Width in canvas pixels
      * @param height Height in canvas pixels
      * @param smooth Whether images are filtered (`game.rendering.mode === "smooth"`) or sampled nearest
+     * @param time Game time in seconds, which custom shaders read as `TIME` (`0` when omitted)
      * @returns `false` when the backend cannot draw sprites now (no context, presentation target); draw through the
      * 2D canvas instead. A run left open (the caller threw before `endSprites()`) is dropped, not drawn.
      */
-    beginSprites?(x: number, y: number, width: number, height: number, smooth: boolean): boolean;
+    beginSprites?(
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        smooth: boolean,
+        time?: number,
+    ): boolean;
 
     /**
      * Optional (`capabilities.sprites2D`): adds one sprite to the current run, in submission order. An image that has

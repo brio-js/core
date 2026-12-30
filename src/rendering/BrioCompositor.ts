@@ -8,6 +8,7 @@ import type { BrioSectors } from "../core/BrioSectors";
 import { BrioRegistry } from "../core/BrioRegistry";
 import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
+import { BrioConsole } from "../debugging/BrioConsole";
 import { DirtyFlag } from "../ecs/ComponentStorage";
 import { ECSWorld } from "../ecs/ECSWorld";
 import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer";
@@ -229,8 +230,15 @@ class ChunkSink implements TileChunkSink {
         draw.sw = 0;
         draw.sh = 0;
         draw.opacity = this.opacity;
+        draw.material = undefined;
         return this.backend?.drawSprite?.(draw) ?? false;
     }
+}
+
+/** Whether any of `objects` is drawn with a material. */
+function hasMaterial(objects: readonly BrioObject2D[]): boolean {
+    for (let i = 0; i < objects.length; i++) if (objects[i].materialId !== 0) return true;
+    return false;
 }
 
 function compareLayerOrder(a: BrioLayer, b: BrioLayer): number {
@@ -372,6 +380,8 @@ export class BrioCompositor {
     #spriteRun = false;
     /** Set when `beginSprites()` refused in this frame: the rest of the frame draws on the 2D canvas. */
     #spritesRefused = false;
+    /** Whether `#warnPlain()` has reported. */
+    #warnedPlain: boolean = false;
     /** Canvas-pixel rectangle of the sprite run to open (the camera viewport, or the whole canvas for `ui`). */
     #runX = 0;
     #runY = 0;
@@ -395,6 +405,7 @@ export class BrioCompositor {
         opacity: 1,
         version: -1,
         smooth: true,
+        material: undefined,
     };
     /** View of the layer being drawn. */
     readonly #view = new LayerView();
@@ -440,8 +451,13 @@ export class BrioCompositor {
      * on it; text, tile maps, `"static"` layer caches and debug overlays stay on the 2D canvas, in the same order.
      *
      * @param backend Initialized backend; ignored (sprites stay on the 2D canvas) unless `capabilities.sprites2D`
+     * @param materials Materials of the 2D objects, by asset id (the ones set before when omitted)
      */
-    public configure2D(backend: RenderBackend | undefined): void {
+    public configure2D(
+        backend: RenderBackend | undefined,
+        materials: AssetsById<BrioMaterial> = this.#materials,
+    ): void {
+        this.#materials = materials;
         this.#backend2D =
             backend?.capabilities?.sprites2D && backend.beginSprites && backend.drawSprite
                 ? backend
@@ -807,9 +823,20 @@ export class BrioCompositor {
                 this.#stats.objectsCulled++;
                 continue;
             }
+            if (obj.materialId !== 0) this.#warnPlain(this.#materials.byId(obj.materialId));
             this.#sprites.renderObject(obj, ctx);
             this.#stats.objectsDrawn++;
         }
+    }
+
+    /** Reports, once, that a 2D object was drawn on the 2D canvas without the shader of its material. */
+    #warnPlain(material: BrioMaterial | undefined): void {
+        if (this.#warnedPlain || !material?.shader) return;
+        this.#warnedPlain = true;
+        BrioConsole.report(
+            "warn",
+            `BrioCompositor: the shader of material '${material.name}' needs the GPU 2D renderer; 2D objects drawn on the 2D canvas are drawn without their shaders.`,
+        );
     }
 
     /** Sets the canvas rectangle of the next sprite run; ends the open run if it covers another rectangle. */
@@ -866,6 +893,7 @@ export class BrioCompositor {
             stats.objectsDrawn++;
             const result = sprites.spriteDrawOf(obj, matrix, draw);
             if (result === SpriteDrawResult.Nothing) continue;
+            draw.material = obj.materialId === 0 ? undefined : this.#materials.byId(obj.materialId);
             if (
                 result === SpriteDrawResult.Sprite &&
                 backend &&
@@ -876,6 +904,7 @@ export class BrioCompositor {
                 continue;
             }
             this.#endSpriteRun();
+            if (draw.material) this.#warnPlain(draw.material);
             ctx.save();
             if (sprites.layerFilter !== undefined) sprites.applySmoothingTo(ctx);
             ctx.translate(vx, vy);
@@ -903,6 +932,7 @@ export class BrioCompositor {
                 this.#runW,
                 this.#runH,
                 this.#sprites.smooth,
+                this.time,
             ) ?? false;
         if (opened) this.#stats.spriteRuns2D++;
         else this.#spritesRefused = true;
@@ -930,6 +960,12 @@ export class BrioCompositor {
 
         const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
         const objects = layer.getSortedObjects();
+        // The cache is a 2D canvas, which runs no shader, and shaders are often animated
+        if (this.#backend2D && !this.#spritesRefused && hasMaterial(objects)) {
+            cache.valid = false;
+            this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
+            return;
+        }
         const ratio = this.#pixelRatio;
         const moved =
             cache.x !== view.x ||
@@ -1003,6 +1039,7 @@ export class BrioCompositor {
             draw.sw = 0;
             draw.sh = 0;
             draw.opacity = 1;
+            draw.material = undefined;
             const queued = this.#openSpriteRun(backend) && backend.drawSprite?.(draw);
             draw.image = undefined;
             if (queued) return;

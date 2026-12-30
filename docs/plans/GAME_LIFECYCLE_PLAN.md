@@ -143,7 +143,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-01** slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
+1. **T-01** slice 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
 2. **R-10** grid of static objects, when a game needs it; `MSFT_lod` of R-09.
 3. **R-12** lights at scale.
 
@@ -669,7 +669,7 @@ Accept: a jointed 2D character plays a blended clip with one draw call.
 
 The letter T (two-dimensional) is used because `D-nn` already names the defects of the earlier study.
 
-#### T-01 GPU 2D renderer `[~]` (slices 1 and 2)
+#### T-01 GPU 2D renderer `[~]` (slices 1 to 3)
 
 P1, L. Depends on R-01, F-04. Design: WP-35 and the `canvas` domain of WP-23. Stones: `rendering`, `objects`.
 
@@ -715,6 +715,15 @@ Done (slice 2):
   112.7 and 47.5 ms on WebGL2, 236.3 and 156.6 ms on WebGPU; `sprites-10k` 52.2 and 53.5 ms on WebGL2, 206.5 and 210.6
   ms on WebGPU. `benchmarks/run.mjs` does not wait, so its WebGPU medians of 2D scenes show CPU work only.
 
+Done (slice 3, 2026-12-30):
+- `BrioShader` with `domain: "canvas"` and `BrioObject2D.material`, on WebGL2 and WebGPU, for sprites and texts. Hooks:
+  `fragment(color)` on straight-alpha sRGB, `vertex(position)` in units of the sprite box.
+- A shaded batch holds one material and one image. Objects with their own parameters need their own material, and cost
+  one draw call each; per-object parameters can come later as instance data.
+- Static layers with a materialed object are drawn each frame instead of cached. The 2D canvas draws plain sprites.
+- The browser test reads the pixels of every built-in on both backends; a shader that changes nothing draws within 2
+  levels of the plain sprite. The shaded frame allocates 0.29 B (WebGL2) and 0.43 B (WebGPU) per extra object.
+
 #### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
@@ -733,7 +742,7 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 - Sprite scaling with nearest sampling that matches Canvas2D `"pixelated"` on the GPU path (T-01).
 
 Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
-through `canvas` shaders, which T-01 slice 3 still has to bring) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
+through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
 `filter`). Open: palettes. A plane has one point of view, so a split screen needs one plane per view, and its state is not
 part of checkpoints.
 

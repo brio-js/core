@@ -1,8 +1,21 @@
+/**
+ * What a `BrioShader` changes:
+ * - `"surface"`: the materials of 3D objects.
+ * - `"canvas"`: the sprites and texts of 2D objects (`BrioObject2D.material`).
+ */
+export type BrioShaderDomain = "surface" | "canvas";
+
 /** One language variant of a `BrioShader`: its two hooks, inline or in a file. */
 export interface BrioShaderVariant {
-    /** Fragment hook (`surface`): runs per pixel after the base color and texture and before lighting. */
+    /**
+     * Fragment hook: `surface` runs per pixel after the base color and texture and before lighting; `fragment` of a
+     * `"canvas"` shader runs per pixel after the image is read.
+     */
     fragment?: string;
-    /** Vertex hook (`vertex`): runs per vertex, in object space, before the world transform. */
+    /**
+     * Vertex hook (`vertex`): runs per vertex, in object space, before the world transform; in a `"canvas"` shader,
+     * per corner of the sprite.
+     */
     vertex?: string;
     /**
      * URL of a file with the hooks, loaded by `preload()`: the fragment hook, then optionally the vertex hook after a
@@ -16,6 +29,13 @@ export interface BrioShaderVariant {
  * are the short form of `glsl`.
  */
 export interface BrioShaderOptions {
+    /**
+     * What the shader changes: 3D materials (`"surface"`) or 2D objects (`"canvas"`). The hooks differ, see
+     * `BrioShader`.
+     *
+     * @default "surface"
+     */
+    domain?: BrioShaderDomain;
     /**
      * GLSL ES 3.00 code defining `void surface(inout BrioSurface s)`, plus any `uniform` it reads. Runs per pixel
      * after the base color and texture and before lighting.
@@ -92,6 +112,20 @@ let nextShaderId = 1;
  * a game with a GLSL-only shader runs on WebGL2, and the console names that shader; under an explicit `"webgpu"` its
  * materials use the built-in shader.
  *
+ * A shader with `domain: "canvas"` draws 2D objects (`BrioObject2D.material`), with hooks of its own:
+ *
+ * - `void fragment(inout vec4 color)` edits the color of a pixel: sRGB values, not multiplied by alpha, read from the
+ *   image of the sprite. The opacity of the object is applied afterwards.
+ * - `void vertex(inout vec2 position)` moves the four corners of the sprite, in units of its box: `(0, 0)` is the
+ *   top-left corner and `(1, 1)` the bottom-right one. Objects are still culled by the box they had before.
+ *
+ * Built-ins: `TIME`, `RESOLUTION` (canvas size in pixels) and, for the fragment hook, `UV` (position in the box),
+ * `SCREEN_UV` (position in the canvas, from the top-left corner), `SPRITE_SIZE` (size of the drawn part of the image
+ * in pixels) and `vec4 sampleSprite(vec2 uv)`, which reads the image at another position of the box (transparent
+ * outside it). CSS colors in `material.parameters` arrive as sRGB values, like the image. Of the material, only
+ * `shader` and `parameters` apply to 2D objects. Sprites drawn on the 2D canvas (`renderer2D: "canvas2d"`, or no GPU)
+ * are drawn without the shader.
+ *
  * @example
  * ```ts
  * const water = new BrioShader("shd_water", {
@@ -136,9 +170,33 @@ let nextShaderId = 1;
  *     },
  * });
  * ```
+ * @example
+ * ```ts
+ * // A sprite that flashes when hit
+ * game.preload(() => [
+ *     new BrioShader("shd_flash", {
+ *         domain: "canvas",
+ *         glsl: {
+ *             fragment: `
+ *                 uniform float uFlash;
+ *                 void fragment(inout vec4 color) { color.rgb = mix(color.rgb, vec3(1.0), uFlash); }`,
+ *         },
+ *         wgsl: {
+ *             fragment: `
+ *                 struct BrioParameters { uFlash: f32 };
+ *                 fn fragment(color: ptr<function, vec4f>) {
+ *                     *color = vec4f(mix((*color).rgb, vec3f(1.0), parameters.uFlash), (*color).a);
+ *                 }`,
+ *         },
+ *     }),
+ *     new BrioMaterial("mat_hero", { shader: "shd_flash", parameters: { uFlash: 0 } }),
+ * ]);
+ * hero.material = "mat_hero";
+ * ```
  */
 export class BrioShader {
     readonly #name: string;
+    readonly #domain: BrioShaderDomain;
     readonly #id: number = nextShaderId++;
     readonly #url?: string;
     readonly #wgslUrl?: string;
@@ -158,6 +216,7 @@ export class BrioShader {
      */
     constructor(name: string, options: BrioShaderOptions = {}) {
         this.#name = name;
+        this.#domain = options.domain ?? "surface";
         const glsl = options.glsl ?? options;
         this.#url = glsl.url;
         this.#wgslUrl = options.wgsl?.url;
@@ -171,6 +230,11 @@ export class BrioShader {
     /** Unique asset name. */
     public get name(): string {
         return this.#name;
+    }
+
+    /** Whether the shader changes 3D materials (`"surface"`) or 2D objects (`"canvas"`). */
+    public get domain(): BrioShaderDomain {
+        return this.#domain;
     }
 
     /** Process-unique numeric id (part of the program cache key). */

@@ -57,9 +57,11 @@ import {
 } from "./gpu/RenderSubmission";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
+import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
+import { uploadShaderParameters } from "./WebGL2ShaderParameters";
 import { WebGL2SpriteBatcher } from "./WebGL2SpriteBatcher";
 import {
     buildLightingEnvironment,
@@ -882,6 +884,7 @@ export class WebGL2Backend implements RenderBackend {
     #programs = new Map<number, ProgramInfo>();
     /** Resolved CSS colors, parsed once each through the 2D context. */
     readonly #colors = new ColorCache();
+    readonly #linearColor = (color: string): Float32Array => this.#colors.linear(color);
     /**
      * Whether consecutive opaque items sharing mesh, material and program are drawn with one instanced call (R-08).
      * The image is the same either way; turn it off to compare.
@@ -919,12 +922,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #queue = new DrawQueue({
         mapFeatures: (material) => this.#mapFeatures(material),
         shaderOf: (material) => {
-            const shader = material.shader;
-            return typeof shader === "object" &&
-                shader.isLoaded &&
-                (shader.fragment || shader.vertex)
-                ? shader
-                : undefined;
+            const shader = loadedShaderOf(material, "surface");
+            return shader && (shader.fragment || shader.vertex) ? shader : undefined;
         },
         onSkinsFull: (joints) =>
             BrioConsole.report(
@@ -1009,7 +1008,7 @@ export class WebGL2Backend implements RenderBackend {
     readonly #colorScratch = new Float32Array(4);
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
-    readonly #sprites = new WebGL2SpriteBatcher();
+    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color));
     readonly #planes = new WebGL2PlaneRenderer();
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
@@ -1320,10 +1319,23 @@ export class WebGL2Backend implements RenderBackend {
      * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels): clears it on the WebGL2 canvas and
      * sets the 2D state (no depth test, premultiplied blending). `endSprites()` blends it over the 2D canvas.
      *
+     * @param x Left edge
+     * @param y Top edge
+     * @param width Width
+     * @param height Height
+     * @param _smooth Unused: every sprite carries its filter
+     * @param time Game time in seconds, for custom shaders
      * @returns `false` without a usable context or with a presentation target (sprites then draw through the 2D
      * canvas)
      */
-    public beginSprites(x: number, y: number, width: number, height: number): boolean {
+    public beginSprites(
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        _smooth?: boolean,
+        time: number = 0,
+    ): boolean {
         const gl = this.#gl;
         const surface = this.#surface;
         const glCanvas = this.#glCanvas;
@@ -1338,7 +1350,7 @@ export class WebGL2Backend implements RenderBackend {
         }
         const rect = this.#spriteRect;
         if (!rect.open(x, y, width, height, w, h)) return false;
-        if (!this.#sprites.begin(gl, w, h)) {
+        if (!this.#sprites.begin(gl, w, h, time)) {
             this.#forgetBindings();
             return false;
         }
@@ -2460,7 +2472,15 @@ export class WebGL2Backend implements RenderBackend {
                 info.shadowVersion = this.#shadowVersion;
             }
         }
-        if (info.custom) this.#uploadParameters(gl, info, material);
+        if (info.custom) {
+            uploadShaderParameters(
+                gl,
+                info.program,
+                info.parameters,
+                material.parameters,
+                this.#linearColor,
+            );
+        }
 
         this.#setCull(!material.doubleSided && !material.wireframe);
         return info;
@@ -2816,32 +2836,6 @@ export class WebGL2Backend implements RenderBackend {
         }
         for (const key of this.#failedPrograms) {
             if (Math.floor(key / FEATURE_KEY_SPAN) === shader.id) this.#failedPrograms.delete(key);
-        }
-    }
-
-    /** Uploads `material.parameters` to the uniforms of the same name (numbers, 2-4 vectors, CSS colors). */
-    #uploadParameters(gl: WebGL2RenderingContext, info: ProgramInfo, material: BrioMaterial): void {
-        const parameters = material.parameters;
-        for (const name in parameters) {
-            let location = info.parameters.get(name);
-            if (location === undefined) {
-                location = gl.getUniformLocation(info.program, name);
-                info.parameters.set(name, location);
-            }
-            if (location === null) continue;
-            const value = parameters[name];
-            if (typeof value === "number") {
-                gl.uniform1f(location, value);
-            } else if (typeof value === "string") {
-                const c = this.#colors.linear(value);
-                gl.uniform3f(location, c[0], c[1], c[2]);
-            } else if (value.length === 2) {
-                gl.uniform2f(location, value[0], value[1]);
-            } else if (value.length === 3) {
-                gl.uniform3f(location, value[0], value[1], value[2]);
-            } else if (value.length >= 4) {
-                gl.uniform4f(location, value[0], value[1], value[2], value[3]);
-            }
         }
     }
 

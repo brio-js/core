@@ -56,6 +56,8 @@ export interface CollisionType {
 export interface BrioObject2DState {
     /** Name of the attached `BrioSprite` asset. */
     readonly sprite: string;
+    /** Name of the `BrioMaterial` with the shader of the object, `""` for none. */
+    readonly material?: string;
     /** Horizontal flip. */
     readonly flipX: boolean;
     /** Vertical flip. */
@@ -130,6 +132,9 @@ export class BrioObject2D implements VisualSlotOwner {
     #sprite: BrioSprite["name"];
     /** Id of `#sprite` in `BrioAssetIdTable.shared`. */
     #spriteId: number = 0;
+    /** Name of the `BrioMaterial` that shades this object, and its id in `BrioAssetIdTable.shared`. */
+    #material: string = "";
+    #materialId: number = 0;
     /** Numeric entity ID allocated in `ECSWorld` (`-1` if not bound). */
     #entityId: number = -1;
     /** Singleton fallback empty object instance. */
@@ -309,13 +314,43 @@ export class BrioObject2D implements VisualSlotOwner {
     }
 
     /**
-     * Writes the sprite id into the ECS `visual` slot this object's transform was bound to.
+     * Name of the `BrioMaterial` whose custom shader draws this object (a `BrioShader` with `domain: "canvas"`), or
+     * `""` (the default) for the plain sprite. Needs the GPU 2D renderer: on the 2D canvas the sprite is drawn plain.
+     * Objects that share a material and an image, one after the other in draw order, are drawn in one call; its
+     * `parameters` are shared by all of them.
+     *
+     * @example
+     * ```ts
+     * hero.material = "mat_outline";
+     * hero.material = ""; // plain again
+     * ```
+     */
+    public get material(): string {
+        return this.#material;
+    }
+    public set material(name: string) {
+        if (this.#material === name) return;
+        this.#material = name;
+        this.#materialId = BrioAssetIdTable.shared.intern(name);
+        const visual = this.#transform.visualBuffer;
+        if (visual)
+            visual[this.#transform.visualOffset + VISUAL_MATERIAL_OFFSET] = this.#materialId;
+        this.#transform.markDirty();
+    }
+
+    /** Id of `material` in `BrioAssetIdTable.shared` (`0` for none), kept like `spriteId`. */
+    public get materialId(): number {
+        return this.#materialId;
+    }
+
+    /**
+     * Writes the sprite and material ids into the ECS `visual` slot this object's transform was bound to.
      *
      * @internal
      */
     public writeVisualSlot(visual: Uint32Array, offset: number): void {
         visual[offset + VISUAL_ASSET_OFFSET] = this.#spriteId;
-        visual[offset + VISUAL_MATERIAL_OFFSET] = 0;
+        visual[offset + VISUAL_MATERIAL_OFFSET] = this.#materialId;
     }
 
     /**
@@ -458,6 +493,7 @@ export class BrioObject2D implements VisualSlotOwner {
         const object = gameObject.createCopy(name);
         BrioObject2D.copyTransform(gameObject, object);
         object.tag = gameObject.tag;
+        object.material = gameObject.#material;
         object.body = gameObject.#body?.clone();
 
         if (gameObject.collision) {
@@ -517,6 +553,7 @@ export class BrioObject2D implements VisualSlotOwner {
         const flip = this.transform.flip;
         return {
             sprite: this.#sprite,
+            material: this.#material,
             flipX: flip.x,
             flipY: flip.y,
             parent: this.transform.parent,
@@ -534,6 +571,7 @@ export class BrioObject2D implements VisualSlotOwner {
      */
     public restoreState(state: BrioObject2DState): void {
         if (this.#sprite !== state.sprite) this.sprite = state.sprite;
+        this.material = state.material ?? "";
         const flip = this.transform.flip;
         if (flip.x !== state.flipX || flip.y !== state.flipY) {
             this.transform.flip = { x: state.flipX, y: state.flipY };
