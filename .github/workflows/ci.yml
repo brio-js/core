@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: brio-js/.github/actions/setup@main
       # "prepack" builds
       - run: mkdir -p "$RUNNER_TEMP/core" && npm pack --pack-destination "$RUNNER_TEMP/core"
@@ -80,7 +80,7 @@ jobs:
           if git ls-remote --exit-code --heads "$REPOSITORY" "refs/heads/$BRANCH" > /dev/null; then ref="$BRANCH"; else ref=develop; fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "brio-js/${{ matrix.repository }} at $ref" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: brio-js/${{ matrix.repository }}
           ref: ${{ steps.branch.outputs.ref }}
