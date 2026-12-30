@@ -255,7 +255,7 @@ WebGPU needs a **separate Playwright project** with its own flags:
 | `--enable-unsafe-webgpu` only | 52 of 52 | Adapter exists, but showing the canvas ends the GPU process |
 | All three | 51 of 52 | Works |
 
-The one failure is `heap.spec.ts` (`boxes3d`): 523 to 719 B per frame against a budget of 512, in three runs of three, against 459 and 467 with the other flags. The goldens pass. So the WebGL2 project keeps its flags, and the WebGPU project must **fail** when there is no adapter, never skip. This was checked in the development container; the GitHub runner installs its own Chromium and still has to be confirmed.
+The one failure is `heap.spec.ts` (`boxes3d`): 523 to 719 B per frame against a budget of 512, in three runs of three, against 459 and 467 with the other flags. The goldens pass. So the WebGL2 project keeps its flags, and the WebGPU project must **fail** when there is no adapter, never skip. This was checked in the development container and then in the GitHub runner, where the `webgpu` project passed on 2026-12-24 (brio-js/core#87).
 
 Downstream: `xr` and `mcp` block a merge today; `playground`, `website` and `benchmark` only report. Read those three before merging any slice that touches the cascade.
 
@@ -302,21 +302,63 @@ G-01 is worth doing even if WebGPU waits: it only improves WebGL2. After G-03, e
 | 5 | Does track G start now? | Yes, requested by the maintainer |
 | 6 | Keep the texture orientation of 4.1? | Kept; a fix is a separate decision |
 
-### 10.1 Software WebGPU is slow with instances
+### 10.1 Software WebGPU is slow with dense geometry
 
-On SwiftShader the WebGPU backend takes four to five times the GPU time of WebGL2 in scenes with thousands of instances, while its CPU time per frame is about the same (2 to 6 ms). The cost is not in the backend. Plain WebGPU and WebGL2 pages, without the engine, drawing the same 10,000 quads at 1280 x 720 in Chromium 159:
+On SwiftShader the WebGPU backend takes four to five times the GPU time of WebGL2 in scenes with thousands of instances, while its CPU time per frame is about the same (2 to 6 ms). Much of that gap also appears without the engine. Plain WebGPU and WebGL2 pages, without the engine, drawing the same 10,000 quads at 1280 x 720 in Chromium 159:
 
 | Draw | WebGPU | WebGL2 |
 | --- | --- | --- |
 | One instanced draw of 10,000 instances | 185 ms | 13 ms |
 | One draw of the same 60,000 vertices | 6.7 ms | 4.2 ms |
 
-So numbers measured on a software GPU say nothing about which backend is faster for players. That question needs a hardware GPU: `node benchmarks/run.mjs --gpu --backend webgpu`, or the benchmark website, which compares the backends on the visitor's device.
+Later measurements (2026-12-24 and 2026-12-30, same browser and size) corrected the first reading of this table, which was that the cost is not in the backend and comes from instancing. All of them ran on SwiftShader and say nothing about hardware GPUs.
+
+**Without the engine**, with 4x MSAA and a depth buffer, median of 5 frames on 2026-12-30:
+
+| Geometry | WebGL2 | WebGPU | Ratio |
+| --- | --- | --- | --- |
+| 2,000 x 242 triangles, instanced | 164 ms | 429 ms | 2.6 |
+| The same in one draw, no instances | 189 ms | 426 ms | 2.2 |
+| 10,000 x 2 triangles, instanced | 64 ms | 216 ms | 3.4 |
+| The same in one draw, no instances | 61 ms | 57 ms | 0.9 |
+| 200 x 2,592 triangles, instanced | 142 ms | 401 ms | 2.8 |
+| The same in one draw, no instances | 148 ms | 389 ms | 2.6 |
+
+Over both days, dense or instanced geometry cost WebGPU 1.6 to 3.4 times WebGL2, with or without instances. A heavy fragment shader over the whole screen was faster in WebGPU (0.6 to 0.7 times the time).
+
+**The benchmark website** (`@brio-js/core` 0.4.1-next.12, 1280 x 720, unlocked, one of every 60 frames drawn, two rounds of 30 to 50 frames). Values are the averages of the two rounds; the difference is the geometric mean of the fps ratios:
+
+| Scenario | WebGPU fps | WebGL2 fps | Difference | WebGPU GPU time | WebGL2 GPU time |
+| --- | --- | --- | --- | --- | --- |
+| sprites | 1.34 | 1.11 | +20% | 481 ms | 535 ms |
+| graveyard | 0.69 | 2.08 | -67% | 1,510 ms | 439 ms |
+| kingdom | 0.34 | 1.07 | -68% | 3,038 ms | 919 ms |
+| vault | 0.33 | 1.19 | -72% | 2,448 ms | 719 ms |
+| tidewater | 0.66 | 2.52 | -74% | 1,530 ms | 363 ms |
+| village | 0.37 | 1.59 | -77% | 2,413 ms | 587 ms |
+
+The geometric mean over the six is -64%. The reports list WebGPU first in both rounds, so an effect of the order is not excluded.
+
+**Where the time goes in `tidewater`**, one frame: WebGL2 335 ms, WebGPU 1,295 ms, WebGPU with a constant color as fragment shader 1,078 ms, WebGPU with every vertex off screen 155 ms. Rasterizing visible geometry is the main cost, not lighting, shadows or textures.
+
+The 3D scenes cost 3 to 4 times WebGL2 and plain pages up to 3.4 times, so most of the gap appears without the engine. An inefficiency of the backend is not ruled out.
+
+### 10.2 Pending: the measurement on a hardware GPU
+
+Which backend is faster for players needs a hardware GPU. `"auto"` picks WebGPU first, so this comes before a stable release with the backend.
+
+1. Deploy a preview of `brio-js/benchmark` `develop` with the current `next` build of the engine. A deployment keeps the version it was built with, and one that pins 0.4.0 or 0.4.1 has no WebGPU.
+2. On a computer with a GPU, open it in an up-to-date Chrome with `/?run=all&backends=webgpu,webgl2&mode=unlocked&resolution=720p`, keep the tab visible to the end (about 8 minutes or more) and use "Download JSON".
+3. Check the report: `device.gpuRenderer` is not SwiftShader, `failures` is empty and every scenario is `completed`.
+4. For each scenario, divide `fps.average` of WebGPU by that of WebGL2; the geometric mean of the ratios is the average gain. Compare `cpu.stepMs` and `gpuMs` too.
+5. If 3D is slower there as well, investigate the backend before the release. Record the result here, in G-04 of the plan and in the roadmap.
+
+`node benchmarks/run.mjs --gpu --backend webgpu` measures the scenes of this repository. It does not wait for the GPU after each frame, so its WebGPU medians of 2D scenes are not reliable.
 
 ## 11. Not verified
 
 - Hardware GPUs, Firefox, Safari, Android, and Chromium other than 159 on Linux.
-- WebGPU inside the GitHub runner.
+- Whether the backend itself adds to the gap of section 10.1.
 - Images with color profiles, and a mesh without normals or UVs or with an odd index count, in a browser.
 - The cause of the small mipmap differences: level generation and anisotropic filtering were not separated.
 - The rules for command buffer errors and canvas texture lifetime were confirmed by behavior in Chromium and in MDN, not read in the specification.
