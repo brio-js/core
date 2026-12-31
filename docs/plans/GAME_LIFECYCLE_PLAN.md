@@ -77,7 +77,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; scenes open | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; transitions open | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` done; `FontFace` loading and bitmap fonts open | T-02 |
 | WP-38 tile maps | Chunks and Tiled import done; flips, animated tiles, several tilesets open (`ROADMAP.md`) | T-02 |
@@ -1421,9 +1421,20 @@ Done on 2026-12-31: `game.loading` (`src/game/BrioLoadingTracker.ts`), `src/game
 - Images and `<audio>` elements load by themselves, so they count as assets but report no bytes.
 - A shader has no placeholder; its materials draw with the built-in shader. The visible error material belongs to R-04.
 
-#### C-02 Scene manager `[ ]`
+#### C-02 Scene manager `[x]`
 
 P1, M. Depends on C-01. Design: WP-31. Accept: as in WP-31.
+
+Done on 2026-12-31: `src/game/BrioSceneManager.ts` and `src/game/BrioSceneLoad.ts`. Acceptance, with a double load, a cancel, and an unload during a load: `tests/game/SceneManager.test.ts`. `e2e/scenes.spec.ts` and `e2e/webgpu/scenes.spec.ts` check that two joined scenes draw the pixels of one scene with everything. Decisions taken while building it:
+
+- A scene that closes keeps its content, as `setScene()` always did, so there are three states: registered, loaded and open. `unload()` is what frees it.
+- `ready` and `done` resolve with `false` when a load is cancelled or gives way to a `setScene()`, instead of rejecting: only a failure is an error. A failed load is written to the console and leaves the game running; a failed `setScene()` stops its lifecycle, as before.
+- A `"single"` load gives up every earlier one, held or not, so a held load never blocks a `setScene()`. Loads of `push()` have a queue of their own, so a held load does not keep a pause menu from opening.
+- Sharing only the lights of the active scene was not enough for a world that streams in: two passes do not hide each other's objects. `scene.view = "active"` shares its cameras, its 3D passes and the lights of both.
+- A paused scene keeps its contacts: they neither end nor start again when it goes on (`CollisionEventSystem.hold()`).
+- Saves and checkpoints leave overlays out, so a game saved from its pause menu loads without it.
+- `game.addObject()` and the rest of the game-level API still add to the game, not to the active scene: scenes have methods of their own.
+- Setting an active scene does not change render settings (`game.rendering`): they belong to the game and to cameras.
 
 #### C-03 Transitions `[ ]`
 

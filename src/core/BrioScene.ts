@@ -105,6 +105,18 @@ export class BrioScene {
     readonly #sectors = new BrioSectors();
     readonly #source: { -readonly [K in keyof CompositorSource]: CompositorSource[K] };
 
+    /** Whether the scene is drawn while it is open. It keeps running when it is not. */
+    public visible: boolean = true;
+    /** Place among the open scenes: those of a lower order run and are drawn first. */
+    public order: number = 0;
+    /**
+     * Whose cameras and lights show the scene while another one is active. `"own"` draws it by itself, with its cameras
+     * and lights. `"active"` draws it as part of the active scene: its layers through the active scene's 2D cameras,
+     * and its 3D objects in the same passes, so they hide each other and share the lights of both. Under a scene opened
+     * by `game.scenes.push()`, it stays in the view of the one that was active before.
+     */
+    public view: "own" | "active" = "own";
+
     #checkpointState?: BrioSceneState;
     /** State right after `load()` (or at first activation), restored by `restart()`. */
     #initialState?: BrioSceneState;
@@ -132,6 +144,7 @@ export class BrioScene {
         this.#name = name;
         this.#world = new ECSWorld(maxEntities, false, layout);
         this.#source = {
+            host: undefined,
             world: this.#world,
             layers: this.#layers,
             cameras2D: this.#cameras2D.list,
@@ -181,6 +194,11 @@ export class BrioScene {
      */
     public get compositorSource(): CompositorSource {
         return this.#source;
+    }
+
+    /** Draws this scene as a part of `host`, or by itself. @internal Called before each frame (`view`). */
+    public joinView(host: BrioScene | undefined): void {
+        this.#source.host = host?.compositorSource;
     }
 
     /**
@@ -846,7 +864,8 @@ export class BrioScene {
     }
 
     /**
-     * Pauses this scene and its `BrioTimer`.
+     * Pauses this scene and its `BrioTimer`. While it is paused, its updates, physics, animators and particles stop, and
+     * it is still drawn. A contact that lasts through the pause is not reported again.
      */
     public pause(): void {
         this.#paused = true;

@@ -67,6 +67,11 @@ const NO_VIEW_PROJECTION: Mat4 = new Float32Array(16);
  * a `BrioGame` or of its active `BrioScene`, plus the `ECSWorld` whose dirty flags drive `"static"` layer caching.
  */
 export interface CompositorSource {
+    /**
+     * Source this one is drawn as a part of: its layers go through that one's 2D cameras, and its 3D objects into that
+     * one's passes, with the lights of both. That source is drawn too.
+     */
+    readonly host?: CompositorSource;
     /** `ECSWorld` the source objects are bound to. */
     readonly world: ECSWorld;
     /** Layers of the source (sorted by `order` by the compositor). */
@@ -82,6 +87,8 @@ export interface CompositorSource {
     /** Sectors of `objects3D`; objects in those a camera does not see are skipped. */
     readonly sectors?: BrioSectors;
 }
+
+const NO_CAMERAS: readonly BrioCamera3D[] = [];
 
 /** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
 interface FlatSprite {
@@ -358,6 +365,10 @@ export class BrioCompositor {
     readonly #viewLights = new ViewLights();
     /** Lights of the source being drawn, when some belong to objects. */
     readonly #sceneLights: BrioLight[] = [];
+    /** Whether a source that `#collectLights()` read had any light, hidden ones too. */
+    #litSource: boolean = false;
+    /** Sources drawn as parts of the current one. */
+    readonly #guests: CompositorSource[] = [];
     /** Whether `#setViewLights()` has reported lights left out. */
     #warnedLights: boolean = false;
     readonly #staticCaches = new WeakMap<BrioLayer, Map<BrioCamera2D, StaticLayerCache>>();
@@ -694,14 +705,17 @@ export class BrioCompositor {
         for (let s = 0; s < sources.length; s++) {
             const source = sources[s];
             const layers = source.layers.sortIfNeeded(compareLayerOrder);
-            const cameras =
-                source.cameras2D.length > 0 ? source.cameras2D : this.#defaultCameraList;
+            const cameras2D = (source.host ?? source).cameras2D;
+            const cameras = cameras2D.length > 0 ? cameras2D : this.#defaultCameraList;
+            // Drawn in the passes of its host
+            const cameras3D = source.host ? NO_CAMERAS : source.cameras3D;
+            this.#findGuests(source, sources);
 
             // 3D cameras with a `layerOrder` split the layers into groups; usually there is one group
             let from = 0;
             let order: number | undefined;
             do {
-                order = nextLayerOrder(source.cameras3D, order);
+                order = nextLayerOrder(cameras3D, order);
                 let to = from;
                 while (to < layers.length && (order === undefined || layers[to].order <= order)) {
                     to++;
@@ -721,8 +735,10 @@ export class BrioCompositor {
                         order === undefined ? debug : undefined,
                     );
                 }
-                if (source.cameras3D.length > 0) this.#endSpriteRun();
-                this.#render3DPasses(ctx, source, width, height, order);
+                if (cameras3D.length > 0) {
+                    this.#endSpriteRun();
+                    this.#render3DPasses(ctx, source, width, height, order);
+                }
                 from = to;
             } while (order !== undefined);
         }
@@ -746,6 +762,15 @@ export class BrioCompositor {
                     false,
                 );
             }
+        }
+    }
+
+    /** Collects into `#guests` the sources drawn as parts of `source`. */
+    #findGuests(source: CompositorSource, sources: readonly CompositorSource[]): void {
+        const guests = this.#guests;
+        guests.length = 0;
+        for (let s = 0; s < sources.length; s++) {
+            if (sources[s].host === source) guests.push(sources[s]);
         }
     }
 
@@ -1442,11 +1467,14 @@ export class BrioCompositor {
         if (!any) return;
         // World matrices of the source's bound 3D objects, parents first, read below without further checks (WP-08)
         const hierarchy = source.world.storage.hierarchy3D;
+        const guests = this.#guests;
         hierarchy?.update();
+        for (let g = 0; g < guests.length; g++) guests[g].world.storage.hierarchy3D?.update();
         try {
             this.#draw3DPasses(ctx, source, width, height, backend, order);
         } finally {
             hierarchy?.close();
+            for (let g = 0; g < guests.length; g++) guests[g].world.storage.hierarchy3D?.close();
         }
     }
 
@@ -1520,24 +1548,38 @@ export class BrioCompositor {
      * whose only lights belong to hidden objects is dark.
      */
     #lightsOf(source: CompositorSource): readonly BrioLight[] {
+        const guests = this.#guests;
         const own = source.lights;
         const count = own ? own.length : 0;
-        let attached = false;
+        let attached = guests.length > 0;
         for (let i = 0; own && i < count && !attached; i++) attached = own[i].parent !== undefined;
         for (let i = 0; i < source.objects3D.length && !attached; i++) {
             attached = source.objects3D[i].hasLights;
         }
         if (!attached) return own && count > 0 ? own : this.#defaultLights;
         const lights = this.#sceneLights;
-        let size = 0;
+        this.#litSource = false;
+        let size = this.#collectLights(source, 0);
+        for (let g = 0; g < guests.length; g++) size = this.#collectLights(guests[g], size);
+        if (!this.#litSource) return this.#defaultLights;
+        if (lights.length > size) lights.length = size;
+        return lights;
+    }
+
+    /** Writes the lights of `source` into `#sceneLights` from `size` on, and returns the new size. */
+    #collectLights(source: CompositorSource, size: number): number {
+        const lights = this.#sceneLights;
+        const own = source.lights;
+        const count = own ? own.length : 0;
+        if (count > 0) this.#litSource = true;
         // A light of an object counts through its object only
         for (let i = 0; own && i < count; i++) if (!own[i].parent) lights[size++] = own[i];
         for (let i = 0; i < source.objects3D.length; i++) {
             const object = source.objects3D[i];
+            if (object.hasLights) this.#litSource = true;
             if (!object.parent) size = object.collectLights(lights, size);
         }
-        if (lights.length > size) lights.length = size;
-        return lights;
+        return size;
     }
 
     #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {
@@ -1603,12 +1645,9 @@ export class BrioCompositor {
         eye[2] = position.z;
         eye[3] = projection[5];
         eye[4] = projection[15];
-        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
-        for (let i = 0; i < source.objects3D.length; i++) {
-            const obj = source.objects3D[i];
-            if (!obj.parent) this.#renderObject3D(obj, camera);
-        }
-        this.#sectors = undefined;
+        this.#renderObjects3D(source, camera);
+        for (let g = 0; g < this.#guests.length; g++)
+            this.#renderObjects3D(this.#guests[g], camera);
         backend.submit(submission);
         backend.endPass();
         const stats = backend.stats;
@@ -1623,6 +1662,15 @@ export class BrioCompositor {
             this.#gpuFrame = backend;
             this.#drawBounds3D(ctx, viewport, viewProj);
         }
+    }
+
+    #renderObjects3D(source: CompositorSource, camera: BrioCamera3D): void {
+        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
+        for (let i = 0; i < source.objects3D.length; i++) {
+            const obj = source.objects3D[i];
+            if (!obj.parent) this.#renderObject3D(obj, camera);
+        }
+        this.#sectors = undefined;
     }
 
     /**

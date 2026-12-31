@@ -39,6 +39,8 @@ export interface AssetLoadRequest extends BrioLoadOptions {
     readonly owner: object;
     /** Name of the scene that asks, if one does. */
     readonly scene?: string;
+    /** Called with the items of the assets before any of them loads. */
+    readonly onStart?: (items: readonly BrioLoadingItem[]) => void;
     /** Called after every asset. */
     readonly onAsset?: (item: BrioLoadingItem) => void;
 }
@@ -127,6 +129,7 @@ export class AssetLibrary {
         const tasks = assets.map((asset) =>
             this.#loading.begin(asset.name, kindOf(asset), request.scene),
         );
+        request.onStart?.(tasks.map((task) => task.item));
         await Promise.all(assets.map((asset, i) => this.#load(asset, tasks[i], request)));
 
         // Materials may name their shader: resolve the names against every shader loaded so far

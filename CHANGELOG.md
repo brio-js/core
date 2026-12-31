@@ -27,6 +27,13 @@ While the major version is `0`, minor releases may include breaking changes.
   pixels, and `camera2D.pixelSnap` draws the view and its objects at whole canvas pixels.
 - `game.useFullScreen(mode, element)` follows the size of an element instead of the window.
 - `renderStats.renderScale3D`.
+- **Several scenes at once** (C-02): `game.scenes` is a `BrioSceneManager`. `load(name, { mode: "additive", activate })` loads
+  a scene while the others run and returns a `BrioSceneLoad` with `onProgress()`, `ready`, `allowActivation()`, `done` and
+  `cancel()`; `unload(name)` frees a scene and its assets; `setActive(name)` picks the scene whose cameras, sounds and
+  requests come first; `push(name)` opens a pause menu over the scenes, which stop, and `pop()` closes it. `scene.order`,
+  `scene.visible` and `scene.view` say how the open scenes are drawn: with `view = "active"`, a scene is drawn through the
+  cameras of the active one, in the same 3D passes and with the lights of both.
+- Checkpoints, saves and `game.restart()` cover every open scene, and leave out those opened with `push()`.
 - **Loading that can be followed and survives errors** (C-01): `game.loading` lists what is loading with its bytes, tries and
   errors, `ratio` and `on("start" | "progress" | "end" | "error")`. `retries` and `retryDelay` try again after a network
   failure, `onError = "placeholder"` goes on with a magenta image or box, or with silence, and `urlModifier` changes the
@@ -49,6 +56,10 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Changed
 
+- `game.scenes` reads like the `Map` it was (`get`, `has`, `size`, `keys`, `values`, `entries`, `forEach`, iteration), but has
+  no `set`, `delete` or `clear`: use `game.addScene()` and `game.removeScene()`.
+- `game.setScene()` called during a frame, for a scene that is already loaded, takes effect when the frame ends.
+- A scene stopped with `scene.pause()` also stops its physics, animators and particles, and reports no contacts.
 - An asset preloaded again under the same name from the same file is not loaded again: the loaded one is used (`cache:
   "reuse"`). Pass `cache: "ignore"` for the behavior of 0.6.
 - `BrioSprite`s of one `src` share their image, with sprite sheets and atlases too, so the GPU keeps one copy. Setting

@@ -114,7 +114,11 @@ describe("game.ui.mount", () => {
     });
 
     it("marks roots while paused and throws without a canvas", () => {
-        const ui = new BrioUI({ activeScene: () => undefined, recordRequest: () => {} });
+        const ui = new BrioUI({
+            activeScene: () => undefined,
+            openScenes: () => [],
+            recordRequest: () => {},
+        });
         expect(() => ui.mount("hud")).toThrow(/need a document/);
         const canvas = document.createElement("canvas");
         container.appendChild(canvas);

@@ -28,6 +28,18 @@ _Avoid_: Clock, Scheduler (for the class), setTimeout
 An isolated, self-contained game stage (such as a main menu, playable level, or game-over screen) that owns its lifecycle phases (`preload`, `load`, `update`), active objects, layers, and cameras.
 _Avoid_: Level, Screen, Room, World
 
+**Open Scene**:
+A registered scene that runs and is drawn now. Several can be open (`game.scenes.open`); a scene that closes keeps its content until it is unloaded.
+_Avoid_: Loaded Scene (for one that is only in memory), Current Scene
+
+**Active Scene**:
+The open scene whose cameras, sounds and interface requests come first (`game.activeScene`).
+_Avoid_: Main Scene, Focused Scene
+
+**Overlay Scene**:
+A scene opened over the others by `game.scenes.push()`, such as a pause menu. It stops them until `pop()`, and checkpoints and saves leave it out.
+_Avoid_: Modal, Popup Scene
+
 **Object2D (`BrioObject2D`)**:
 A concrete 2D interactive entity within a scene that possesses a 2D spatial transform and optional 2D visual, physical, or behavioral capabilities.
 _Avoid_: BrioObject (as an ambiguous alias), Actor2D, Node2D, Sprite (when referring to the entity itself)
@@ -135,7 +147,7 @@ The graphics API implementation that draws the 3D passes and, on the GPU, 2D spr
 _Avoid_: Renderer (for the backend), Driver, Storage Backend (a storage tier is not a backend)
 
 **Compositor (`BrioCompositor`)**:
-The per-frame stage that draws the game, then the active scene: 2D passes per 2D camera, 3D passes per 3D camera, then every `ui` layer on top.
+The per-frame stage that draws the game, then the open scenes: 2D passes per 2D camera, 3D passes per 3D camera, then every `ui` layer on top.
 _Avoid_: Render Loop, Pipeline (for the frame composition)
 
 **Render Submission (`RenderSubmission`)**:

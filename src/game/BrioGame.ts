@@ -44,7 +44,12 @@ import { BrioCanvasBackground, CanvasBackground } from "./BrioCanvasBackground";
 import { BrioUpdater } from "./BrioUpdater";
 import { AssetLibrary } from "./AssetLibrary";
 import { BrioAssetManager } from "./BrioAssetManager";
-import { BrioLoadingTracker, type BrioLoadOptions } from "./BrioLoadingTracker";
+import {
+    BrioLoadingTracker,
+    type BrioLoadingItem,
+    type BrioLoadOptions,
+} from "./BrioLoadingTracker";
+import { BrioSceneManager, type BrioSceneSetState } from "./BrioSceneManager";
 import { BrioVec2 } from "../math/vec2";
 import { BrioRandom, BrioRandomSeed } from "../math/BrioRandom";
 import { BrioAtlas } from "../assets/BrioAtlas";
@@ -53,8 +58,8 @@ import { BrioShader } from "../assets/BrioShader";
 import type { BrioTexture } from "../assets/BrioTexture";
 import { ECSWorld } from "../ecs/ECSWorld";
 import { ComponentMask } from "../ecs/ComponentStorage";
+import { BrioScene } from "../core/BrioScene";
 import { BrioTimer } from "../core/BrioTimer";
-import { BrioScene, BrioSceneState } from "../core/BrioScene";
 import { BrioSerializer } from "../storage/BrioSerializer";
 import {
     persistWorld,
@@ -66,7 +71,9 @@ import {
 import {
     BrioSaves,
     type PersistedEmitter,
+    persistedScenes,
     type PersistedGameState,
+    type PersistedScene,
     type SaveReferences,
 } from "./BrioSaves";
 import { BrioCollision } from "../math/BrioCollision";
@@ -269,8 +276,8 @@ interface GameStateCapture {
     random: Uint32Array;
     /** Positional sounds playing at capture time, with how far in each was. */
     audio: BrioAudioEmitterState[];
-    /** Active scene at capture time and its own state (scenes own a separate `ECSWorld`). */
-    scene?: { scene: BrioScene; state: BrioSceneState };
+    /** Open scenes at capture time and their own states (scenes own a separate `ECSWorld`). */
+    scenes: BrioSceneSetState;
 }
 
 /** Settings of level of detail selection (`game.rendering.lod`). */
@@ -658,11 +665,17 @@ export class BrioGame {
     /** Frame-synchronized `deltaTime` timer scheduler. */
     #timer: BrioTimer = new BrioTimer();
     /** Registered `BrioScene` instances keyed by scene name. */
-    #scenes: Map<string, BrioScene> = new Map();
-    /** Currently active `BrioScene`. */
-    #activeScene?: BrioScene;
-    /** Scene requested by `setScene()` whose `preload()` / `load()` is still running. */
-    #pendingScene?: BrioScene;
+    readonly #scenes: BrioSceneManager = new BrioSceneManager({
+        lifecycle: () => this.ready(),
+        preload: (scene, assets, onProgress) =>
+            this.#preloadAssets(assets, scene, scene.loadOptions, onProgress),
+        mount: (scene) => this.#mountScene(scene),
+        release: (scene) => {
+            this.#library.release(scene);
+        },
+        changed: () => this.#ui.sceneChanged(),
+        log: (level, message) => this.#console.out(level, message),
+    });
     // #endregion - COMPOSITION-OBJECTS
 
     // #region - UPDATE-LOGIC
@@ -709,11 +722,10 @@ export class BrioGame {
     readonly #systems = new BrioSystemScheduler();
     readonly #spatialAudio: BrioSpatialAudio = new BrioSpatialAudio({
         defaultListener: () => {
-            const scene = this.#activeScene?.compositorSource;
-            if (scene) {
-                if (scene.cameras3D.length > 0) return scene.cameras3D[0];
-                if (scene.cameras2D.length > 0) return scene.cameras2D[0];
-            }
+            const camera =
+                cameraOf(this.#scenes.active?.compositorSource) ??
+                cameraOf(this.#scenes.base?.compositorSource);
+            if (camera) return camera;
             const cameras3D = this.#assets.cameras3D.list;
             if (cameras3D.length > 0) return cameras3D[0];
             const cameras2D = this.#assets.cameras2D.list;
@@ -744,6 +756,12 @@ export class BrioGame {
     readonly #addCollider3DVisitor = (object: BrioObject3D): void => {
         this.#collisions3D.add(object);
     };
+    readonly #holdContacts2DVisitor = (object: BrioObject2D): void => {
+        this.#collisions2D.hold(object);
+    };
+    readonly #holdContacts3DVisitor = (object: BrioObject3D): void => {
+        this.#collisions3D.hold(object);
+    };
     /** Integrates the rigid bodies and separates solid colliders in the fixed phase (`object.body`). */
     readonly #physics = new PhysicsStep();
     /** Raycasts, overlaps, shape casts and picking over the game's and the active scene's objects. */
@@ -762,7 +780,8 @@ export class BrioGame {
     /** Action map over the controllers enabled by `useKeyboard()` / `useMouse()` / `useTouch()` / `useGamepad()`. */
     readonly #input = new BrioInputMap();
     readonly #ui: BrioUI = new BrioUI({
-        activeScene: () => this.#activeScene,
+        activeScene: () => this.#scenes.active,
+        openScenes: () => this.#scenes.open,
         recordRequest: (name, payload) => this.#input.recordRequest(name, payload),
     });
     // #endregion - INPUT-LOGIC
@@ -1180,17 +1199,23 @@ export class BrioGame {
     }
 
     /**
-     * Map of registered `BrioScene` instances keyed by scene name.
+     * The scenes of the game: the registered ones by name, and what is open. Loads scenes next to the active one
+     * (`load()`), frees them (`unload()`) and opens menus over them (`push()` and `pop()`). See `BrioSceneManager`.
+     *
+     * @example
+     * ```ts
+     * await game.scenes.load("cave", { mode: "additive" }).done;
+     * ```
      */
-    public get scenes(): Map<string, BrioScene> {
+    public get scenes(): BrioSceneManager {
         return this.#scenes;
     }
 
     /**
-     * Currently active `BrioScene`, if any. Its layers, cameras, and 3D objects are composed after the game content.
+     * Currently active `BrioScene`, if any (`game.scenes.active`). The open scenes are composed after the game content.
      */
     public get activeScene(): BrioScene | undefined {
-        return this.#activeScene;
+        return this.#scenes.active;
     }
 
     /**
@@ -1774,16 +1799,32 @@ export class BrioGame {
         assets: readonly PreloadAsset[],
         owner: object,
         options: BrioLoadOptions = {},
+        onProgress?: (ratio: number) => void,
     ): Promise<void> {
         const scene = owner instanceof BrioScene ? owner.name : undefined;
         const total = assets.length;
         let loaded = 0;
-        await this.#library.load(assets, {
+        let items: readonly BrioLoadingItem[] = [];
+        const report = (): void => {
+            if (!onProgress || items.length === 0) return;
+            let sum = 0;
+            for (const item of items) {
+                if (item.status !== "loading") sum++;
+                else if (item.bytesTotal > 0) sum += item.bytesLoaded / item.bytesTotal;
+            }
+            onProgress(sum / items.length);
+        };
+        const stopFollowing = onProgress && this.loading.on("progress", report);
+        const loading = this.#library.load(assets, {
             ...options,
             owner,
             scene,
+            onStart: (started) => {
+                items = started;
+            },
             onAsset: (item) => {
                 loaded++;
+                report();
                 if (this.#progressListeners.length === 0) return;
                 const event: LoadProgress = {
                     loaded,
@@ -1795,6 +1836,7 @@ export class BrioGame {
                 for (const listener of this.#progressListeners.slice()) listener(event);
             },
         });
+        await (stopFollowing ? loading.finally(stopFollowing) : loading);
 
         // Before the first frame that uses it, so the game does not start with the built-in shader and then change
         if (this.#backend3D?.backendType === "webgpu") {
@@ -2225,6 +2267,20 @@ export class BrioGame {
         rawDeltaTime: number,
         callbackFn: ((updater: BrioUpdater, deltaTime: number) => void) | undefined,
     ): void {
+        this.#scenes.beginFrame();
+        try {
+            this.#runFrame(deltaTime, rawDeltaTime, callbackFn);
+        } finally {
+            // Scene changes asked for during the frame apply here, so no frame mixes two scenes
+            this.#scenes.endFrame();
+        }
+    }
+
+    #runFrame(
+        deltaTime: number,
+        rawDeltaTime: number,
+        callbackFn: ((updater: BrioUpdater, deltaTime: number) => void) | undefined,
+    ): void {
         const profile = this.#debugger.profile;
         const profiling = profile.enabled;
         const frameStart = profiling ? profile.now() : 0;
@@ -2255,8 +2311,9 @@ export class BrioGame {
         // Main user update callback
         callbackFn?.(this.#updater, deltaTime);
 
-        // Active scene update, update systems, collision events, then game-level cameras (follow, bounds, shake)
-        this.#activeScene?.step(deltaTime);
+        // Open scenes update, update systems, collision events, then game-level cameras (follow, bounds, shake)
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) open[i].step(deltaTime);
         this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         if (selfDrawnObjects.any) this.#advanceParticles(deltaTime);
         this.#runSystems("update", deltaTime);
@@ -2315,37 +2372,49 @@ export class BrioGame {
         if (this.#systems.run(phase, deltaTime)) this.#playbackCommands();
     }
 
-    /** Advances the skeletal animators of `mode` on the objects of the game and of the active scene. */
+    /** Advances the skeletal animators of `mode` on the objects of the game and of the running scenes. */
     #updateAnimators(deltaTime: number, mode: "update" | "fixed" | "all"): void {
         const objects = this.#assets.objects3d.list;
         for (let i = 0; i < objects.length; i++) objects[i].updateAnimators(deltaTime, mode);
-        const scene = this.#activeScene;
-        if (scene && scene.objects3D.size > 0) {
+        const open = this.#scenes.open;
+        for (let s = 0; s < open.length; s++) {
+            const scene = open[s];
+            if (scene.isPaused || scene.objects3D.size === 0) continue;
             for (const object of scene.objects3D.values()) object.updateAnimators(deltaTime, mode);
         }
     }
 
-    /** Advances the particles of the emitters of the game and of the active scene. */
+    /** Advances the particles of the emitters of the game and of the running scenes. */
     #advanceParticles(deltaTime: number): void {
         this.#particleStep[0] = deltaTime;
         this.#assets.objects.forEach(this.#advanceParticlesVisitor);
-        this.#activeScene?.objects2D.forEach(this.#advanceParticlesVisitor);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (!open[i].isPaused) open[i].objects2D.forEach(this.#advanceParticlesVisitor);
+        }
     }
 
-    /** Applies the queued ECS commands of the game world and of the active scene's world. */
+    /** Applies the queued ECS commands of the game world and of the worlds of the open scenes. */
     #playbackCommands(): void {
         if (this.#ecsWorld.commands.pending > 0) this.#ecsWorld.commands.playback();
-        const sceneWorld = this.#activeScene?.world;
-        if (sceneWorld && sceneWorld.commands.pending > 0) sceneWorld.commands.playback();
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            const commands = open[i].world.commands;
+            if (commands.pending > 0) commands.playback();
+        }
     }
 
-    /** Detects contacts among the game and active-scene objects and calls their collision listeners. */
+    /** Detects contacts among the objects of the game and of the open scenes and calls their collision listeners. */
     #dispatchCollisionEvents(): void {
-        const scene = this.#activeScene;
+        const open = this.#scenes.open;
         const collisions2D = this.#collisions2D;
         collisions2D.begin();
         this.#assets.objects.forEach(this.#addCollider2DVisitor);
-        scene?.objects2D.forEach(this.#addCollider2DVisitor);
+        for (let i = 0; i < open.length; i++) {
+            open[i].objects2D.forEach(
+                open[i].isPaused ? this.#holdContacts2DVisitor : this.#addCollider2DVisitor,
+            );
+        }
         collisions2D.update();
 
         if (this.#dimension === "2d") return;
@@ -2353,14 +2422,21 @@ export class BrioGame {
         collisions3D.begin();
         const objects3D = this.#assets.objects3d.list;
         for (let i = 0; i < objects3D.length; i++) collisions3D.add(objects3D[i]);
-        scene?.objects3D.forEach(this.#addCollider3DVisitor);
+        for (let i = 0; i < open.length; i++) {
+            open[i].objects3D.forEach(
+                open[i].isPaused ? this.#holdContacts3DVisitor : this.#addCollider3DVisitor,
+            );
+        }
         collisions3D.update();
     }
 
     /** Runs as many fixed steps as the accumulated time allows (at most `maxFixedSteps`). */
     #runFixedSteps(deltaTime: number): void {
-        const scene = this.#activeScene;
-        const sceneFixed = scene !== undefined && scene.hasFixedUpdate;
+        const open = this.#scenes.open;
+        let sceneFixed = false;
+        for (let i = 0; i < open.length; i++) {
+            if (open[i].hasFixedUpdate && !open[i].isPaused) sceneFixed = true;
+        }
         const fixedSystems = this.#systems.has("fixed");
         const physics = this.#hasBodies();
         this.#fixedRunning = false;
@@ -2378,7 +2454,7 @@ export class BrioGame {
         while (this.#fixedAccumulator >= step && steps < this.#maxFixedSteps) {
             if (this.#interpolate) this.#forEachInterpolable(this.#rememberPositionVisitor);
             this.#fixedCallback?.(this.#updater, step);
-            if (sceneFixed) scene.fixedStep(step);
+            for (let i = 0; i < open.length; i++) open[i].fixedStep(step);
             this.#updateAnimators(step, "fixed");
             this.#runSystems("fixed", step);
             // After the game code of the step, like Godot's physics after `_physics_process`
@@ -2392,37 +2468,44 @@ export class BrioGame {
         }
     }
 
-    /** Whether a rigid body is bound to the game world or to the active scene's world. */
+    /** Whether a rigid body is bound to the game world or to the world of a running scene. */
     #hasBodies(): boolean {
         if (this.#ecsWorld.storage.boundBodies > 0) return true;
-        const sceneWorld = this.#activeScene?.world;
-        return sceneWorld !== undefined && sceneWorld.storage.boundBodies > 0;
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (!open[i].isPaused && open[i].world.storage.boundBodies > 0) return true;
+        }
+        return false;
     }
 
-    /** Runs one physics step over the objects of the game and of the active scene (their `body` and colliders). */
+    /** Runs one physics step over the objects of the game and of the running scenes (their `body` and colliders). */
     #stepPhysics(step: number): void {
         const physics = this.#physics;
         physics.begin();
         this.#assets.objects.forEach(physics.add2D);
         const objects3D = this.#assets.objects3d.list;
         for (let i = 0; i < objects3D.length; i++) physics.add3D(objects3D[i]);
-        const scene = this.#activeScene;
-        if (scene) {
-            scene.objects2D.forEach(physics.add2D);
-            scene.objects3D.forEach(physics.add3D);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (open[i].isPaused) continue;
+            open[i].objects2D.forEach(physics.add2D);
+            open[i].objects3D.forEach(physics.add3D);
         }
         physics.run(step);
     }
 
-    /** Calls `visit` for every object of the game and of the active scene. */
+    /**
+     * Calls `visit` for every object of the game and of the open scenes. Those of a paused one count too: their last two
+     * transforms become the same, so they stand still.
+     */
     #forEachInterpolable(visit: (object: BrioObject2D | BrioObject3D) => void): void {
         this.#assets.objects.forEach(visit);
         const objects3D = this.#assets.objects3d.list;
         for (let i = 0; i < objects3D.length; i++) visit(objects3D[i]);
-        const scene = this.#activeScene;
-        if (scene) {
-            scene.objects2D.forEach(visit);
-            scene.objects3D.forEach(visit);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            open[i].objects2D.forEach(visit);
+            open[i].objects3D.forEach(visit);
         }
     }
 
@@ -2543,7 +2626,7 @@ export class BrioGame {
     }
 
     /**
-     * Composes the current frame (game content, then the active scene) onto the canvas without advancing the simulation.
+     * Composes the current frame (game content, then the open scenes) onto the canvas without advancing the simulation.
      * Called automatically by the `update()` loop; useful for rendering a paused game or for tests.
      *
      * @example
@@ -2566,7 +2649,16 @@ export class BrioGame {
         const sources = this.#frameSources;
         sources.length = 0;
         sources.push(this.#source);
-        if (this.#activeScene) sources.push(this.#activeScene.compositorSource);
+        this.#scenes.sort();
+        const open = this.#scenes.open;
+        const host = this.#scenes.base;
+        for (let i = 0; i < open.length; i++) {
+            const scene = open[i];
+            if (!scene.visible) continue;
+            const joins = scene.view === "active" && host !== undefined && host.visible;
+            scene.joinView(joins && host !== scene ? host : undefined);
+            sources.push(scene.compositorSource);
+        }
         const backend = this.#backend3D;
         if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
         const lod = this.#rendering.lod;
@@ -3025,15 +3117,12 @@ export class BrioGame {
     public removeScene(name: string): boolean {
         const scene = this.#scenes.get(name);
         if (!scene) return false;
-        if (scene === this.#activeScene) {
+        if (scene === this.#scenes.active) {
             throw this.#console.fatalError(
                 `Scene '${name}' is active and cannot be removed; activate another scene first.`,
             );
         }
-        if (this.#pendingScene === scene) this.#pendingScene = undefined;
-        this.#scenes.delete(name);
-        scene.destroy();
-        this.#library.release(scene);
+        this.#scenes.remove(scene);
         return true;
     }
 
@@ -3056,8 +3145,9 @@ export class BrioGame {
     public addScene(scene: BrioScene): this {
         // Narrows the scene world to the preset so "2d" scenes allocate no 3D buffer (ADR 0004).
         scene.useLayout({ transform2D: true, transform3D: this.#dimension !== "2d" });
-        this.#scenes.set(scene.name, scene);
-        if (!this.#activeScene && !this.#pendingScene) {
+        const active = this.#scenes.hasActive;
+        this.#scenes.add(scene);
+        if (!active) {
             this.setScene(scene.name);
         }
         return this;
@@ -3068,7 +3158,8 @@ export class BrioGame {
      * A scene without `preload()` / `load()` callbacks (or already loaded) is activated immediately. Otherwise
      * its assets are preloaded into the shared registries and its `load()` content is created first, after
      * every lifecycle stage queued before (`await game.ready()` resolves once the scene is active); the previous
-     * scene keeps running meanwhile.
+     * scene keeps running meanwhile. Every other open scene closes, and the scene loads on their way are given up.
+     * Called during a frame, a scene that is loaded takes over when the frame ends.
      *
      * @param name Target scene name
      * @returns This `BrioGame` instance
@@ -3084,29 +3175,13 @@ export class BrioGame {
         if (!nextScene) {
             throw this.#console.fatalError(`Scene '${name}' is not registered in BrioGame.`);
         }
-        if (nextScene.isLoaded) {
-            this.#pendingScene = undefined;
-            this.#activateScene(nextScene);
-            return this;
-        }
-        this.#pendingScene = nextScene;
-        this.#chainLifecycle(async () => {
-            const assets = nextScene.collectPreloadAssets();
-            if (assets.length > 0) {
-                await this.#preloadAssets(assets, nextScene, nextScene.loadOptions);
-            }
-            nextScene.mount(this.#assetLoaderParam());
-            this.#console.out("info", `Scene '${nextScene.name}' loaded.`);
-            // A later setScene() call wins over this one
-            if (this.#pendingScene !== nextScene) return;
-            this.#pendingScene = undefined;
-            this.#activateScene(nextScene);
-        });
+        const load = this.#scenes.switchTo(nextScene);
+        if (load) this.#chainLifecycle(() => this.#scenes.run(load));
         return this;
     }
 
-    /** Makes `scene` the active scene, pausing the previous one; mounts a scene without callbacks on first use. */
-    #activateScene(scene: BrioScene): void {
+    /** Runs the `load()` of a scene that did not run yet, and gives its cameras the random numbers of the game. */
+    #mountScene(scene: BrioScene): void {
         // Scenes without load() still get an initial state, so restart() works for hand-built scenes
         scene.mount(this.#assetLoaderParam());
         // Scene cameras shake with game.random too, so a fixed seed reproduces them (unless they have their own)
@@ -3116,12 +3191,6 @@ export class BrioGame {
         scene.cameras3D.forEach((camera) => {
             if (!camera.random) camera.random = this.#random;
         });
-        if (this.#activeScene && this.#activeScene !== scene) {
-            this.#activeScene.pause();
-        }
-        this.#activeScene = scene;
-        scene.resume();
-        this.#ui.sceneChanged();
     }
 
     /**
@@ -3151,9 +3220,6 @@ export class BrioGame {
         }
         const tileMaps: GameStateCapture["tileMaps"] = [];
         this.#assets.tileMaps.forEach((map) => tileMaps.push({ map, tiles: map.captureTiles() }));
-        const scene = this.#activeScene
-            ? { scene: this.#activeScene, state: this.#activeScene.captureState() }
-            : undefined;
         return {
             bytes: BrioSerializer.captureSnapshot(this.#ecsWorld),
             objects2D,
@@ -3161,7 +3227,7 @@ export class BrioGame {
             parts3D,
             random: this.#random.state,
             audio: this.#spatialAudio.captureState(),
-            scene,
+            scenes: this.#scenes.captureState(),
             tileMaps,
         };
     }
@@ -3169,22 +3235,15 @@ export class BrioGame {
     /**
      * Restores ECS bytes and re-adopts every captured object handle. Objects registered after the capture
      * are detached and unregistered; objects destroyed after the capture are registered again.
-     * With `includeScene`, the scene active at capture time is reactivated and restored as well.
+     * With `includeScenes`, the scenes open at capture time are opened again and restored as well.
      */
-    #restoreState(state: GameStateCapture, includeScene: boolean = true): void {
+    #restoreState(state: GameStateCapture, includeScenes: boolean = true): void {
         this.#random.state = state.random;
         this.#fixedAccumulator = 0;
         // Contacts restart from scratch: objects that overlap after the restore report a fresh "enter"
         this.#collisions2D.clear();
         this.#collisions3D.clear();
-        if (includeScene && state.scene) {
-            const { scene, state: sceneState } = state.scene;
-            if (this.#scenes.get(scene.name) === scene) {
-                this.#pendingScene = undefined;
-                this.#activateScene(scene);
-                scene.restoreState(sceneState);
-            }
-        }
+        if (includeScenes) this.#scenes.restoreState(state.scenes);
 
         const captured2D = new Set<BrioObject2D>();
         for (const entry of state.objects2D) captured2D.add(entry.object);
@@ -3293,18 +3352,22 @@ export class BrioGame {
             world: persistWorld(capture, sections),
             random: Array.from(capture.random),
             audio,
-            ...(capture.scene
-                ? {
-                      scene: {
-                          name: capture.scene.scene.name,
-                          world: persistWorld(capture.scene.state, sections),
-                      },
-                  }
-                : {}),
         };
+        const active = capture.scenes.active;
+        for (const entry of capture.scenes.scenes) {
+            const scene: PersistedScene = {
+                name: entry.scene.name,
+                world: persistWorld(entry.state, sections),
+                ...(entry.paused ? { paused: true } : {}),
+            };
+            if (entry.scene === active) state.scene = scene;
+            else (state.scenes ??= []).push(scene);
+        }
         const references: GameSaveReferences = {
             game: referencesOf(capture),
-            scene: capture.scene ? referencesOf(capture.scene.state) : undefined,
+            scenes: new Map(
+                capture.scenes.scenes.map(({ scene, state }) => [scene.name, referencesOf(state)]),
+            ),
         };
         return { state, references };
     }
@@ -3323,9 +3386,9 @@ export class BrioGame {
             BrioSerializer.validateSnapshot(target, resolved.bytes);
         };
         check(state.world, this.#ecsWorld);
-        if (state.scene) {
-            const scene = this.#scenes.get(state.scene.name);
-            if (scene) check(state.scene.world, scene.world);
+        for (const saved of persistedScenes(state)) {
+            const scene = this.#scenes.get(saved.name);
+            if (scene) check(saved.world, scene.world);
         }
         if (!Array.isArray(state.random) || state.random.length !== 4) {
             throw new Error("Save data is malformed: the random state is not 4 words.");
@@ -3349,17 +3412,18 @@ export class BrioGame {
             withReferences(this.#worldLookup(), refs?.game),
             warnings,
         );
-        let scene: GameStateCapture["scene"];
-        const active = this.#activeScene;
-        if (state.scene && active && active.name === state.scene.name) {
-            const sceneLookup = withReferences(active.persistenceLookup(), refs?.scene);
-            const sceneWorld = resolveWorld(state.scene.world, sections, sceneLookup, warnings);
-            scene = { scene: active, state: sceneWorld };
+        const scenes: Array<BrioSceneSetState["scenes"][number]> = [];
+        for (const saved of persistedScenes(state)) {
+            const scene = this.#scenes.get(saved.name);
+            if (!scene || !this.#scenes.isOpen(saved.name)) continue;
+            const lookup = withReferences(scene.persistenceLookup(), refs?.scenes.get(saved.name));
+            const sceneWorld = resolveWorld(saved.world, sections, lookup, warnings);
+            scenes.push({ scene, paused: saved.paused === true, state: sceneWorld });
         }
 
         // Sounds follow the objects they were attached to, wherever those were registered
         const gameLookup = this.#worldLookup();
-        const sceneLookup = active?.persistenceLookup();
+        const lookups = [gameLookup, ...scenes.map((entry) => entry.scene.persistenceLookup())];
         const audio: BrioAudioEmitterState[] = [];
         for (const emitter of state.audio) {
             const clip = this.#assets.audios.get(emitter.audio);
@@ -3367,13 +3431,11 @@ export class BrioGame {
                 warnings.push(`Sound '${emitter.audio}' is not loaded; it does not resume.`);
                 continue;
             }
-            const target =
-                emitter.target === undefined
-                    ? undefined
-                    : (gameLookup.object2D(emitter.target) ??
-                      gameLookup.object3D(emitter.target) ??
-                      sceneLookup?.object2D(emitter.target) ??
-                      sceneLookup?.object3D(emitter.target));
+            let target: BrioObject2D | BrioObject3D | undefined;
+            for (const lookup of lookups) {
+                if (emitter.target === undefined || target) break;
+                target = lookup.object2D(emitter.target) ?? lookup.object3D(emitter.target);
+            }
             audio.push({
                 audio: clip,
                 target,
@@ -3393,14 +3455,17 @@ export class BrioGame {
                 tileMaps: [...world.tileMaps],
                 random: Uint32Array.from(state.random),
                 audio,
-                scene,
+                scenes: {
+                    active: scenes.find((entry) => entry.scene.name === state.scene?.name)?.scene,
+                    scenes,
+                },
             },
             true,
         );
     }
 
     /**
-     * Spatial queries over the colliders of the game and of the active scene: raycasts, overlap tests and shape
+     * Spatial queries over the colliders of the game and of the open scenes: raycasts, overlap tests and shape
      * casts in 2D and 3D, filtered by collision groups (see `BrioPhysics`).
      *
      * @example
@@ -3411,21 +3476,23 @@ export class BrioGame {
     public get physics(): BrioPhysics {
         if (!this.#queries) {
             const game = this;
-            const scene = (): BrioScene | undefined => this.#activeScene;
             this.#queries = new BrioPhysics({
                 forEachObject2D: (visit) => {
                     this.#assets.objects.forEach(visit);
-                    scene()?.objects2D.forEach(visit);
+                    for (const scene of this.#scenes.open) scene.objects2D.forEach(visit);
                 },
                 forEachObject3D: (visit) => {
                     const objects3D = this.#assets.objects3d.list;
                     for (let i = 0; i < objects3D.length; i++) visit(objects3D[i]);
-                    scene()?.objects3D.forEach(visit);
+                    for (const scene of this.#scenes.open) scene.objects3D.forEach(visit);
                 },
                 mesh: (name) => this.#assets.meshes.get(name),
                 camera3D: () => {
-                    const source = this.#activeScene?.compositorSource;
-                    if (source && source.cameras3D.length > 0) return source.cameras3D[0];
+                    // A menu over the level usually has no camera of its own
+                    const own =
+                        this.#scenes.active?.compositorSource.cameras3D.at(0) ??
+                        this.#scenes.base?.compositorSource.cameras3D.at(0);
+                    if (own) return own;
                     const cameras3D = this.#assets.cameras3D.list;
                     return cameras3D.length > 0 ? cameras3D[0] : undefined;
                 },
@@ -3480,13 +3547,16 @@ export class BrioGame {
                 check: (state, sections) => this.#checkPersisted(state, sections),
                 restore: (state, sections, references, warnings) =>
                     this.#restorePersisted(state, sections, references, warnings),
-                sceneName: () => this.#activeScene?.name,
+                sceneName: () => this.#scenes.base?.name,
                 switchScene: async (name) => {
                     if (!this.#scenes.get(name)) return false;
                     this.setScene(name);
                     await this.ready();
-                    return this.#activeScene?.name === name;
+                    return this.#scenes.active?.name === name;
                 },
+                openScene: async (name) =>
+                    this.#scenes.has(name) &&
+                    (await this.#scenes.load(name, { mode: "additive" }).done),
             });
         }
         return this.#saves;
@@ -3646,6 +3716,7 @@ export class BrioGame {
      * ```
      */
     public end(): void {
+        this.#scenes.end();
         // Disabling logs to prevent error messages during teardown
         this.#console.enabled = false;
 
@@ -3745,7 +3816,7 @@ export class BrioGame {
      */
     public restart(): void {
         if (this.#initialState) this.#restoreState(this.#initialState, false);
-        this.#activeScene?.restart();
+        this.#scenes.restart();
         this.#deltaTimePreviousTime = 0;
     }
 
@@ -4091,7 +4162,14 @@ export class BrioGame {
 /** Live objects of a save made in this page session (see `SaveReferences`). */
 interface GameSaveReferences {
     game: WorldReferences;
-    scene: WorldReferences | undefined;
+    /** By scene name. */
+    scenes: ReadonlyMap<string, WorldReferences>;
+}
+
+/** Camera that hears for a scene: its first 3D one, or its first 2D one. */
+function cameraOf(source: CompositorSource | undefined): BrioCamera3D | BrioCamera2D | undefined {
+    if (!source) return undefined;
+    return source.cameras3D.length > 0 ? source.cameras3D[0] : source.cameras2D[0];
 }
 
 /** Objects of a captured world by name. */

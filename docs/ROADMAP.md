@@ -62,7 +62,7 @@ Last updated: 2026-12-31 (v0.6.0).
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
 - Joints between bodies.
-- Scene manager and scene transitions.
+- Scene transitions.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
@@ -72,6 +72,7 @@ Last updated: 2026-12-31 (v0.6.0).
 
 The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
+- Several scenes at once (`game.scenes`): additive loads, unloads, pause menus over a level.
 - Asset loading with progress by bytes, retries, placeholders and reference counts (`game.loading`, `game.loadAssets()`).
 - Render scale and dynamic resolution for 3D passes, integer scaling and pixel snapping for pixel art.
 - Level meshes, capsules and turned boxes as 3D colliders (`object.addMeshCollider()`, `collision.oriented`).
