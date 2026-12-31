@@ -74,6 +74,8 @@ export class BrioMouse {
     readonly #pressedEdges = new Set<number>();
     /** Buttons that went up since the last `endFrame()`. */
     readonly #releasedEdges = new Set<number>();
+    /** Buttons whose press landed on a canvas widget: they read as up until they are pressed again. */
+    readonly #claimed = new Set<number>();
 
     #inputListener?: BrioInputListener;
     readonly #onMouseMove: (e: MouseEvent) => void;
@@ -86,6 +88,7 @@ export class BrioMouse {
     readonly #onPointerLockChange: () => void;
     readonly #onPointerLockError: () => void;
     readonly #releaseHeld: (value: boolean, button: number) => void;
+    readonly #dropClaim: (button: number) => void;
 
     /**
      * Creates a new `BrioMouse` controller bound to `target` (typically the game's `HTMLCanvasElement` or `window`)
@@ -163,6 +166,10 @@ export class BrioMouse {
                 this.#currentButtons.set(button, false);
                 this.#releasedEdges.add(button);
             }
+        };
+
+        this.#dropClaim = (button: number) => {
+            if (!this.isHeld(button)) this.#claimed.delete(button);
         };
 
         this.attach();
@@ -345,7 +352,7 @@ export class BrioMouse {
      */
     public isDown(button: MouseButton = "left"): boolean {
         const idx = BUTTON_INDEX_MAP[button];
-        return this.#currentButtons.get(idx) === true;
+        return this.#currentButtons.get(idx) === true && !this.#claimed.has(idx);
     }
 
     /**
@@ -362,7 +369,8 @@ export class BrioMouse {
      * ```
      */
     public isPressed(button: MouseButton = "left"): boolean {
-        return this.#pressedEdges.has(BUTTON_INDEX_MAP[button]);
+        const idx = BUTTON_INDEX_MAP[button];
+        return this.#pressedEdges.has(idx) && !this.#claimed.has(idx);
     }
 
     /**
@@ -377,7 +385,8 @@ export class BrioMouse {
      * ```
      */
     public isUp(button: MouseButton = "left"): boolean {
-        return this.#releasedEdges.has(BUTTON_INDEX_MAP[button]);
+        const idx = BUTTON_INDEX_MAP[button];
+        return this.#releasedEdges.has(idx) && !this.#claimed.has(idx);
     }
 
     /**
@@ -407,6 +416,21 @@ export class BrioMouse {
         this.#releasedEdges.clear();
         this.#delta.set(0, 0);
         this.#wheelDelta = 0;
+        if (this.#claimed.size > 0) this.#claimed.forEach(this.#dropClaim);
+    }
+
+    /**
+     * Hides the current press of `button` from the game: it landed on a canvas widget.
+     *
+     * @internal
+     */
+    public claim(button: number): void {
+        this.#claimed.add(button);
+    }
+
+    /** Whether `button` is held, claimed or not. @internal */
+    public isHeld(button: number): boolean {
+        return this.#currentButtons.get(button) === true;
     }
 
     /**
@@ -538,7 +562,10 @@ export class BrioMouse {
     #button(button: number, down: boolean): void {
         this.#inputListener?.({ device: "mouse", type: down ? "down" : "up", button });
         if (down) {
-            if (this.#currentButtons.get(button) !== true) this.#pressedEdges.add(button);
+            if (this.#currentButtons.get(button) !== true) {
+                this.#pressedEdges.add(button);
+                this.#claimed.delete(button);
+            }
             this.#currentButtons.set(button, true);
         } else {
             if (this.#currentButtons.get(button) === true) this.#releasedEdges.add(button);

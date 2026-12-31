@@ -822,6 +822,7 @@ export class BrioGame {
         activeScene: () => this.#scenes.active,
         openScenes: () => this.#scenes.open,
         recordRequest: (name, payload) => this.#input.recordRequest(name, payload),
+        listenToPointers: (sink) => (this.#input.pointerSink = sink),
     });
     // #endregion - INPUT-LOGIC
 
@@ -2369,7 +2370,7 @@ export class BrioGame {
         this.#input.beginFrame(rawDeltaTime);
         this.#gamepadInstance?.poll();
         // Interface requests queued before this frame (replayed ones included) run before any game code
-        this.#ui.beginFrame();
+        this.#ui.beginFrame(rawDeltaTime);
         this.#timer.update(deltaTime);
         this.#time += deltaTime;
         this.#compositor.time = this.#time;
@@ -2733,6 +2734,7 @@ export class BrioGame {
      */
     public renderFrame(): void {
         if (!this.ctx) return;
+        this.#ui.layoutSurfaces();
         this.#applyBaseTransform();
 
         const renderConfig = this.#debugger.render;

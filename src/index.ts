@@ -81,6 +81,15 @@ import {
 } from "./ui/BrioVirtualControls";
 import { BrioVirtualInput as VirtualInput } from "./input/BrioVirtualInput";
 import { BrioDialogue as Dialogue } from "./ui/BrioDialogue";
+import { BrioUICanvas as UICanvas } from "./ui/widgets/BrioUICanvas";
+import { BrioUIGroup as UIGroup } from "./ui/widgets/BrioUIGroup";
+import { BrioUIPanel as UIPanel } from "./ui/widgets/BrioUIPanel";
+import { BrioUILabel as UILabel } from "./ui/widgets/BrioUILabel";
+import { BrioUIImage as UIImage } from "./ui/widgets/BrioUIImage";
+import { BrioUIButton as UIButton } from "./ui/widgets/BrioUIButton";
+import { BrioUIProgressBar as UIProgressBar } from "./ui/widgets/BrioUIProgressBar";
+import { BrioUISlider as UISlider } from "./ui/widgets/BrioUISlider";
+import { BrioUIWidget as UIWidget } from "./ui/widgets/BrioUIWidget";
 import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
 import { BrioSceneLoad as SceneLoad } from "./game/BrioSceneLoad";
 import { BrioSceneTransition as SceneTransition } from "./game/BrioSceneTransition";
@@ -259,7 +268,27 @@ export type {
     BrioStateStoreOptions,
     BrioStateListener,
     BrioStateFrameListener,
+    BrioStateBinding,
 } from "./ui/BrioStateStore";
+export type { BrioUICanvasOptions } from "./ui/widgets/BrioUICanvas";
+export type { BrioUIGroupOptions, BrioUILayout } from "./ui/widgets/BrioUIGroup";
+export type { BrioUIPanelOptions } from "./ui/widgets/BrioUIPanel";
+export type { BrioUILabelOptions } from "./ui/widgets/BrioUILabel";
+export type { BrioUIImageOptions } from "./ui/widgets/BrioUIImage";
+export type { BrioUIButtonOptions } from "./ui/widgets/BrioUIButton";
+export type { BrioUIProgressBarOptions } from "./ui/widgets/BrioUIProgressBar";
+export type { BrioUISliderOptions } from "./ui/widgets/BrioUISlider";
+export type { BrioUIAnchor, BrioUISize, BrioUIWidgetOptions } from "./ui/widgets/BrioUIWidget";
+export type {
+    BrioUIBoxStyle,
+    BrioUIButtonStyle,
+    BrioUIProgressBarStyle,
+    BrioUISides,
+    BrioUISliderStyle,
+    BrioUITextStyle,
+    BrioUITheme,
+    BrioUIThemeOptions,
+} from "./ui/widgets/BrioUITheme";
 export type { LightingEnvironment } from "./rendering/lighting";
 export type { BrioRandomSeed } from "./math/BrioRandom";
 export type { BrioSpringOptions } from "./math/BrioSpring";
@@ -615,6 +644,15 @@ export {
     SceneTransition as BrioSceneTransition,
     SceneManager as BrioSceneManager,
     Dialogue as BrioDialogue,
+    UICanvas as BrioUICanvas,
+    UIGroup as BrioUIGroup,
+    UIPanel as BrioUIPanel,
+    UILabel as BrioUILabel,
+    UIImage as BrioUIImage,
+    UIButton as BrioUIButton,
+    UIProgressBar as BrioUIProgressBar,
+    UISlider as BrioUISlider,
+    UIWidget as BrioUIWidget,
     TextReveal as BrioTextReveal,
     parseTextMarkup,
     Light as BrioLight,
@@ -748,6 +786,15 @@ const Brio = {
     SceneTransition,
     SceneManager,
     Dialogue,
+    UICanvas,
+    UIGroup,
+    UIPanel,
+    UILabel,
+    UIImage,
+    UIButton,
+    UIProgressBar,
+    UISlider,
+    UIWidget,
     TextReveal,
     parseTextMarkup,
     Light,
