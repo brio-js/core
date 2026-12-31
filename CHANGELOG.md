@@ -19,6 +19,9 @@ While the major version is `0`, minor releases may include breaking changes.
 - Example `3d-shader-lab`: a shader editor for GLSL and WGSL.
 - **Vertex colors** (R-03): `mesh.setColors()` gives each vertex a color that multiplies the material, and glTF models bring
   theirs (`COLOR_0`), which `model.toGLB()` writes too. WebGPU and WebGL2; `Canvas2DBackend` ignores them.
+- **Toon shading** (R-03): `shading: "toon"` lights a material in plain steps, `toonSteps` of them, for a cartoon look. The
+  borders are smooth, and shadows, maps and custom shaders work as with the other modes. WebGPU and WebGL2;
+  `Canvas2DBackend` and `model.toGLB()` treat it as `"lambert"`.
 - **Meshes that change** (R-02): after writing into `positions`, `normals`, `uvs` or `colors`, call
   `mesh.markAttributeDirty(attribute, start, count)`, and the next draw shows it. `mesh.computeNormals()` makes the normals
   again. For water, cloth and deformed ground.

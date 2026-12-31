@@ -56,6 +56,8 @@ import {
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
+    FEATURE_TOON,
+    secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
@@ -185,6 +187,7 @@ export function buildShaderSources(
     if (features & FEATURE_FLAT) defines.push("#define FLAT_SHADED");
     if (features & FEATURE_ALPHA_TEST) defines.push("#define USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.push("#define STANDARD_SHADING");
+    if (features & FEATURE_TOON) defines.push("#define TOON_SHADING");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
@@ -579,6 +582,15 @@ vec3 environmentBRDF(vec3 f0, float roughness, float NoV) {
 #endif
 #endif
 
+#ifdef TOON_SHADING
+// Light in plain steps from 0 to 1. edge is the change of light from pixel to pixel, which smooths the border
+float toonLight(float light, float steps, float edge) {
+    float level = light * steps;
+    float border = clamp(edge * steps, 1e-4, 1.0);
+    return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
+}
+#endif
+
 #ifdef USE_SHADOW
 // Fraction of light reaching this fragment from the shadow-casting light: 3x3 percentage-closer filtering on top of
 // the hardware 2x2 comparison (LINEAR + COMPARE_REF_TO_TEXTURE), so edges stay soft
@@ -686,6 +698,10 @@ void main() {
     vec3 emissive = uEmissive;
     float surfaceRoughness = uRoughnessMetalness.x;
     float surfaceMetalness = uRoughnessMetalness.y;
+#ifdef TOON_SHADING
+    float toonSteps = surfaceMetalness;
+    surfaceMetalness = 0.0;
+#endif
     float occlusion = 1.0;
 #ifdef USE_DETAIL_MAPS
     // The shadow map is read along the normal of the mesh: relief has no place in it
@@ -754,10 +770,16 @@ void main() {
     color = lit;
 #else
     vec3 irradiance = ambient;
+#ifdef TOON_SHADING
+    float toonEdge = length(fwidth(normal));
+#define DIFFUSE(light) toonLight(light, toonSteps, toonEdge)
+#else
+#define DIFFUSE(light) (light)
+#endif
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
         float visibility = i == shadowLight ? shadow : 1.0;
-        irradiance += uDirLightColor[i].rgb * (max(dot(normal, uDirLightDirection[i].xyz), 0.0) * visibility);
+        irradiance += uDirLightColor[i].rgb * (DIFFUSE(max(dot(normal, uDirLightDirection[i].xyz), 0.0)) * visibility);
     }
     for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         int i = int(uLightSet[k >> 2][k & 3]);
@@ -765,7 +787,7 @@ void main() {
         vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        float lambert = max(dot(normal, toLight), 0.0);
+        float lambert = DIFFUSE(max(dot(normal, toLight), 0.0));
         irradiance += uPunctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
     color *= irradiance;
@@ -873,6 +895,7 @@ interface ProgramInfo {
     alphaCutoff: number;
     /** Last `uRoughnessMetalness`. */
     roughness: number;
+    /** Last `secondSurfaceParameter()`. */
     metalness: number;
     /** Last `uDetail`. */
     normalScale: number;
@@ -2780,12 +2803,13 @@ export class WebGL2Backend implements RenderBackend {
             this.#uploadEmissive(gl, info, material);
         }
         if (
-            (features & FEATURE_STANDARD) !== 0 &&
-            (info.roughness !== material.roughness || info.metalness !== material.metalness)
+            (features & (FEATURE_STANDARD | FEATURE_TOON)) !== 0 &&
+            (info.roughness !== material.roughness ||
+                info.metalness !== secondSurfaceParameter(material))
         ) {
-            gl.uniform2f(info.uRoughnessMetalness, material.roughness, material.metalness);
             info.roughness = material.roughness;
-            info.metalness = material.metalness;
+            info.metalness = secondSurfaceParameter(material);
+            gl.uniform2f(info.uRoughnessMetalness, info.roughness, info.metalness);
         }
         if (
             (features & FEATURE_LIT) !== 0 &&

@@ -16,11 +16,12 @@ export type ShaderParameterValue = number | readonly number[] | CSSColor;
  * - `"lambert"`: Lambertian diffuse shading with interpolated vertex normals (smooth look).
  *
  * Every lit mode receives all the lights of the pass. `Canvas2DBackend` shades one color per triangle in every mode
- * and treats `"standard"` like `"lambert"`.
+ * and treats `"standard"` and `"toon"` like `"lambert"`.
  * - `"standard"`: Physically based metallic-roughness shading (GGX specular highlights, Fresnel and reflections of
  *   the hemisphere sky), configured by `roughness` and `metalness` like glTF materials.
+ * - `"toon"`: Cartoon look, whose light falls in `toonSteps` plain steps instead of a gradient.
  */
-export type MaterialShadingMode = "unlit" | "flat" | "lambert" | "standard";
+export type MaterialShadingMode = "unlit" | "flat" | "lambert" | "standard" | "toon";
 
 /**
  * Configuration options for creating a `BrioMaterial`.
@@ -47,6 +48,8 @@ export interface BrioMaterialOptions {
     roughness?: number;
     /** Metalness of `"standard"` shading in `[0, 1]`: `1` tints reflections with `color` (defaults to `0`). */
     metalness?: number;
+    /** Steps of light of `"toon"` shading, from `2` to `16`, with the dark one (defaults to `3`). */
+    toonSteps?: number;
     /**
      * How the alpha of the texture is used (defaults to `"mask"` with an `alphaCutoff`, `"opaque"` without). `"mask"`
      * without an `alphaCutoff` cuts at `0.5`.
@@ -85,7 +88,7 @@ export type MaterialAlphaMode = "opaque" | "mask" | "blend";
 
 /**
  * Defines the surface appearance (`BrioMaterial`) of a 3D `BrioMesh`, specifying base `color`,
- * `shading` mode (`"unlit"`, `"flat"`, `"lambert"`, `"standard"` with `roughness` and `metalness`), `opacity`,
+ * `shading` mode (`"unlit"`, `"flat"`, `"lambert"`, `"toon"`, `"standard"` with `roughness` and `metalness`), `opacity`,
  * `wireframe`, optional `texture`, face culling (`doubleSided`), alpha testing (`alphaCutoff`), `emissive` light,
  * and optional custom shader hooks (`shader` and `parameters`). `normalMap`, `metallicRoughnessMap`, `occlusionMap` and
  * `emissiveMap` add detail on the GPU backends; `Canvas2DBackend` ignores every texture.
@@ -146,6 +149,7 @@ export class BrioMaterial {
     #opacity: number = 0;
     #alphaCutoff: number = 0;
     #roughness: number = 0;
+    #toonSteps: number = 3;
     #metalness: number = 0;
     /** Light emitted by the surface (`"#000000"` for none). */
     public emissive: CSSColor;
@@ -176,6 +180,7 @@ export class BrioMaterial {
         this.#alphaCutoff = clamp(options.alphaCutoff ?? 0, 0, 1);
         this.#roughness = clamp(options.roughness ?? 0.5, 0, 1);
         this.#metalness = clamp(options.metalness ?? 0, 0, 1);
+        this.toonSteps = options.toonSteps ?? 3;
         this.normalMap = options.normalMap;
         this.normalScale = options.normalScale ?? 1;
         this.metallicRoughnessMap = options.metallicRoughnessMap;
@@ -226,6 +231,21 @@ export class BrioMaterial {
     }
     public set metalness(value: number) {
         this.#metalness = clamp(value, 0, 1);
+    }
+
+    /**
+     * Steps of light of `"toon"` shading, with the dark one: a whole number from `2` to `16`.
+     *
+     * @example
+     * ```ts
+     * const paint = new BrioMaterial("mat_paint", { color: "#e94f37", shading: "toon", toonSteps: 2 });
+     * ```
+     */
+    public get toonSteps(): number {
+        return this.#toonSteps;
+    }
+    public set toonSteps(value: number) {
+        this.#toonSteps = clamp(Math.round(value), 2, 16);
     }
 
     /** Unique identifier of the material. */

@@ -852,7 +852,7 @@ function reshaped(mesh, move) {
 }
 
 /** Balls with morph targets, mixed and changed after the first frame, and a skinned tube that swells while it bends. */
-function morphs(weights) {
+function morphs() {
     const tube = boundTube("swollen");
     tube.primaryMesh.setMorphTargets([
         tube.primaryMesh.morphTargetTo(
@@ -885,7 +885,7 @@ function morphs(weights) {
         },
         load: () => {
             const objects = row.load();
-            objects.at(-1).setMorph("swell", weights);
+            objects.at(-1).setMorph("swell", 0.7);
             return [
                 ...objects,
                 place(new B.BrioObject3D("still", "mesh_ball", "mat"), -2.6, 0.9, 0),
@@ -894,8 +894,8 @@ function morphs(weights) {
             ];
         },
         then: (game) => {
-            game.gameObjects3D.get("wavy").setMorph("wavy", weights);
-            game.gameObjects3D.get("both").setMorph("wavy", weights).setMorph("tall", weights);
+            game.gameObjects3D.get("wavy").setMorph("wavy", 0.7);
+            game.gameObjects3D.get("both").setMorph("wavy", 0.7).setMorph("tall", 0.7);
         },
     };
 }
@@ -906,6 +906,8 @@ export const scenes = {
     smooth: still({ material: { shading: "smooth" } }),
     flat: still({ material: { shading: "flat" } }),
     standard: still({ material: { shading: "standard", roughness: 0.35, metalness: 0.4 } }),
+    toon: still({ material: { shading: "toon" }, shadow: true, more: lamps }),
+    "toon-maps": still({ map: {}, material: { ...maps(), shading: "toon", toonSteps: 5 } }),
     emissive: still({
         material: { shading: "standard", emissive: "#3060ff", emissiveIntensity: 0.6 },
     }),
@@ -953,8 +955,7 @@ export const scenes = {
     "vertex-colors": vertexColors,
     waves: waves(false),
     "waves-late": waves(true),
-    morphs: morphs(0.7),
-    "morphs-still": morphs(0),
+    morphs: morphs(),
     instances,
     skinning,
     binding: binding(),

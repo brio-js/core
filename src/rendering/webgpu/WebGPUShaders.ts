@@ -12,6 +12,7 @@ import {
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
+    FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
@@ -270,6 +271,14 @@ fn environmentBRDF(f0: vec3f, roughness: f32, NoV: f32) -> vec3f {
 }
 #endif
 #endif
+#ifdef TOON_SHADING
+// Light in plain steps from 0 to 1 (see the GLSL twin)
+fn toonLight(light: f32, steps: f32, edge: f32) -> f32 {
+    let level = light * steps;
+    let border = clamp(edge * steps, 1e-4, 1.0);
+    return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
+}
+#endif
 #ifdef USE_SHADOW
 // 3x3 percentage-closer filtering on top of the hardware 2x2 comparison, so edges stay soft
 fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
@@ -394,6 +403,10 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     var emissive = material.emissive.rgb;
     var surfaceRoughness = material.surface.x;
     var surfaceMetalness = material.surface.y;
+#ifdef TOON_SHADING
+    let toonSteps = surfaceMetalness;
+    surfaceMetalness = 0.0;
+#endif
     var occlusion = 1.0;
 #ifdef USE_DETAIL_MAPS
     // The shadow map is read along the normal of the mesh: relief has no place in it
@@ -460,9 +473,16 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     color = lit;
 #else
     var irradiance = ambient;
+#ifdef TOON_SHADING
+    let toonEdge = length(fwidth(normal));
+#endif
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
-        irradiance += lights.dirColor[i].rgb * (max(dot(normal, lights.dirDirection[i].xyz), 0.0) * visibility);
+        var lambert = max(dot(normal, lights.dirDirection[i].xyz), 0.0);
+#ifdef TOON_SHADING
+        lambert = toonLight(lambert, toonSteps, toonEdge);
+#endif
+        irradiance += lights.dirColor[i].rgb * (lambert * visibility);
     }
     for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         let i = i32(material.lightSet[k >> 2u][k & 3]);
@@ -470,7 +490,11 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        irradiance += lights.punctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+        var lambert = max(dot(normal, toLight), 0.0);
+#ifdef TOON_SHADING
+        lambert = toonLight(lambert, toonSteps, toonEdge);
+#endif
+        irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
     color *= irradiance;
 #endif
@@ -795,6 +819,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_FLAT) defines.add("FLAT_SHADED");
     if (features & FEATURE_ALPHA_TEST) defines.add("USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
+    if (features & FEATURE_TOON) defines.add("TOON_SHADING");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");

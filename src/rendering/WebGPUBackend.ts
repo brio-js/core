@@ -42,6 +42,7 @@ import {
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
@@ -1014,7 +1015,7 @@ export class WebGPUBackend implements RenderBackend {
         packEmissive(block, 4, material, this.#colors);
         block[7] = material.alphaCutoff;
         block[8] = material.roughness;
-        block[9] = material.metalness;
+        block[9] = secondSurfaceParameter(material);
         // White as a normal leans to one side: without its map the relief is flat
         block[10] = this.#detailImage(state, material.normalMap, true) ? material.normalScale : 0;
         block[11] = material.occlusionStrength;

@@ -306,7 +306,7 @@ Done after v0.7.0: `colors`, `markAttributeDirty()`, `computeNormals()`, `create
 - The capsule and the torus are written here from their formulas, on one lattice function, and not adapted from three.js.
 - `boundingSphere` stays inside the compositor, which measures it again when positions change.
 
-#### R-03 Standard material maps and alpha blending `[~]` (vertex tangents and toon open)
+#### R-03 Standard material maps and alpha blending `[~]` (vertex tangents open)
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -318,7 +318,7 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
 
 Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0`
-came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02, and `"toon"` is open. Decisions:
+and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02. Decisions:
 - One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
   would make sixteen programs of each material program.
 - Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image
@@ -329,6 +329,10 @@ came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02, and `"toon
   material that are placed in different ways follow the first one, with a warning.
 - A glTF material without a metallic-roughness texture stays `"lambert"`: many files leave the factors out, whose default
   is a rough metal, which is dark without image-based lighting (R-05). The option `shading` overrides it.
+- `"toon"` has a number of steps instead of a ramp texture: it needs no image, no sampler and no uniform of its own (the
+  steps travel where `"standard"` has its metalness), and the borders can be smoothed by how fast the normal turns from pixel
+  to pixel. A ramp with colors of its own waits for the `light()` hook of R-04.
+- The light of a lamp still fades smoothly with the distance, and shadows keep their soft edge: only the angle has steps.
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 

@@ -25,8 +25,10 @@ export const FEATURE_DETAIL_MAPS = 512;
 export const FEATURE_PARTICLES = 1024;
 /** The mesh has a color per vertex, which multiplies the color of the material. */
 export const FEATURE_VERTEX_COLORS = 2048;
+/** Light falls in steps of brightness instead of a gradient (`"toon"`). */
+export const FEATURE_TOON = 4096;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 4096;
+export const FEATURE_KEY_SPAN = 8192;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on
@@ -44,20 +46,32 @@ export function materialFeatures(material: BrioMaterial, mapFeatures: number): n
     if (material.shading !== "unlit") features |= FEATURE_LIT;
     if (material.shading === "flat") features |= FEATURE_FLAT;
     if (material.shading === "standard") features |= FEATURE_STANDARD;
+    if (material.shading === "toon") features |= FEATURE_TOON;
     if (material.alphaCutoff > 0) features |= FEATURE_ALPHA_TEST;
     return features;
+}
+
+/**
+ * Second number of the surface parameters of a material: the metalness, or the steps of `"toon"` shading, which has none.
+ *
+ * @internal
+ */
+export function secondSurfaceParameter(material: BrioMaterial): number {
+    return material.shading === "toon" ? material.toonSteps : material.metalness;
 }
 
 /** Every feature combination a GPU backend can request, below `FEATURE_KEY_SPAN` (for validation tests). @internal */
 export const SHADER_FEATURE_COMBINATIONS: readonly number[] = (() => {
     const out: number[] = [0];
     for (let f = 1; f < FEATURE_KEY_SPAN; f++) {
-        // Flat shading, standard shading and shadows only exist on lit programs
+        // Flat, standard and toon shading and shadows only exist on lit programs
         if (
-            (f & (FEATURE_FLAT | FEATURE_STANDARD | FEATURE_SHADOW)) !== 0 &&
+            (f & (FEATURE_FLAT | FEATURE_STANDARD | FEATURE_TOON | FEATURE_SHADOW)) !== 0 &&
             (f & FEATURE_LIT) === 0
         )
             continue;
+        // A material has one shading
+        if ((f & FEATURE_TOON) !== 0 && (f & (FEATURE_FLAT | FEATURE_STANDARD)) !== 0) continue;
         // Particles are unlit images
         if ((f & FEATURE_PARTICLES) !== 0 && (f & ~FEATURE_MAP) !== FEATURE_PARTICLES) continue;
         // A premultiplied map is a kind of map

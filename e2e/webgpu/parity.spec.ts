@@ -11,6 +11,8 @@ const SCENES = [
     "smooth",
     "flat",
     "standard",
+    "toon",
+    "toon-maps",
     "emissive",
     "wireframe",
     "texture",
