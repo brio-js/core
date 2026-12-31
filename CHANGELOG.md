@@ -6,6 +6,11 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+Code written for 0.5 needs no change, unless it registers its own decoder for `KHR_lights_punctual`, which is now built
+in. `@brio-js/xr` needs 0.1.0-beta.3 or later with this version.
+
 ### Added
 
 - **Lights that follow objects** (part of R-12): `object.addLight(light)`, `removeLight()` and `object.lights`. The light
@@ -784,7 +789,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/brio-js/core/releases/tag/v0.4.0

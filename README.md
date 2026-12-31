@@ -111,7 +111,7 @@ Safari) and works with any bundler (Vite, esbuild, webpack, Rollup) or directly 
 
 ```html
 <script type="module">
-    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.5/dist/index.js";
+    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.6/dist/index.js";
 </script>
 ```
 
@@ -262,7 +262,7 @@ API reference with `npm run doc`.
 
 ## Status
 
-BrioJS is at **v0.5**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
+BrioJS is at **v0.6**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
 versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 
 | Area | Status |
@@ -272,15 +272,15 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | 2D layers, multi-viewport cameras, sprites, animations, 2D collisions and collision events | Stable |
 | WebGL2 3D renderer and Canvas2D fallback | Stable, with per-object frustum culling and context-loss recovery (tested in browsers); render contract v2 and render targets in v0.4 |
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |
-| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), next release; shapes, nine-slices and web fonts are planned |
+| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices and web fonts are planned |
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
-| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, next release; 3D emitters are planned |
+| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters are planned |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
 | Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3) |
 | glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5 |
 | Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3) |
 | WebGPU backend | Implemented and compared with WebGL2 pixel by pixel in Chromium with a software GPU; still to be measured on hardware and in Firefox and Safari |
-| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, next release |
+| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, since v0.6 |
 | Tools | Systems with frame phases, a profiler with a stats overlay, frame capture, and input injection, recording and replay (since v0.3) |
 | Storage | `state`, `session`, `local`, and IndexedDB in v0.2; per-game namespaces, OPFS files, file export and import, and quota handling since v0.3 |
 | Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets and the React package are planned |
