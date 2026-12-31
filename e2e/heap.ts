@@ -577,21 +577,23 @@ export async function engineBytesPerFrame(
                         if (typeof t.rotation !== "number") t.rotation.y += 0.01;
                     } else if (scenario !== "physics") t.position.x = (t.position.x + 1) % 600;
                 }
-                if (bars.length > 0) {
-                    frame++;
-                    for (let i = 0; i < bars.length; i++) {
-                        bars[i].value = (frame + i) % 100;
-                        bars[i].height = 6 + (frame % 3);
-                    }
-                }
                 if (scenario === "physics") {
                     query();
                     walk();
                 }
             };
+            // Not in move(): with more code there, V8 stops inlining the rotation getter of the 3D scenarios
+            const fillBars = () => {
+                frame++;
+                for (let i = 0; i < bars.length; i++) {
+                    bars[i].value = (frame + i) % 100;
+                    bars[i].height = 6 + (frame % 3);
+                }
+            };
+            const change = scenario === "widgets" ? fillBars : move;
             window.__run = (n) => {
                 for (let i = 0; i < n; i++) {
-                    move();
+                    change();
                     game.step(1 / 60);
                 }
             };

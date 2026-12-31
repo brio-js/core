@@ -17,14 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.8.0).
-
-## Done on `develop`
-
-The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
-
-- 2D lights and normal maps on sprites.
-- Canvas widgets: menus and HUDs drawn in the game, for the mouse, touch, the keyboard and gamepads.
+Last updated: 2026-12-31 (v0.9.0).
 
 ## Known issues
 
@@ -71,6 +64,13 @@ The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
+
+## Done in v0.9.0
+
+The details are under `[0.9.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- 2D lights and normal maps on sprites.
+- Canvas widgets: menus and HUDs drawn in the game, for the mouse, touch, the keyboard and gamepads.
 
 ## Done in v0.8.0
 

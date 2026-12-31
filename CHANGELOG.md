@@ -6,6 +6,10 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
+Code written for 0.8 needs no change. `@brio-js/xr` needs 0.1.0-beta.6 or later with this version.
+
 ### Added
 
 - **2D lights** (T-04): `BrioLight2D` is an object that lights the sprites, texts, shapes, particles, tile maps and raster
@@ -971,7 +975,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/brio-js/core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
