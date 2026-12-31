@@ -23,6 +23,8 @@ export interface ParityScene {
     size?: [number, number];
     /** `"3d"` by default. */
     dimension?: "3d" | "hybrid";
+    /** Pixels each pixel of the smaller image covers, for scenes with a render scale. */
+    reach?: number;
     preload: Parameters<BrioGame["preload"]>[0];
     load: (game: BrioGame) => ReturnType<Parameters<BrioGame["load"]>[0]>;
 }

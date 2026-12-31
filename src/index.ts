@@ -435,7 +435,9 @@ export type {
     RasterPlaneDraw,
     SpriteDraw,
     SpriteImage,
+    UpscaleFilter,
 } from "./rendering/contracts/RenderBackend";
+export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
 export type { SubmittedDraw, SubmittedInstances } from "./rendering/gpu/RenderSubmission";
 export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBatch";
 export type {

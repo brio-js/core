@@ -19,6 +19,14 @@ While the major version is `0`, minor releases may include breaking changes.
   triangles are sorted into a bounding volume hierarchy, so a query tests the few near it.
 - **Capsules and turned boxes** (P-04): the collider shape `"capsule"`, `collision.oriented` for boxes, spheres and capsules
   that turn with their object, and `game.physics.capsuleCast3D()`. `BrioCharacterBody3D` takes a capsule.
+- **Render scale** (Q-01): `game.rendering.renderScale` and `camera.renderScale` draw the 3D passes with fewer pixels, down to
+  a quarter per side, and enlarge them (`upscale`: `"linear"` or `"nearest"`). 2D layers, texts and the UI stay sharp.
+  `game.rendering.dynamicResolution` lowers the scale while frames take too long. WebGPU and WebGL2; `Canvas2DBackend`
+  draws at full resolution and says so once.
+- **Pixel art on any screen** (Q-01): `game.useFullScreen("integer")` gives every logical pixel a whole number of screen
+  pixels, and `camera2D.pixelSnap` draws the view and its objects at whole canvas pixels.
+- `game.useFullScreen(mode, element)` follows the size of an element instead of the window.
+- `renderStats.renderScale3D`.
 - **Models written as glTF** (A-10): `await model.toGLB()` gives the bytes of a `.glb` file with the nodes, meshes, materials
   and textures, skins, clips, lights and levels of detail of a model. Loading it gives the same data, with the events,
   `loop` and `duration` of clips too.

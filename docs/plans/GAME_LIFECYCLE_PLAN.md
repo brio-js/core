@@ -84,7 +84,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
-| WP-43 canvas scaling | DPR and `"fit"` done; integer scale and render scale open | Q-01 |
+| WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock done; controllers, follow, shake, render-target camera open | P-05 |
 | WP-45 input | Input map, injection and virtual controls done | U-02 for canvas-widget controls |
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
@@ -953,7 +953,7 @@ Done on 2026-12-31. Decisions:
 
 ### Track Q: resolution and image quality
 
-#### Q-01 Render scale and presentation `[ ]`
+#### Q-01 Render scale and presentation `[x]`
 
 P1, M. Depends on R-01. Design: WP-43 remainder and render study section 5.2. Stones: `game`, `rendering`, `cameras`.
 
@@ -963,6 +963,15 @@ P1, M. Depends on R-01. Design: WP-43 remainder and render study section 5.2. St
 - Optional dynamic resolution: the scale follows a frame-time target between two bounds. Off by default; excluded from deterministic replays.
 
 Accept: goldens at scale 0.5 for each filter; text stays at native resolution; input coordinates unchanged.
+
+Done on 2026-12-31. `RenderPassDescriptor.renderScale` and `upscale` (render contract), `WebGL2ScaledTarget` and `WebGPUScaledTarget`, `src/game/DynamicResolution.ts`, `BrioCamera2D.pixelSnap`, `useFullScreen("integer")` and `useFullScreen(mode, element)` with a `ResizeObserver`. Tests in `tests/rendering/RenderScale.test.ts`; golden frames of both filters and the "2D stays sharp" check in `e2e/render-scale.spec.ts`; three scenes compared between WebGL2 and WebGPU; the allocation scenario `scaled3d`. Decisions taken:
+
+- The smaller image belongs to the backend, not to a `BrioRenderTarget`: it holds encoded colors with the format and the samples of the canvas, so translucent objects blend as they do at full resolution and the same pipelines draw into both. R-06 replaces it with the HDR target.
+- It grows to the largest pass and stays, because dynamic resolution changes the scale often; only a part of it is drawn and enlarged.
+- Passes into a render target or a presentation target (XR) ignore the scale: their size is already the caller's choice.
+- `Canvas2DBackend` draws at full resolution and warns once: its cost is per triangle, not per pixel.
+- Dynamic resolution reads the time between frames, not GPU time, which few browsers report. A display with a fixed rate hides how much time is left, so the scale goes up by trying, and the wait before the next try doubles after each failure.
+- `pixelSnap` snaps to canvas pixels, not to logical ones, so a scaled-up game still scrolls smoothly. Children move with their topmost parent.
 
 #### Q-02 FSR 1 upscaling and sharpening `[ ]`
 

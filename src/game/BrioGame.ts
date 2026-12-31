@@ -1,5 +1,7 @@
 import { BrioTween, type BrioTweenEase } from "../animation/BrioTween";
 import { BrioSystemScheduler, type BrioSystemPhase } from "./BrioSystems";
+import { DynamicResolution, type BrioDynamicResolutionSettings } from "./DynamicResolution";
+import type { UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import { BrioSprite } from "../assets/BrioSprite";
 import { BrioModel } from "../assets/BrioModel";
 import { BrioMesh } from "../assets/BrioMesh";
@@ -158,12 +160,15 @@ export interface BrioGameConfig {
 }
 
 /**
- * How `game.useFullScreen()` adapts the game to the browser window:
+ * How `game.useFullScreen()` adapts the game to the browser window, or to an element:
  * - `"resize"`: the logical size becomes the window size (more world is visible on bigger windows);
  * - `"fit"`: the logical size is kept and the canvas is scaled uniformly to the largest size that fits the window
- *   (letterboxed), rendering at the displayed resolution so it stays sharp.
+ *   (letterboxed), rendering at the displayed resolution so it stays sharp;
+ * - `"integer"`: like `"fit"`, but every logical pixel covers a whole number of screen pixels, so pixel art keeps
+ *   pixels of one size. The canvas has exactly that many pixels, whatever `pixelRatio` says. A window smaller than
+ *   the game falls back to `"fit"`.
  */
-export type FullScreenMode = "resize" | "fit";
+export type FullScreenMode = "resize" | "fit" | "integer";
 
 /**
  * Lifecycle state machine stages of a `BrioGame` instance.
@@ -312,6 +317,32 @@ export interface CanvasRendering {
      * ```
      */
     layerCullDistances?: readonly number[];
+    /**
+     * Resolution of the 3D passes relative to the canvas: `0.25` to `1` (the default). They are drawn into a smaller
+     * image and enlarged, so `0.5` shades a quarter of the pixels; 2D layers, texts and the UI stay at full
+     * resolution. `BrioCamera3D.renderScale` multiplies it for one camera. Needs WebGPU or WebGL2: `Canvas2DBackend`
+     * draws at full resolution and says so once.
+     *
+     * @example
+     * ```ts
+     * game.rendering.renderScale = 0.25;
+     * game.rendering.upscale = "nearest"; // the blocky look of early 3D consoles
+     * ```
+     */
+    renderScale?: number;
+    /** How 3D passes at a lower resolution are enlarged (defaults to `"linear"`). */
+    upscale?: UpscaleFilter;
+    /**
+     * Lets the engine lower the resolution of the 3D passes while frames take too long, and raise it again when they
+     * do not. Off unless set. The chosen scale multiplies `renderScale`; `renderStats.renderScale3D` tells it. It
+     * changes only the image, so replays and `game.step()`, which ignores it, are not affected.
+     *
+     * @example
+     * ```ts
+     * game.rendering.dynamicResolution = { targetFrameTime: 16.7, minScale: 0.5 };
+     * ```
+     */
+    dynamicResolution?: BrioDynamicResolutionSettings;
 }
 
 /**
@@ -539,6 +570,10 @@ export class BrioGame {
     #maxPixelRatio: number = 2;
     /** CSS scale applied by `useFullScreen("fit")` (`1` otherwise). */
     #displayScale: number = 1;
+    /** Canvas pixels per logical pixel in the `"integer"` full screen mode, `0` in the others. */
+    #integerRatio: number = 0;
+    #sizeObserver: ResizeObserver | undefined;
+    readonly #dynamicResolution = new DynamicResolution();
     /** Window listener installed by `useFullScreen()` (removed by `end()` or by the next call). */
     #fullScreenListener?: () => void;
     // #endregion - CANVAS
@@ -1259,6 +1294,7 @@ export class BrioGame {
     /**
      * Canvas pixels per logical pixel actually used for rendering: the configured `pixelRatio` (or
      * `devicePixelRatio` capped at `maxPixelRatio` for `"auto"`) times the scale applied by `useFullScreen("fit")`.
+     * In the `"integer"` mode it is the whole number of canvas pixels per logical pixel.
      * Game logic, cameras, input and `game.width` / `game.height` always use logical pixels.
      *
      * @example
@@ -1268,7 +1304,7 @@ export class BrioGame {
      * ```
      */
     public get pixelRatio(): number {
-        return this.#basePixelRatio() * this.#displayScale;
+        return this.#integerRatio || this.#basePixelRatio() * this.#displayScale;
     }
     public set pixelRatio(value: number | "auto") {
         this.#pixelRatioSetting = value === "auto" ? "auto" : Math.max(0.25, value);
@@ -2008,6 +2044,11 @@ export class BrioGame {
                         ? Math.min(rawDeltaTime, this.#maxDeltaTime)
                         : rawDeltaTime;
 
+                const dynamicResolution = this.#rendering.dynamicResolution;
+                if (dynamicResolution) {
+                    this.#dynamicResolution.update(rawDeltaTime, dynamicResolution);
+                }
+
                 try {
                     this.#step(deltaTime, rawDeltaTime, callbackFn);
                 } catch (err) {
@@ -2596,6 +2637,9 @@ export class BrioGame {
         this.#compositor.lodBias = lod?.bias ?? 1;
         this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
         this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
+        const dynamic = this.#rendering.dynamicResolution ? this.#dynamicResolution.scale : 1;
+        this.#compositor.renderScale = (this.#rendering.renderScale ?? 1) * dynamic;
+        this.#compositor.upscale = this.#rendering.upscale ?? "linear";
 
         this.#compositor.renderFrame(
             this.ctx,
@@ -4044,31 +4088,44 @@ export class BrioGame {
     // -> GAME UTILITIES
 
     /**
-     * Adapts the game to the browser window now and on every window resize:
+     * Adapts the game to the browser window, or to `container`, now and on every change of its size:
      * - `"resize"` (the default): the logical size becomes `window.innerWidth x window.innerHeight`;
      * - `"fit"`: the logical size is kept and the canvas is scaled uniformly to the largest size that fits the
      *   window (center it with CSS on the container, e.g. `display: grid; place-items: center`). It renders at the
-     *   displayed resolution, so it stays sharp.
+     *   displayed resolution, so it stays sharp;
+     * - `"integer"`: like `"fit"`, with a whole number of screen pixels per logical pixel, for pixel art.
      *
      * Calling it again replaces the previous mode; `end()` removes the window listener.
      *
-     * @param mode How the game follows the window size
+     * @param mode How the game follows the size
+     * @param container Element to follow instead of the window, such as a panel of a page. Its size must come from
+     * the page, not from the canvas inside it
      * @example
      * ```ts
      * game.useFullScreen("fit"); // 640x360 game scaled to the window, letterboxed
      * ```
      */
-    public useFullScreen(mode: FullScreenMode = "resize"): void {
+    public useFullScreen(mode: FullScreenMode = "resize", container?: HTMLElement): void {
         this.#removeFullScreenListener();
         const apply = (): void => {
-            const windowWidth = window.innerWidth;
-            const windowHeight = window.innerHeight;
+            const windowWidth = container ? container.clientWidth : window.innerWidth;
+            const windowHeight = container ? container.clientHeight : window.innerHeight;
             if (windowWidth <= 0 || windowHeight <= 0) return;
-            if (mode === "fit") {
+            this.#integerRatio = 0;
+            if (mode !== "resize") {
                 this.#displayScale = Math.min(
                     windowWidth / this.#width,
                     windowHeight / this.#height,
                 );
+                if (mode === "integer") {
+                    const density = window.devicePixelRatio || 1;
+                    // Browsers round sizes: a hair under a whole number is that number
+                    const pixels = Math.floor(this.#displayScale * density + 1e-6);
+                    if (pixels >= 1) {
+                        this.#integerRatio = pixels;
+                        this.#displayScale = pixels / density;
+                    }
+                }
                 this.#applyCanvasSize();
             } else {
                 this.#displayScale = 1;
@@ -4077,10 +4134,17 @@ export class BrioGame {
         };
         apply();
         this.#fullScreenListener = apply;
+        // Also with a container: moving the window to another screen changes the pixel ratio, not the element
         window.addEventListener("resize", apply);
+        if (container && typeof ResizeObserver !== "undefined") {
+            this.#sizeObserver = new ResizeObserver(apply);
+            this.#sizeObserver.observe(container);
+        }
     }
 
     #removeFullScreenListener(): void {
+        this.#sizeObserver?.disconnect();
+        this.#sizeObserver = undefined;
         if (!this.#fullScreenListener) return;
         window.removeEventListener("resize", this.#fullScreenListener);
         this.#fullScreenListener = undefined;

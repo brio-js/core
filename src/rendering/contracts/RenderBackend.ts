@@ -88,7 +88,19 @@ export interface RenderCapabilities {
      * T-01). When `false`, the compositor draws sprites through the 2D canvas.
      */
     readonly sprites2D: boolean;
+    /** Whether passes with `RenderPassDescriptor.renderScale` below `1` draw fewer pixels (`false` when omitted). */
+    readonly renderScale?: boolean;
 }
+
+/** Smallest `RenderPassDescriptor.renderScale`. */
+export const MIN_RENDER_SCALE = 0.25;
+
+/**
+ * How a 3D pass drawn at a lower resolution is enlarged to its viewport:
+ * - `"linear"`: neighboring pixels are blended, which hides the lower resolution;
+ * - `"nearest"`: every pixel becomes a block, for a low-resolution look.
+ */
+export type UpscaleFilter = "linear" | "nearest";
 
 /** Image a sprite samples: a decoded image, a canvas or a bitmap. */
 export type SpriteImage = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
@@ -221,6 +233,14 @@ export interface RenderPassDescriptor {
      * `clearColor` is not used. Ignored by passes into a render target, and by backends of the per-object API.
      */
     keepColor?: boolean;
+    /**
+     * Resolution of the pass relative to its viewport, `MIN_RENDER_SCALE` to `1` (the default). Below `1` the pass is
+     * drawn into a smaller image and enlarged. Ignored by passes into a render target or a presentation target, whose
+     * size is the caller's choice.
+     */
+    renderScale?: number;
+    /** How a pass with a `renderScale` below `1` is enlarged (`"linear"` when omitted). */
+    upscale?: UpscaleFilter;
     /** View-projection matrix of the pass camera, shared by every draw of the pass (uploaded once per pass). */
     viewProjection: Mat4;
     /** Camera position, fog, tone mapping, exposure and shadow reuse of the pass. */

@@ -17,6 +17,7 @@ import type {
     RenderPassDescriptor,
     RasterPlaneDraw,
     SpriteDraw,
+    UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -45,6 +46,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
@@ -55,6 +57,7 @@ import {
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
+import { WebGPUScaledTarget } from "./webgpu/WebGPUScaledTarget";
 import { GpuArena } from "./webgpu/GpuArena";
 import { pushShaderParameters } from "./webgpu/ShaderParameters";
 import {
@@ -104,6 +107,7 @@ const WEBGPU_CAPABILITIES: RenderCapabilities = Object.freeze({
     customShaders: true,
     gpuTimer: false,
     maxColorAttachments: 4,
+    renderScale: true,
     floatRenderTargets: true,
     sprites2D: true,
 });
@@ -214,6 +218,8 @@ interface DeviceState {
     frameShadow: GPUTextureView | undefined;
     matrixGroup: GPUBindGroup | undefined;
     colorGroup: GPUBindGroup | undefined;
+    /** Smaller image of the passes with a `renderScale` below 1. */
+    scaled: WebGPUScaledTarget | undefined;
 }
 
 /**
@@ -273,6 +279,11 @@ export class WebGPUBackend implements RenderBackend {
     // Current pass
     #open: boolean = false;
     #target: BrioRenderTarget | undefined;
+    /** Whether the pass draws into the smaller image of `renderScale`, of `#reducedWidth x #reducedHeight` pixels. */
+    #reduced: boolean = false;
+    #reducedWidth: number = 0;
+    #reducedHeight: number = 0;
+    #upscale: UpscaleFilter = "linear";
     #targetWidth: number = 0;
     #targetHeight: number = 0;
     /** Pixel rectangle of the pass, clipped to its target. */
@@ -443,6 +454,7 @@ export class WebGPUBackend implements RenderBackend {
             color: undefined,
             colorView: undefined,
             depth: undefined,
+            scaled: undefined,
             depthView: undefined,
             width: 0,
             height: 0,
@@ -575,6 +587,13 @@ export class WebGPUBackend implements RenderBackend {
             target !== undefined,
         );
         this.#keepColor = pass.keepColor === true && !target;
+        const scale = pass.renderScale;
+        this.#reduced = !target && isReduced(scale);
+        this.#upscale = pass.upscale ?? "linear";
+        if (isReduced(scale)) {
+            this.#reducedWidth = scaledSize(this.#width, scale, width);
+            this.#reducedHeight = scaledSize(this.#height, scale, height);
+        }
 
         const data = this.#passData;
         packPassParameters(data, parameters, this.#colors);
@@ -664,7 +683,8 @@ export class WebGPUBackend implements RenderBackend {
         if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
         if (shadowPass) this.#encodeShadowPass(state, encoder, matrixOffset);
-        this.#encodePass(state, encoder, passTarget, target, clearOffset);
+        if (this.#reduced) this.#encodeReduced(state, encoder);
+        else this.#encodePass(state, encoder, passTarget, target, clearOffset);
         device.queue.submit([encoder.finish()]);
         if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
 
@@ -1125,6 +1145,66 @@ export class WebGPUBackend implements RenderBackend {
             this.#encodeDraws(state, pass, this.#draws, true);
         }
         pass.end();
+    }
+
+    /** Encodes the color pass into the smaller image, and the pass that enlarges it into the viewport. */
+    #encodeReduced(state: DeviceState, encoder: GPUCommandEncoder): void {
+        const width = this.#reducedWidth;
+        const height = this.#reducedHeight;
+        const scaled = (state.scaled ??= new WebGPUScaledTarget(
+            state.device,
+            this.#format,
+            DEPTH_FORMAT,
+            this.#sampleCount,
+        ));
+        scaled.reserve(width, height);
+        const { colorView, depthView, resolveView } = scaled;
+        if (!colorView || !depthView) return;
+        const keep = this.#keepColor;
+        const scene = encoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: colorView,
+                    resolveTarget: resolveView,
+                    clearValue: keep ? [0, 0, 0, 0] : this.#clearValue,
+                    loadOp: "clear",
+                    storeOp: resolveView ? "discard" : "store",
+                },
+            ],
+            depthStencilAttachment: {
+                view: depthView,
+                depthClearValue: 1,
+                depthLoadOp: "clear",
+                depthStoreOp: "discard",
+            },
+            timestampWrites: state.timer?.next(),
+        });
+        scene.setViewport(0, 0, width, height, 0, 1);
+        scene.setScissorRect(0, 0, width, height);
+        if (this.#draws.count > 0 && state.frameGroup) {
+            scene.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 2);
+            this.#encodeDraws(state, scene, this.#draws, true);
+        }
+        scene.end();
+
+        const view = this.#canvasView(state);
+        const multisampled = this.#sampleCount > 1 ? state.colorView : undefined;
+        const canvas = encoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: multisampled ?? view,
+                    resolveTarget: multisampled ? view : undefined,
+                    clearValue: [0, 0, 0, 0],
+                    loadOp: this.#canvasStale ? "clear" : "load",
+                    storeOp: "store",
+                },
+            ],
+            timestampWrites: state.timer?.next(),
+        });
+        canvas.setViewport(this.#x, this.#y, this.#width, this.#height, 0, 1);
+        canvas.setScissorRect(this.#x, this.#y, this.#width, this.#height);
+        scaled.draw(canvas, width, height, this.#upscale, keep);
+        canvas.end();
     }
 
     /** Encodes recorded draws, setting only what changed since the previous one. */

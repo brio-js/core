@@ -30,9 +30,11 @@ import {
     SHADOW_CAST,
     SHADOW_RECEIVE,
     type SpriteDraw,
+    type UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
 import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
+import { clampRenderScale } from "./gpu/SceneSize";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 import {
     buildLightingEnvironment,
@@ -187,6 +189,8 @@ export interface CompositorStats {
     composites: number;
     /** Raster planes (`BrioRasterPlane`) drawn in the last frame, on the GPU or the 2D canvas. */
     rasterPlanes: number;
+    /** Lowest render scale of the 3D passes of the last frame (`1` for full resolution). */
+    renderScale3D: number;
 }
 
 /**
@@ -376,6 +380,7 @@ export class BrioCompositor {
         gpuSprites2D: 0,
         spriteRuns2D: 0,
         rasterPlanes: 0,
+        renderScale3D: 1,
         composites: 0,
     };
     /** Material drawn in place of every 3D material by the `wireframe3D` debug view. */
@@ -406,6 +411,12 @@ export class BrioCompositor {
     public lodEnabled: boolean = true;
     /** Factor on the size of objects in level selection. */
     public lodBias: number = 1;
+    /** Resolution of every 3D pass, multiplied by `BrioCamera3D.renderScale`; set by `BrioGame`. */
+    public renderScale: number = 1;
+    /** How passes at a lower resolution are enlarged, unless the camera says otherwise. */
+    public upscale: UpscaleFilter = "linear";
+    /** Whether `#renderScaleOf()` has reported a backend without render scale. */
+    #warnedScale: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
     #hasLayerLimits: boolean = false;
@@ -618,6 +629,7 @@ export class BrioCompositor {
         stats.gpuSprites2D = 0;
         stats.spriteRuns2D = 0;
         stats.rasterPlanes = 0;
+        stats.renderScale3D = 1;
         stats.composites = 0;
         this.#spritesRefused = false;
         this.#debug = debug;
@@ -783,7 +795,7 @@ export class BrioCompositor {
                 this.#applyLayerView(
                     ctx,
                     camera,
-                    resolveLayerView(this.#view, camera, layer, vw, vh, gameScale),
+                    this.#resolveView(camera, layer, vx, vy, vw, vh, gameScale),
                     vw,
                     vh,
                     gameScale,
@@ -820,7 +832,7 @@ export class BrioCompositor {
         gameScale: number,
         cull: boolean,
     ): void {
-        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        const view = this.#resolveView(camera, layer, vx, vy, vw, vh, gameScale);
         const ratio = this.#pixelRatio;
         const sprites = this.#sprites;
         sprites.layerFilter = layer.filter;
@@ -857,6 +869,53 @@ export class BrioCompositor {
             ctx.restore();
         }
         sprites.layerFilter = undefined;
+    }
+
+    /**
+     * `resolveLayerView()` for a pass, moved by less than a canvas pixel when the camera snaps to them. Also tells the
+     * sprite renderer how fine the grid is that objects snap to.
+     */
+    #resolveView(
+        camera: BrioCamera2D,
+        layer: BrioLayer | undefined,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+    ): LayerView {
+        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        const sprites = this.#sprites;
+        const snap = camera.pixelSnap && camera.rotation === 0;
+        const ratio = this.#pixelRatio;
+        sprites.snapX = snap ? (view.scaleX / gameScale) * ratio : 0;
+        sprites.snapY = snap ? (view.scaleY / gameScale) * ratio : 0;
+        if (!snap) return view;
+        const stepX = 1 / (view.scaleX * ratio);
+        const stepY = 1 / (view.scaleY * ratio);
+        const x = (vx * ratio - Math.round(vx * ratio - view.x / stepX)) * stepX;
+        const y = (vy * ratio - Math.round(vy * ratio - view.y / stepY)) * stepY;
+        view.left += x - view.x;
+        view.right += x - view.x;
+        view.top += y - view.y;
+        view.bottom += y - view.y;
+        view.x = x;
+        view.y = y;
+        return view;
+    }
+
+    /** Resolution of the passes of `camera`; `1` where the backend cannot draw fewer pixels. */
+    #renderScaleOf(backend: RenderBackend, camera: BrioCamera3D): number {
+        const scale = clampRenderScale(this.renderScale * camera.renderScale);
+        if (scale === 1 || backend.capabilities.renderScale) return scale;
+        if (!this.#warnedScale) {
+            this.#warnedScale = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: the '${backend.backendType}' backend draws 3D at full resolution; renderScale needs WebGPU or WebGL2.`,
+            );
+        }
+        return 1;
     }
 
     /** Maps the world pixels of a layer (times `gameScale`, which objects apply themselves) to viewport pixels. */
@@ -1185,7 +1244,8 @@ export class BrioCompositor {
             return;
         }
 
-        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        // The picture starts at the corner of the viewport
+        const view = this.#resolveView(camera, layer, 0, 0, vw, vh, gameScale);
         const objects = layer.getSortedObjects();
         // The cache is a 2D canvas, which runs no shader, and shaders are often animated
         const live =
@@ -1386,11 +1446,12 @@ export class BrioCompositor {
             this.#viewIndex = c % SEPARATE_VIEWS;
             const pixels = camera.pixelCamera;
             if (pixels) {
+                const vx = pixels.viewport.x * width;
+                const vy = pixels.viewport.y * height;
                 const vw = pixels.viewport.width * width;
                 const vh = pixels.viewport.height * height;
-                const view = this.#view;
                 camera.matchPixels(
-                    resolveLayerView(view, pixels, undefined, vw, vh, this.#gameScale),
+                    this.#resolveView(pixels, undefined, vx, vy, vw, vh, this.#gameScale),
                     vw,
                     vh,
                 );
@@ -1495,6 +1556,10 @@ export class BrioCompositor {
             !camera.clearColor &&
             (camera.layerOrder !== undefined || camera.pixelCamera !== undefined);
         pass.viewProjection = viewProj;
+        const scale = this.#renderScaleOf(backend, camera);
+        pass.renderScale = scale;
+        pass.upscale = camera.upscale ?? this.upscale;
+        if (scale < this.#stats.renderScale3D) this.#stats.renderScale3D = scale;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;
         this.#passParameters(camera).reuseShadowMap = reuse;

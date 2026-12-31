@@ -170,6 +170,14 @@ _Avoid_: Framebuffer, Back Buffer (for this picture)
 An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`.
 _Avoid_: Framebuffer, Offscreen Canvas (for the engine object)
 
+**Render Scale (`camera.renderScale`)**:
+The resolution of a 3D pass relative to its viewport. A pass below `1` is drawn into a smaller image and enlarged (**Upscale Filter**); 2D content is not affected.
+_Avoid_: Resolution Scale, Pixel Ratio (canvas pixels per logical pixel, which affects 2D too), Supersampling
+
+**Dynamic Resolution (`game.rendering.dynamicResolution`)**:
+A Render Scale the engine chooses from the time between frames, between two limits.
+_Avoid_: Adaptive Quality
+
 **Render List (`RenderList`)**:
 The draws a backend queued for one pass, pooled and split into opaque (sorted by a packed state key, then front-to-back) and transparent (back-to-front). It makes no graphics API call, so every GPU backend shares it.
 _Avoid_: Draw Queue, Command Buffer (for the list itself)

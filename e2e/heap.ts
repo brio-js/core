@@ -19,6 +19,7 @@ export type Scenario =
     | "text"
     | "tilemap"
     | "boxes3d"
+    | "scaled3d"
     | "shadows3d"
     | "instances3d"
     | "skinned3d"
@@ -67,6 +68,7 @@ export async function engineBytesPerFrame(
             const is3D =
                 props ||
                 scenario === "boxes3d" ||
+                scenario === "scaled3d" ||
                 shadows ||
                 instanced ||
                 skinned ||
@@ -93,6 +95,8 @@ export async function engineBytesPerFrame(
                 pixelRatio: 1,
                 pauseWhenHidden: false,
             });
+            // Passes drawn into a smaller image and enlarged (Q-01)
+            if (scenario === "scaled3d") game.rendering.renderScale = 0.5;
             const box = B.BrioMesh.createBox("box");
             const bent = new B.BrioMesh(
                 "box",

@@ -17,6 +17,7 @@ import {
     SHADOW_RECEIVE,
     type RasterPlaneDraw,
     type SpriteDraw,
+    type UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -60,6 +61,8 @@ import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { SpriteRunRect } from "./gpu/SpritePacking";
+import { isReduced, scaledSize } from "./gpu/SceneSize";
+import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
@@ -91,6 +94,7 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     maxColorAttachments: 4,
     floatRenderTargets: false,
     sprites2D: true,
+    renderScale: true,
 });
 
 /** Clear value of the extra color attachments of a render target. */
@@ -889,6 +893,17 @@ export class WebGL2Backend implements RenderBackend {
     #passFramebuffer: WebGLFramebuffer | null = null;
     /** Whether the current pass draws nothing (its render target could not be allocated). */
     #skipPass = false;
+    /** Smaller image of the passes with a `renderScale` below 1. */
+    readonly #scaled = new WebGL2ScaledTarget();
+    /** Whether the current pass draws into `#scaled`; its rectangle on the canvas is `#viewX` to `#viewH`. */
+    #reduced: boolean = false;
+    #upscale: UpscaleFilter = "linear";
+    /** Whether the current pass draws over what is under its viewport. */
+    #keep: boolean = false;
+    #viewX: number = 0;
+    #viewY: number = 0;
+    #viewW: number = 0;
+    #viewH: number = 0;
     /** Destination of the readback in `finish()`. */
     readonly #finishPixel = new Uint8Array(4);
     #programs = new Map<number, ProgramInfo>();
@@ -1273,7 +1288,14 @@ export class WebGL2Backend implements RenderBackend {
      * @param pass Viewport, clear color, camera matrix and parameters of the pass
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
-        this.#beginPassCore(pass.viewport, pass.clearColor, pass.target, pass.keepColor);
+        this.#upscale = pass.upscale ?? "linear";
+        this.#beginPassCore(
+            pass.viewport,
+            pass.clearColor,
+            pass.target,
+            pass.keepColor,
+            pass.renderScale,
+        );
         this.setPassParameters(pass.parameters);
         this.#passData.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#viewProjPending = false;
@@ -1310,6 +1332,7 @@ export class WebGL2Backend implements RenderBackend {
             return;
         }
         this.#drawPass(gl);
+        if (this.#reduced) this.#presentReduced(gl);
         if (!this.#target && !this.#passTarget)
             this.#passes.add(this.#px, this.#py, this.#pw, this.#ph, this.#clearOn2D);
     }
@@ -1677,11 +1700,13 @@ export class WebGL2Backend implements RenderBackend {
         clearColor: string | undefined,
         renderTarget?: BrioRenderTarget,
         keepColor?: boolean,
+        renderScale?: number,
     ): void {
         // A run never ended (an exception mid-frame) left the 2D state behind
         if (this.#spriteRunOpen) this.#abandonSprites();
         this.#queue.reset();
         this.#skipPass = false;
+        this.#reduced = false;
         this.#passTarget = renderTarget;
         const gl = this.#gl;
         if (!gl || !this.#surface || !this.#glCanvas || this.#contextLost) return;
@@ -1726,6 +1751,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowReady = false;
 
         const keep = keepColor === true && !renderTarget;
+        this.#keep = keep;
         if (!target && !renderTarget && this.#canvasStale) {
             // The union composite of present() also copies the space between viewports: keep it transparent
             this.#canvasStale = false;
@@ -1735,12 +1761,16 @@ export class WebGL2Backend implements RenderBackend {
                 gl.clear(gl.COLOR_BUFFER_BIT);
             }
         }
-        gl.viewport(this.#px, glY, this.#pw, this.#ph);
-        gl.scissor(this.#px, glY, this.#pw, this.#ph);
+        if (!target && !renderTarget && isReduced(renderScale)) {
+            this.#beginReduced(gl, renderScale, w, h);
+        }
+        gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
+        gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
 
         // Without an opaque clear color the 2D content under the viewport is erased, like Canvas2DBackend
         if (keep) {
             this.#clearOn2D = false;
+            if (this.#reduced) gl.clearColor(0, 0, 0, 0);
         } else if (clearColor) {
             const clear = this.#clearValue;
             const linear = renderTarget !== undefined;
@@ -1753,7 +1783,11 @@ export class WebGL2Backend implements RenderBackend {
         }
         this.#setDepthMask(true);
         if (offscreen?.drawAll) gl.drawBuffers(offscreen.drawAll);
-        gl.clear(keep ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clear(
+            keep && !this.#reduced
+                ? gl.DEPTH_BUFFER_BIT
+                : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,
+        );
         if (offscreen?.drawAll && offscreen.drawFirst) {
             // Extra attachments hold data, not color: they start each pass at zero. Built-in programs write one
             // output, and attachments a program does not write are undefined, so only the first stays enabled
@@ -1762,6 +1796,62 @@ export class WebGL2Backend implements RenderBackend {
             }
             gl.drawBuffers(offscreen.drawFirst);
         }
+    }
+
+    /** Moves the pass into the smaller image, unless the context cannot provide one. */
+    #beginReduced(
+        gl: WebGL2RenderingContext,
+        scale: number,
+        canvasWidth: number,
+        canvasHeight: number,
+    ): void {
+        const width = scaledSize(this.#pw, scale, canvasWidth);
+        const height = scaledSize(this.#ph, scale, canvasHeight);
+        const framebuffer = this.#scaled.framebuffer(gl, width, height);
+        this.#forgetBindings();
+        this.#reduced = framebuffer !== undefined;
+        if (framebuffer) {
+            this.#viewX = this.#px;
+            this.#viewY = this.#py;
+            this.#viewW = this.#pw;
+            this.#viewH = this.#ph;
+            this.#px = 0;
+            this.#py = 0;
+            this.#pw = width;
+            this.#ph = height;
+            this.#glY = 0;
+            this.#passFramebuffer = framebuffer;
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
+    }
+
+    /** Enlarges the smaller image of the pass that ended into its viewport on the canvas. */
+    #presentReduced(gl: WebGL2RenderingContext): void {
+        const canvas = this.#glCanvas;
+        if (!canvas) return;
+        const y = canvas.height - this.#viewY - this.#viewH;
+        this.#scaled.present(
+            gl,
+            this.#pw,
+            this.#ph,
+            this.#upscale,
+            this.#keep,
+            this.#viewX,
+            y,
+            this.#viewW,
+            this.#viewH,
+        );
+        gl.enable(gl.DEPTH_TEST);
+        this.#forgetBindings();
+        this.#cullEnabled = null;
+        this.#blendEnabled = null;
+        this.#reduced = false;
+        this.#passFramebuffer = null;
+        this.#px = this.#viewX;
+        this.#py = this.#viewY;
+        this.#pw = this.#viewW;
+        this.#ph = this.#viewH;
+        this.#glY = y;
     }
 
     /** Uploads the joint matrices written for this pass and binds the bone texture. */
@@ -1947,6 +2037,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const query of this.#pendingQueries) gl.deleteQuery(query);
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
             this.#sprites.dispose(gl);
+            this.#scaled.release(gl);
             this.#planes.dispose(gl);
         }
         this.#resetResources();
@@ -2024,6 +2115,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#renderTargets = new WeakMap();
         this.#failedTargets = new WeakMap();
         this.#passFramebuffer = null;
+        this.#scaled.forget();
+        this.#reduced = false;
         this.#sprites.reset();
         this.#planes.reset();
         this.#spriteRunOpen = false;

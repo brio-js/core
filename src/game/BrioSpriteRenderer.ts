@@ -49,6 +49,11 @@ export const SpriteDrawResult = { Nothing: 0, Sprite: 1, Canvas: 2 } as const;
 /** @internal */
 export type SpriteDrawResult = (typeof SpriteDrawResult)[keyof typeof SpriteDrawResult];
 
+/** `value` moved to the nearest whole canvas pixel, with `pixels` of them per unit. */
+function snapped(value: number, pixels: number): number {
+    return Math.round(value * pixels) / pixels;
+}
+
 /**
  * 2D Canvas renderer responsible for drawing `BrioObject2D` sprites, transforms, and visual debug overlays
  * (`grid`, `axisRulers`, `renderBounds`, `collisionBounds`, and `fpsOverlay`).
@@ -69,6 +74,19 @@ export class BrioSpriteRenderer {
      * @internal
      */
     public layerFilter: LayerFilter | undefined;
+    /**
+     * Canvas pixels per unit of the view being drawn, when objects snap to them (`BrioCamera2D.pixelSnap`); `0` when
+     * they do not. Set by the compositor.
+     *
+     * @internal
+     */
+    public snapX: number = 0;
+    /**
+     * Same as `snapX`, along Y.
+     *
+     * @internal
+     */
+    public snapY: number = 0;
     /** Most recent measured frames-per-second value displayed by `renderFPSOverlay`. */
     public gameLastFPS: number;
 
@@ -333,6 +351,15 @@ export class BrioSpriteRenderer {
         let gameScale = this.#game.scale;
         const parent = transform.parent;
         if (parent) {
+            if (this.snapX !== 0) {
+                // The whole family moves with its topmost member, so its parts do not slide over each other
+                let root = parent;
+                while (root.parent) root = root.parent;
+                const at = root.copyPosition(SPRITE_POSITION);
+                const x = at.x * gameScale;
+                const y = at.y * gameScale;
+                sink.translate(snapped(x, this.snapX) - x, snapped(y, this.snapY) - y);
+            }
             if (gameScale !== 1) sink.scale(gameScale, gameScale);
             applyParentFrame(sink, parent);
             gameScale = 1;
@@ -350,10 +377,11 @@ export class BrioSpriteRenderer {
         const rawTx = position.x * gameScale + offsetX;
         const rawTy = position.y * gameScale + offsetY;
 
-        sink.translate(
-            isPixelated ? Math.round(rawTx) : rawTx,
-            isPixelated ? Math.round(rawTy) : rawTy,
-        );
+        const tx = isPixelated ? Math.round(rawTx) : rawTx;
+        const ty = isPixelated ? Math.round(rawTy) : rawTy;
+        if (this.snapX !== 0 && !parent) {
+            sink.translate(snapped(tx, this.snapX), snapped(ty, this.snapY));
+        } else sink.translate(tx, ty);
 
         // Scaling by 1 is the identity: skipped, as most sprites are unflipped at game scale 1
         if (scaleX !== 1 || scaleY !== 1) sink.scale(scaleX, scaleY);

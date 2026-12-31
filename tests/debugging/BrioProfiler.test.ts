@@ -101,6 +101,7 @@ describe("BrioProfiler", () => {
             spriteRuns2D: 0,
             composites: 0,
             rasterPlanes: 0,
+            renderScale3D: 1,
             instances3D: 0,
             instancedDraws3D: 0,
             tileChunksDrawn: 0,
