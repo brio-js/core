@@ -116,5 +116,10 @@ describe("BrioSkeleton", () => {
             }
             expect(b.radius).toBeLessThan(5);
         }
+        // The same pose, with vertices that moved
+        const { radius } = object.posedBounds(mesh);
+        for (let i = 0; i < positions.length; i++) positions[i] *= 3;
+        mesh.markAttributeDirty("positions");
+        expect(object.posedBounds(mesh).radius).toBeGreaterThan(radius * 2);
     });
 });

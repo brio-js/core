@@ -1,4 +1,4 @@
-import type { BrioMesh } from "../../assets/BrioMesh";
+import type { BrioMesh, BrioMeshAttribute } from "../../assets/BrioMesh";
 import type { BrioTexture } from "../../assets/BrioTexture";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import {
@@ -31,7 +31,11 @@ export interface GpuGeometry {
     /** Joint numbers and weights of a mesh that names joints. */
     readonly joints: GPUBuffer | undefined;
     readonly weights: GPUBuffer | undefined;
+    readonly colors: GPUBuffer | undefined;
     readonly index: GPUBuffer;
+    /** `mesh.version` and `mesh.layoutVersion` the buffers hold. */
+    version: number;
+    readonly layoutVersion: number;
     readonly indexFormat: GPUIndexFormat;
     readonly indexCount: number;
     /** Edge list of wireframe materials, built on first use. */
@@ -85,6 +89,12 @@ export class WebGPUResources {
     /** What is on the GPU, for `RenderBackend.memory`. */
     public readonly memory = new GpuMemory();
     readonly #geometries = new WeakMap<BrioMesh, GpuGeometry>();
+    /** Frees the GPU copy of a garbage-collected mesh, such as the shape of a destroyed object with morph targets. */
+    readonly #geometryFinalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<GpuGeometry>((geometry) => this.#freeGeometry(geometry))
+            : undefined;
+    readonly #changedRange = { start: 0, end: 0 };
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
     /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
     readonly #linearTextures = new WeakMap<BrioTexture, GpuImage>();
@@ -147,7 +157,38 @@ export class WebGPUResources {
 
     /** The buffers of `mesh`, uploaded on first use. */
     public geometry(mesh: BrioMesh): GpuGeometry {
-        return this.#geometries.get(mesh) ?? this.#uploadGeometry(mesh);
+        const geometry = this.#geometries.get(mesh);
+        if (!geometry) return this.#uploadGeometry(mesh);
+        if (geometry.version === mesh.version) return geometry;
+        if (geometry.layoutVersion !== mesh.layoutVersion) {
+            this.release(mesh);
+            return this.#uploadGeometry(mesh);
+        }
+        this.#refresh(mesh, geometry, "positions", geometry.position, 3);
+        this.#refresh(mesh, geometry, "normals", geometry.normal, 3);
+        this.#refresh(mesh, geometry, "uvs", geometry.uv, 2);
+        if (geometry.colors) this.#refresh(mesh, geometry, "colors", geometry.colors, 4);
+        geometry.version = mesh.version;
+        return geometry;
+    }
+
+    /** Writes the vertices of one attribute that changed since the buffers were filled. */
+    #refresh(
+        mesh: BrioMesh,
+        geometry: GpuGeometry,
+        attribute: BrioMeshAttribute,
+        buffer: GPUBuffer,
+        size: number,
+    ): void {
+        const data = mesh[attribute];
+        const range = this.#changedRange;
+        if (!data || data.length < mesh.vertexCount * size) return;
+        if (!mesh.changedSince(attribute, geometry.version, range)) return;
+        const { start, end } = range;
+        const { buffer: source, byteOffset } = data;
+        const at = start * size * 4;
+        const bytes = (end - start) * size * 4;
+        this.#device.queue.writeBuffer(buffer, at, source, byteOffset + at, bytes);
     }
 
     #uploadGeometry(mesh: BrioMesh): GpuGeometry {
@@ -160,12 +201,16 @@ export class WebGPUResources {
             for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
         }
         const uvs = mesh.uvs.length < count * 2 ? new Float32Array(count * 2) : mesh.uvs;
+        const mutable = GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST;
         const geometry: GpuGeometry = {
-            position: this.#buffer(mesh.positions, GPUBufferUsage.VERTEX),
-            normal: this.#buffer(normals, GPUBufferUsage.VERTEX),
-            uv: this.#buffer(uvs, GPUBufferUsage.VERTEX),
+            position: this.#buffer(mesh.positions, mutable),
+            normal: this.#buffer(normals, mutable),
+            uv: this.#buffer(uvs, mutable),
             joints: mesh.joints && this.#buffer(mesh.joints, GPUBufferUsage.VERTEX),
             weights: mesh.weights && this.#buffer(mesh.weights, GPUBufferUsage.VERTEX),
+            colors: mesh.colors && this.#buffer(mesh.colors, mutable),
+            version: mesh.version,
+            layoutVersion: mesh.layoutVersion,
             index: this.#buffer(mesh.indices, GPUBufferUsage.INDEX),
             indexFormat: mesh.indices instanceof Uint32Array ? "uint32" : "uint16",
             indexCount: mesh.indices.length,
@@ -173,6 +218,7 @@ export class WebGPUResources {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#geometryFinalizer?.register(mesh, geometry, geometry);
         this.memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
@@ -440,15 +486,10 @@ export class WebGPUResources {
             this.#instances.delete(resource);
         } else if ("indices" in resource) {
             const geometry = this.#geometries.get(resource);
-            geometry?.position.destroy();
-            geometry?.normal.destroy();
-            geometry?.uv.destroy();
-            geometry?.joints?.destroy();
-            geometry?.weights?.destroy();
-            geometry?.index.destroy();
-            geometry?.wire?.destroy();
-            if (geometry) this.memory.remove("geometries", geometry);
+            if (!geometry) return;
             this.#geometries.delete(resource);
+            this.#geometryFinalizer?.unregister(geometry);
+            this.#freeGeometry(geometry);
         } else {
             for (const copies of [this.#textures, this.#linearTextures]) {
                 const image = copies.get(resource);
@@ -456,6 +497,18 @@ export class WebGPUResources {
                 copies.delete(resource);
             }
         }
+    }
+
+    #freeGeometry(geometry: GpuGeometry): void {
+        geometry.position.destroy();
+        geometry.normal.destroy();
+        geometry.uv.destroy();
+        geometry.joints?.destroy();
+        geometry.weights?.destroy();
+        geometry.colors?.destroy();
+        geometry.index.destroy();
+        geometry.wire?.destroy();
+        this.memory.remove("geometries", geometry);
     }
 
     #destroy(texture: GPUTexture): void {

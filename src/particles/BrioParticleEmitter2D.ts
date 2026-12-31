@@ -1,4 +1,3 @@
-import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import type { LayerView } from "../cameras/layerView";
 import type { BrioRandom } from "../math/BrioRandom";
@@ -6,13 +5,20 @@ import type { Vec2 } from "../math/vec2";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import { applyParentFrame } from "../objects/objectFrame";
 import { selfDrawnObjects, type SelfDrawn2D, type SpritesById } from "../objects/SelfDrawn2D";
-import { parseCanvasColor } from "../rendering/color";
 import type { SpriteDraw } from "../rendering/contracts/RenderBackend";
 import { Affine2D } from "../rendering/gpu/Affine2D";
-import { NO_TINT, tintedImage } from "../rendering/tintedImages";
-
-/** One value, or the two ends of a range from which each particle takes its own. */
-export type ParticleRange = number | readonly [min: number, max: number];
+import { NO_TINT } from "../rendering/tintedImages";
+import { CANVAS_LIMIT, canvasTint, drawCanvasParticle, warnCanvasLimit } from "./canvasParticles";
+import { LATE, ParticleCycle, RATE } from "./ParticleCycle";
+import {
+    colorsOverLife,
+    ends,
+    LIFE_STEPS,
+    overLife,
+    roll,
+    type ParticleBurst,
+    type ParticleRange,
+} from "./particleTables";
 
 /** Where particles are born, around the position of the emitter. */
 export type ParticleShape2D =
@@ -21,14 +27,6 @@ export type ParticleShape2D =
     | { readonly type: "circle"; readonly radius: number; readonly edge?: boolean }
     /** Anywhere in a rectangle centered on the emitter. */
     | { readonly type: "box"; readonly width: number; readonly height: number };
-
-/** Particles born at once at a moment of the emitter's cycle. */
-export interface ParticleBurst {
-    /** Seconds after the start of the cycle. */
-    readonly time: number;
-    /** Number of particles. */
-    readonly count: number;
-}
 
 /** Options of `BrioParticleEmitter2D`. */
 export interface BrioParticleEmitter2DOptions {
@@ -85,13 +83,6 @@ export interface BrioParticleEmitter2DOptions {
     depth?: number;
 }
 
-/** Points of the tables that hold the values over life. */
-const LIFE_STEPS = 64;
-/** Steps the colors over life are rounded to on the 2D canvas. */
-const CANVAS_TINTS = 8;
-/** Most particles of one emitter drawn on the 2D canvas. */
-const CANVAS_LIMIT = 1000;
-
 // Random properties of a particle, and the two numbers that choose its place in the shape
 const LIFE = 0;
 const SPEED = 1;
@@ -104,69 +95,7 @@ const PLACE_B = 7;
 /** Random numbers of the particle being born, in `[0, 1)`. */
 const rolled = new Float64Array(8);
 
-// Slots of the clock of an emitter
-/** Seconds since the start of the cycle. */
-const NOW = 0;
-/** Particles due and not born yet (a fraction). */
-const DUE = 1;
-/** Seconds ago that the particle being born was due. */
-const LATE = 2;
-
-/** Fills `rolled` and advances the generator (mulberry32). */
-function roll(state: Uint32Array): void {
-    for (let i = 0; i < rolled.length; i++) {
-        state[0] += 0x6d2b79f5;
-        let t = state[0] | 0;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        rolled[i] = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    }
-}
-
-function ends(range: ParticleRange | undefined, fallback: number): [low: number, high: number] {
-    if (range === undefined) return [fallback, fallback];
-    return typeof range === "number" ? [range, range] : [range[0], range[1]];
-}
-
 const frame = new Affine2D();
-const imageFrame = new Affine2D();
-let warnedLimit = false;
-
-/** Fills a table with `stops`, evenly spaced and joined by straight lines. */
-function overLife(stops: readonly number[] | undefined): Float32Array {
-    const table = new Float32Array(LIFE_STEPS + 1).fill(1);
-    if (!stops || stops.length === 0) return table;
-    for (let i = 0; i <= LIFE_STEPS; i++) {
-        const at = (i / LIFE_STEPS) * (stops.length - 1);
-        const low = Math.floor(at);
-        const high = Math.min(stops.length - 1, low + 1);
-        table[i] = stops[low] + (stops[high] - stops[low]) * (at - low);
-    }
-    return table;
-}
-
-/** Fills a table of `0xRRGGBB` with the colors of `stops`. */
-function colorsOverLife(stops: readonly string[] | undefined): Uint32Array {
-    const table = new Uint32Array(LIFE_STEPS + 1).fill(NO_TINT);
-    if (!stops || stops.length === 0) return table;
-    const colors = stops.map((stop) => {
-        const color = parseCanvasColor(stop);
-        if (!color) {
-            throw new TypeError(
-                `BrioParticleEmitter2D: '${stop}' is not a color. Use "#rrggbb", "#rgb" or "rgb(r, g, b)".`,
-            );
-        }
-        return color;
-    });
-    const channels = [0, 1, 2].map((c) => overLife(colors.map((color) => color[c])));
-    for (let i = 0; i <= LIFE_STEPS; i++) {
-        table[i] =
-            Math.round(channels[0][i]) * 65536 +
-            Math.round(channels[1][i]) * 256 +
-            Math.round(channels[2][i]);
-    }
-    return table;
-}
 
 /**
  * Emits many small images: smoke, sparks, rain, leaves. It is an object like any other, so it goes on a layer, follows a
@@ -226,14 +155,10 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
     readonly #largest: number;
     readonly #tinted: boolean;
 
-    #playing: boolean;
-    /** `NOW`, `DUE` and `LATE`. */
-    readonly #clock = new Float64Array(3);
+    readonly #cycle: ParticleCycle;
     /** Lowest value and length of the range of each random property, by `LIFE` to `ANGLE`. */
     readonly #from: Float64Array;
     readonly #span: Float64Array;
-    /** Asked for by `emit()` since the last frame. */
-    #asked: number = 0;
     /** Half the diagonal of the image drawn, in widths; a generous guess until the first draw knows the image. */
     #reach: number = 4;
     /** World rectangle around the particles: left, top, right, bottom. */
@@ -258,7 +183,7 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
         this.#options = options;
         this.#spriteIds = sprites.map((sprite) => BrioAssetIdTable.shared.intern(sprite));
         this.rate = options.rate ?? 0;
-        this.#playing = options.autoPlay ?? true;
+        this.#cycle = new ParticleCycle(options, () => this.#spawn());
         this.#random[0] = options.seed ?? 0;
         this.#seeded = options.seed !== undefined;
         const capacity = Math.max(1, Math.floor(options.capacity ?? 256));
@@ -285,7 +210,7 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
         this.#span = Float64Array.from(ranges, ([low, high]) => high - low);
         this.#sizes = overLife(options.sizeOverLife);
         this.#opacities = overLife(options.opacityOverLife);
-        this.#colors = colorsOverLife(options.colorOverLife);
+        this.#colors = colorsOverLife("BrioParticleEmitter2D", options.colorOverLife);
         this.#tinted = this.#colors.some((color) => color !== NO_TINT);
         this.#largest = Math.max(...this.#sizes);
     }
@@ -302,20 +227,17 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
 
     /** Whether the emitter is running its cycle. */
     public get isPlaying(): boolean {
-        return this.#playing;
+        return this.#cycle.isPlaying;
     }
 
     /** Whether something can still be seen: the emitter runs, or particles are alive. */
     public get isAlive(): boolean {
-        return this.#playing || this.#count > 0 || this.#asked > 0;
+        return this.#cycle.isActive || this.#count > 0;
     }
 
     /** Starts the cycle, from its beginning when it was stopped. */
     public play(): this {
-        if (!this.#playing) {
-            this.#playing = true;
-            this.#clock.fill(0);
-        }
+        this.#cycle.play();
         return this;
     }
 
@@ -325,8 +247,7 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
      * @param clear Whether to remove the particles alive too
      */
     public stop(clear: boolean = false): this {
-        this.#playing = false;
-        this.#asked = 0;
+        this.#cycle.stop();
         if (clear) this.#count = 0;
         return this;
     }
@@ -337,7 +258,7 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
      * @param count Number of particles
      */
     public emit(count: number): this {
-        this.#asked += Math.max(0, Math.floor(count));
+        this.#cycle.emit(count);
         return this;
     }
 
@@ -348,20 +269,17 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
 
     /** @internal */
     public advance(step: ArrayLike<number>, random: BrioRandom): void {
-        const deltaTime = step[0];
         if (!this.#seeded) {
             this.#seeded = true;
             this.#random[0] = random.nextUint32();
         }
         if (this.#count > 0) this.#move(step);
-        const asked = this.#asked;
-        if (asked > 0 || (this.#playing && deltaTime > 0)) {
+        const cycle = this.#cycle;
+        if (cycle.isDue(step)) {
             frame.set(1, 0, 0, 1, 0, 0);
             if (this.#options.space !== "local") applyParentFrame(frame, this.transform);
-            this.#clock[LATE] = 0;
-            for (let i = 0; i < asked; i++) this.#spawn();
-            this.#asked = 0;
-            if (this.#playing) this.#runCycle(step);
+            cycle.clock[RATE] = this.rate;
+            cycle.run(step);
         }
         this.#measure();
     }
@@ -404,54 +322,18 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
         this.#count = to;
     }
 
-    /** Gives birth to the particles of the next `elapsed[0]` seconds of the cycle. */
-    #runCycle(elapsed: ArrayLike<number>): void {
-        const { duration = Infinity, loop = true, bursts } = this.#options;
-        const clock = this.#clock;
-        const rate = this.rate;
-        let left = elapsed[0];
-        // A cycle can end, and start again, inside a frame
-        while (left > 0 && this.#playing) {
-            const from = clock[NOW];
-            const step = Math.min(left, duration - from);
-            const to = from + step;
-            left -= step;
-            if (bursts) {
-                for (let b = 0; b < bursts.length; b++) {
-                    const { time, count } = bursts[b];
-                    if (time < from || time >= to) continue;
-                    clock[LATE] = to - time + left;
-                    for (let i = 0; i < count; i++) this.#spawn();
-                }
-            }
-            if (rate > 0) {
-                clock[DUE] += rate * step;
-                // Each is as old as the time since it was due, so a fast stream has no gaps between frames
-                while (clock[DUE] >= 1) {
-                    clock[DUE] -= 1;
-                    clock[LATE] = clock[DUE] / rate + left;
-                    this.#spawn();
-                }
-            }
-            clock[NOW] = to;
-            if (to < duration) continue;
-            clock[NOW] = 0;
-            if (!loop || !(duration > 0)) this.#playing = false;
-        }
-    }
-
     /**
-     * Adds one particle that was born `#clock[LATE]` seconds ago; `frame` holds the emitter's place for `"world"`
+     * Adds one particle that was born `clock[LATE]` seconds ago; `frame` holds the emitter's place for `"world"`
      * space. The numbers go through arrays: a double that crosses a call would be an allocation.
      */
     #spawn(): void {
         const i = this.#count;
         if (i >= this.#capacity) return;
         // Every particle takes the same count of random numbers, so changing one option leaves the others alone
-        roll(this.#random);
+        roll(this.#random, rolled);
         const from = this.#from;
         const span = this.#span;
-        const late = this.#clock[LATE];
+        const late = this.#cycle.clock[LATE];
         const life = from[LIFE] + span[LIFE] * rolled[LIFE];
         if (life <= late) return;
         const angle = from[ANGLE] + span[ANGLE] * rolled[ANGLE];
@@ -615,13 +497,7 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
         sprites: SpritesById,
     ): void {
         const count = this.#count;
-        if (count > CANVAS_LIMIT && !warnedLimit) {
-            warnedLimit = true;
-            BrioConsole.report(
-                "warn",
-                `BrioParticleEmitter2D: the 2D canvas draws ${CANVAS_LIMIT} particles of an emitter at most; '${this.name}' has ${count}.`,
-            );
-        }
+        warnCanvasLimit("BrioParticleEmitter2D", this.name, count);
         ctx.save();
         if (this.#options.space === "local") applyParentFrame(ctx, this.transform);
         if (this.#options.blend === "additive") ctx.globalCompositeOperation = "lighter";
@@ -632,47 +508,22 @@ export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
             const life = this.#age[i] / this.#life[i];
             const id = ids[Math.min(ids.length - 1, Math.floor(life * ids.length))];
             const sprite = sprites.byId(id);
-            const element = sprite?.element;
-            if (!sprite || !element || !element.complete || !(element.naturalWidth > 0)) continue;
+            if (!sprite) continue;
             const step = Math.round(life * LIFE_STEPS);
             const alpha = this.#opacities[step] * opacity;
             if (alpha <= 0) continue;
-            const source = sprite.sourceRect;
-            const sw = source?.width ?? element.naturalWidth;
-            const sh = source?.height ?? element.naturalHeight;
-            const width = this.#size[i] * this.#sizes[step];
-            const height = (width * sh) / sw;
-            const tint = this.#tinted ? tintedImage(sprite, this.#canvasTint(life)) : undefined;
-            const turn = this.#turn[i];
-            const cos = Math.cos(turn);
-            const sin = Math.sin(turn);
-            const m = imageFrame.set(cos, sin, -sin, cos, this.#x[i], this.#y[i]);
-            ctx.save();
-            ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
-            ctx.globalAlpha = Math.min(1, alpha);
-            if (tint) ctx.drawImage(tint, -width / 2, -height / 2, width, height);
-            else {
-                ctx.drawImage(
-                    element,
-                    source?.x ?? 0,
-                    source?.y ?? 0,
-                    sw,
-                    sh,
-                    -width / 2,
-                    -height / 2,
-                    width,
-                    height,
-                );
-            }
-            ctx.restore();
+            drawCanvasParticle(
+                ctx,
+                sprite,
+                this.#tinted ? canvasTint(this.#colors, life) : undefined,
+                this.#x[i],
+                this.#y[i],
+                this.#size[i] * this.#sizes[step],
+                this.#turn[i],
+                alpha,
+            );
         }
         ctx.restore();
-    }
-
-    /** Color of `life` rounded to `CANVAS_TINTS` steps, so few copies of the image are made. */
-    #canvasTint(life: number): number {
-        const step = Math.min(CANVAS_TINTS - 1, Math.floor(life * CANVAS_TINTS));
-        return this.#colors[Math.round(((step + 0.5) / CANVAS_TINTS) * LIFE_STEPS)];
     }
 
     protected override createCopy(name: string): BrioObject2D {

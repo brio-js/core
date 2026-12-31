@@ -101,6 +101,10 @@ export interface ParsedModelNode {
     joint: boolean;
     /** Index of the node in `ParsedModelData.skeleton`, when it is one of its bones. */
     bone?: number;
+    /** Weights that this node gives to the morph targets of its meshes, instead of those of the targets. */
+    morphWeights?: readonly number[];
+    /** Bones that carry the weights of those targets, when an animation moves them. */
+    morphBones?: readonly number[];
 }
 
 /**

@@ -9,6 +9,7 @@ import { BrioMaterial } from "../assets/BrioMaterial";
 import { animatedTileMaps, BrioTileMap } from "../assets/BrioTileMap";
 import { BrioObject2D, BrioObject2DState } from "../objects/BrioObject2D";
 import { selfDrawnObjects } from "../objects/SelfDrawn2D";
+import { selfDrawnObjects3D } from "../objects/SelfDrawn3D";
 import { BrioObject3D, BrioObject3DState } from "../objects/BrioObject3D";
 import { BrioInstancedMesh } from "../objects/BrioInstancedMesh";
 import { BrioLight } from "../objects/BrioLight";
@@ -75,6 +76,7 @@ import {
     type PersistedWorld,
     type WorldLookup,
 } from "../core/BrioPersistedState";
+import { captureLights, restoreLights, type CapturedLight } from "../core/lightStates";
 import {
     BrioSaves,
     type PersistedEmitter,
@@ -288,6 +290,8 @@ interface GameStateCapture {
     parts3D: Array<{ object: BrioObject3D; entityId: number; state: BrioObject3DState }>;
     /** Tiles of every registered tile map (tiles changed by `setTile()` are restored too). */
     tileMaps: Array<{ map: BrioTileMap; tiles: Uint32Array }>;
+    /** Lights of the game and of its objects; missing in saves of older versions. */
+    lights?: CapturedLight[];
     /** `game.random` state, so restoring replays the same random sequence. */
     random: Uint32Array;
     /** Positional sounds playing at capture time, with how far in each was. */
@@ -775,6 +779,15 @@ export class BrioGame {
     readonly #advanceTileMapVisitor = (map: BrioTileMap): void => map.advance(this.#tileStep);
     readonly #advanceParticlesVisitor = (object: BrioObject2D): void => {
         object.selfDrawn?.advance(this.#particleStep, this.#random);
+    };
+    /** Goes down the tree itself: parts of a model, and what is attached to its bones, are known to their parent only. */
+    readonly #advanceParticles3DVisitor = (object: BrioObject3D): void => {
+        object.selfDrawn?.advance(this.#particleStep, this.#random);
+        const children = object.children;
+        for (let i = 0; i < children.length; i++) this.#advanceParticles3DVisitor(children[i]);
+    };
+    readonly #advanceRoots3DVisitor = (object: BrioObject3D): void => {
+        if (!object.parent) this.#advanceParticles3DVisitor(object);
     };
     readonly #addCollider2DVisitor = (object: BrioObject2D): void => {
         this.#collisions2D.add(object);
@@ -2375,6 +2388,7 @@ export class BrioGame {
         for (let i = 0; i < open.length; i++) open[i].step(deltaTime);
         this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         if (selfDrawnObjects.any) this.#advanceParticles(deltaTime);
+        if (selfDrawnObjects3D.any) this.#advanceParticles3D(deltaTime);
         if (animatedTileMaps.any) this.#advanceTileMaps(deltaTime);
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
@@ -2451,6 +2465,17 @@ export class BrioGame {
         const open = this.#scenes.open;
         for (let i = 0; i < open.length; i++) {
             if (!open[i].isPaused) open[i].objects2D.forEach(this.#advanceParticlesVisitor);
+        }
+    }
+
+    /** Advances the 3D emitters of the game and of the running scenes, after the animators moved their bones. */
+    #advanceParticles3D(deltaTime: number): void {
+        this.#particleStep[0] = deltaTime;
+        const objects = this.#assets.objects3d.list;
+        for (let i = 0; i < objects.length; i++) this.#advanceRoots3DVisitor(objects[i]);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (!open[i].isPaused) open[i].objects3D.forEach(this.#advanceRoots3DVisitor);
         }
     }
 
@@ -3305,6 +3330,7 @@ export class BrioGame {
             audio: this.#spatialAudio.captureState(),
             scenes: this.#scenes.captureState(),
             tileMaps,
+            lights: captureLights(this.#lights, this.#assets.objects3d.list),
         };
     }
 
@@ -3381,6 +3407,7 @@ export class BrioGame {
         for (const { map, tiles } of state.tileMaps) {
             if (this.#assets.tileMaps.get(map.name) === map) map.restoreTiles(tiles);
         }
+        restoreLights(state.lights, this.#lights, this.#assets.objects3d.list);
         // Last, so sounds that follow objects find them registered again
         this.#spatialAudio.restoreState(state.audio);
     }
@@ -3397,6 +3424,7 @@ export class BrioGame {
             object3D: (name) => objects3D.get(name),
             layer: (name) => this.#layers.get(name),
             tileMap: (name) => this.#assets.tileMaps.get(name),
+            light: (name) => this.#lights.get(name),
         };
     }
 
@@ -3455,6 +3483,7 @@ export class BrioGame {
             object3D: () => undefined,
             layer: () => undefined,
             tileMap: () => undefined,
+            light: () => undefined,
         };
         const check = (world: PersistedWorld, target: ECSWorld): void => {
             // A dry resolution checks the shape and the sections; the objects it creates are discarded
@@ -3529,6 +3558,7 @@ export class BrioGame {
                 objects3D: [...world.objects3D],
                 parts3D: [...world.parts3D],
                 tileMaps: [...world.tileMaps],
+                lights: world.lights && [...world.lights],
                 random: Uint32Array.from(state.random),
                 audio,
                 scenes: {
@@ -4253,6 +4283,7 @@ function cameraOf(source: CompositorSource | undefined): BrioCamera3D | BrioCame
 interface WorldReferences {
     objects2D: Map<string, BrioObject2D>;
     objects3D: Map<string, BrioObject3D>;
+    lights: Map<string, BrioLight>;
 }
 
 /** The objects of `world` by name. */
@@ -4262,7 +4293,8 @@ function referencesOf(world: CapturedWorld): WorldReferences {
     const objects3D = new Map<string, BrioObject3D>();
     for (const { object } of world.objects3D) objects3D.set(object.name, object);
     for (const { object } of world.parts3D) objects3D.set(object.name, object);
-    return { objects2D, objects3D };
+    const lights = new Map((world.lights ?? []).map(({ light }) => [light.name, light]));
+    return { objects2D, objects3D, lights };
 }
 
 /** `lookup`, falling back to the objects a save of this session referenced (objects destroyed since). */
@@ -4273,5 +4305,6 @@ function withReferences(lookup: WorldLookup, references: WorldReferences | undef
         object3D: (name) => lookup.object3D(name) ?? references.objects3D.get(name),
         layer: lookup.layer,
         tileMap: lookup.tileMap,
+        light: (name) => lookup.light(name) ?? references.lights.get(name),
     };
 }

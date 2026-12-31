@@ -28,6 +28,13 @@ export interface SubmittedInstances {
      * `undefined` when no instance has a color.
      */
     readonly colors: Float32Array | undefined;
+    /**
+     * Whether `data` holds particles: images that face the camera, described in the 16 floats of the world matrix. Position
+     * and width; turn in radians, height for a width of one, opacity, unused; region of the image (left, top, right,
+     * bottom, from 0 to 1); linear color, and `1` for additive blending. The mesh is a quad one unit wide around the
+     * origin, and the material is unlit with a texture.
+     */
+    readonly particles?: boolean;
     /** Changes whenever `data`, `count` or `colors` change: a backend that keeps a GPU copy uploads it again. */
     readonly version: number;
 }

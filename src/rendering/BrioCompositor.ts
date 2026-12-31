@@ -16,6 +16,7 @@ import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer
 import { BrioObject2D } from "../objects/BrioObject2D";
 import { NO_TINT } from "./tintedImages";
 import type { SelfDrawn2D } from "../objects/SelfDrawn2D";
+import type { SelfDrawn3D } from "../objects/SelfDrawn3D";
 import { BrioInstancedMesh, CELL_IN_VIEW, CELL_SHADOW } from "../objects/BrioInstancedMesh";
 import { BrioSkinnedMesh, type MeshBounds } from "../objects/BrioSkinnedMesh";
 import { BrioObject3D } from "../objects/BrioObject3D";
@@ -88,6 +89,19 @@ export interface CompositorSource {
     readonly sectors?: BrioSectors;
 }
 
+/** Bounds of a mesh without vertices, which is never culled. */
+const NO_BOUNDS: Readonly<MeshBounds> = {
+    x: 0,
+    y: 0,
+    z: 0,
+    radius: -1,
+    minX: 0,
+    minY: 0,
+    minZ: 0,
+    maxX: 0,
+    maxY: 0,
+    maxZ: 0,
+};
 const NO_CAMERAS: readonly BrioCamera3D[] = [];
 
 /** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
@@ -360,6 +374,9 @@ export class BrioCompositor {
     readonly #flatSprites: FlatSprite[] = [];
     readonly #flatScratch: (FlatSprite | undefined)[] = [];
     #flatCount: number = 0;
+    /** Emitters of the pass left to the 2D canvas for the same reason; the first `#flatEmitterCount` are set. */
+    readonly #flatEmitters: { emitter: SelfDrawn3D | undefined; opacity: number }[] = [];
+    #flatEmitterCount: number = 0;
     /** Canvas positions of three corners of the sprite being drawn there. */
     readonly #flatCorners = new Float64Array(6);
     /** Whether `#drawFlatSprites()` has reported. */
@@ -421,7 +438,10 @@ export class BrioCompositor {
     /** Debug options of the frame being rendered. */
     #debug: CompositorDebugOptions | undefined;
     /** Bounding spheres of meshes, computed once per mesh (positions are treated as immutable). */
-    readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds>();
+    readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds & { version: number }>();
+    readonly #changedRange = { start: 0, end: 0 };
+    /** Bounds of an object whose morph targets move its vertices. */
+    readonly #morphedBounds: MeshBounds = { ...NO_BOUNDS };
     /**
      * World-space sphere `(x, y, z, radius)` of the culling, shadow box and cell tests. A typed array: the numbers of
      * an object or of a return value may be boxed, once per object and frame.
@@ -1686,6 +1706,7 @@ export class BrioCompositor {
         submission.reset();
         this.#boundsCount = 0;
         this.#flatCount = 0;
+        this.#flatEmitterCount = 0;
         this.#prepareShadowCulling(backend, camera, reuse);
         const eye = this.#eye;
         const position = camera.eyePosition;
@@ -1706,6 +1727,7 @@ export class BrioCompositor {
         this.#stats.instances3D += stats.instances ?? 0;
         this.#stats.instancedDraws3D += stats.instancedDraws ?? 0;
         if (this.#flatCount > 0) this.#drawFlatSprites(ctx, viewport, viewProj);
+        if (this.#flatEmitterCount > 0) this.#drawFlatEmitters(ctx, viewport, viewProj);
         if (this.#boundsCount > 0 && !camera.renderTarget) {
             // The outlines go above this pass, so it reaches the canvas first
             this.#present();
@@ -1815,6 +1837,7 @@ export class BrioCompositor {
             const mesh =
                 full && obj.lod && !instanced ? this.#levelMesh(obj, obj.lod, full, world) : full;
             if (mesh) {
+                const drawn = instanced ? mesh : (obj.morphState?.apply(mesh) ?? mesh);
                 if (instanced) {
                     this.#renderInstanced(obj, mesh, world, opacity, camera);
                 } else if (this.#isMeshVisible(obj, full ?? mesh, world, camera)) {
@@ -1825,7 +1848,7 @@ export class BrioCompositor {
                     // The visibility test left the bounding sphere there
                     if (picker.active) picker.pick(this.#sphere);
                     this.#submission.add(
-                        mesh,
+                        drawn,
                         this.#drawMaterial(obj),
                         world,
                         opacity,
@@ -1842,15 +1865,72 @@ export class BrioCompositor {
                     this.#stats.objects3DCulled++;
                     // A caster outside the view can still throw its shadow into it
                     if (obj.castShadow && this.#shadowCulling) {
-                        this.#queueShadowCaster(obj, mesh, world, opacity);
+                        this.#queueShadowCaster(obj, mesh, drawn, world, opacity);
                     }
                 }
             }
+        } else {
+            const drawn = obj.selfDrawn;
+            if (drawn) this.#renderParticles(drawn, opacity, camera);
         }
         const children = obj.children;
         for (let i = 0; i < children.length; i++) {
             this.#renderObject3D(children[i], camera, opacity, layers, hidden);
         }
+    }
+
+    /** Submits the particles of an emitter: one instanced draw, which the shader turns toward the camera. */
+    #renderParticles(emitter: SelfDrawn3D, opacity: number, camera: BrioCamera3D): void {
+        const sprite = emitter.prepare(this.#spriteAssets);
+        if (!sprite) return;
+        if (!BrioCompositor.#sphereInView(camera.frustumPlanes, emitter.sphere, 0)) {
+            this.#stats.objects3DCulled++;
+            return;
+        }
+        this.#stats.objects3DDrawn++;
+        if (this.#backend3D?.capabilities.textures === false) {
+            const flat = (this.#flatEmitters[this.#flatEmitterCount++] ??= {
+                emitter,
+                opacity,
+            });
+            flat.emitter = emitter;
+            flat.opacity = opacity;
+            return;
+        }
+        this.#submission.add(
+            this.#spriteQuads.unitQuad,
+            this.#spriteQuads.particleMaterialOf(sprite, emitter.filter),
+            emitter.center,
+            opacity,
+            0,
+            false,
+            emitter.particles,
+        );
+    }
+
+    /** Draws the emitters of a pass on the 2D canvas, over its objects and sprites. */
+    #drawFlatEmitters(ctx: Context2D, viewport: ViewportRect, viewProj: Mat4): void {
+        const count = this.#flatEmitterCount;
+        this.#flatEmitterCount = 0;
+        const gpuFrame = this.#gpuFrame;
+        this.#present();
+        this.#gpuFrame = gpuFrame;
+        const area = this.#flatCorners;
+        area[0] = viewport.x * ctx.canvas.width;
+        area[1] = viewport.y * ctx.canvas.height;
+        area[2] = viewport.width * ctx.canvas.width;
+        area[3] = viewport.height * ctx.canvas.height;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(area[0], area[1], area[2], area[3]);
+        ctx.clip();
+        for (let i = 0; i < count; i++) {
+            const flat = this.#flatEmitters[i];
+            flat.emitter?.drawOn(ctx, area, viewProj, flat.opacity, this.#spriteAssets);
+            flat.emitter = undefined;
+        }
+        ctx.restore();
     }
 
     /**
@@ -2339,14 +2419,20 @@ export class BrioCompositor {
     }
 
     /** Queues a culled caster for the shadow map when its bounding sphere reaches the shadow light's box. */
-    #queueShadowCaster(obj: BrioObject3D, mesh: BrioMesh, world: Mat4, opacity: number): void {
+    #queueShadowCaster(
+        obj: BrioObject3D,
+        mesh: BrioMesh,
+        drawn: BrioMesh,
+        world: Mat4,
+        opacity: number,
+    ): void {
         const material = this.#materials.byId(obj.materialId) ?? this.#defaultMaterial;
         // Transparent and wireframe items never cast, as in the visible path
         if (material.wireframe || material.opacity * opacity < 1) return;
         if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return;
         if (!this.#reachesShadowBox(this.#sphere, 0)) return;
         const skin = skinOf(obj, mesh);
-        this.#submission.add(mesh, material, world, 1, SHADOW_CAST, true, undefined, skin);
+        this.#submission.add(drawn, material, world, 1, SHADOW_CAST, true, undefined, skin);
         this.#stats.objects3DShadowOnly++;
     }
 
@@ -2402,40 +2488,48 @@ export class BrioCompositor {
         return true;
     }
 
-    /** Local bounding sphere of `mesh`, measured on its first use. */
+    /** Local bounding sphere of `mesh`, measured on its first use and when its vertices changed. */
     #localBounds(mesh: BrioMesh): MeshBounds {
         let bounds = this.#meshBounds.get(mesh);
         if (!bounds) {
-            bounds = BrioCompositor.#computeMeshBounds(mesh);
+            bounds = { ...NO_BOUNDS, version: mesh.version };
             this.#meshBounds.set(mesh, bounds);
+            BrioCompositor.#measureMesh(mesh, bounds);
+        } else if (bounds.version !== mesh.version) {
+            const moved = mesh.changedSince("positions", bounds.version, this.#changedRange);
+            bounds.version = mesh.version;
+            if (moved) BrioCompositor.#measureMesh(mesh, bounds);
         }
         return bounds;
     }
 
     /** Bounding sphere of what `obj` draws, relative to it: of the current pose for a skinned mesh. */
     #boundsOf(obj: BrioObject3D, mesh: BrioMesh): Readonly<MeshBounds> {
-        return obj instanceof BrioSkinnedMesh && mesh.joints
-            ? obj.posedBounds(mesh)
-            : this.#localBounds(mesh);
+        const posed = obj instanceof BrioSkinnedMesh && mesh.joints !== undefined;
+        const bounds = posed ? obj.posedBounds(mesh) : this.#localBounds(mesh);
+        // Not `morphState?.reach ?? 0`, whose number would be boxed for every object
+        const morph = obj.morphState;
+        if (!morph || morph.reach === 0 || bounds.radius < 0) return bounds;
+        // Measuring the mixed vertices would cost as much as mixing them: grow by the longest way they can go
+        const by = posed ? morph.reach * obj.vertexScale[0] : morph.reach;
+        const out = this.#morphedBounds;
+        out.x = bounds.x;
+        out.y = bounds.y;
+        out.z = bounds.z;
+        out.radius = bounds.radius + by;
+        out.minX = bounds.minX - by;
+        out.minY = bounds.minY - by;
+        out.minZ = bounds.minZ - by;
+        out.maxX = bounds.maxX + by;
+        out.maxY = bounds.maxY + by;
+        out.maxZ = bounds.maxZ + by;
+        return out;
     }
 
-    /** Bounding sphere around the box center of `mesh` (`radius < 0` for meshes without vertices: never culled). */
-    static #computeMeshBounds(mesh: BrioMesh): MeshBounds {
+    /** Measures the box of `mesh` and the sphere around its center into `out`. */
+    static #measureMesh(mesh: BrioMesh, out: MeshBounds): void {
         const p = mesh.positions;
-        if (p.length < 3) {
-            return {
-                x: 0,
-                y: 0,
-                z: 0,
-                radius: -1,
-                minX: 0,
-                minY: 0,
-                minZ: 0,
-                maxX: 0,
-                maxY: 0,
-                maxZ: 0,
-            };
-        }
+        if (p.length < 3) return;
         let minX = Infinity;
         let minY = Infinity;
         let minZ = Infinity;
@@ -2461,6 +2555,15 @@ export class BrioCompositor {
             const d2 = dx * dx + dy * dy + dz * dz;
             if (d2 > r2) r2 = d2;
         }
-        return { x, y, z, radius: Math.sqrt(r2), minX, minY, minZ, maxX, maxY, maxZ };
+        out.x = x;
+        out.y = y;
+        out.z = z;
+        out.radius = Math.sqrt(r2);
+        out.minX = minX;
+        out.minY = minY;
+        out.minZ = minZ;
+        out.maxX = maxX;
+        out.maxY = maxY;
+        out.maxZ = maxZ;
     }
 }

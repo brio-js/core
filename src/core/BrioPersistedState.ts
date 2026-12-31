@@ -4,6 +4,8 @@ import type { BrioLayer } from "./BrioLayer";
 import type { BrioTileMap } from "../assets/BrioTileMap";
 import type { CollisionType } from "../objects/BrioObject2D";
 import type { Collision3DType } from "../objects/BrioObject3D";
+import { BrioLight, type BrioLightState, type BrioLightType } from "../objects/BrioLight";
+import type { CapturedLight } from "./lightStates";
 import { BrioRigidBody, type BrioRigidBodyState } from "../physics/BrioRigidBody";
 
 /**
@@ -31,6 +33,7 @@ export interface CapturedWorld {
         state: BrioObject3DState;
     }>;
     readonly tileMaps: ReadonlyArray<{ map: BrioTileMap; tiles: Uint32Array }>;
+    readonly lights?: readonly CapturedLight[];
 }
 
 /** The part of a rigid body kept outside the ECS slot. */
@@ -72,8 +75,18 @@ export interface PersistedObject3D {
     collision?: PersistedCollision3D;
     /** The rigid body's gravity, when the object has a body. */
     body?: PersistedBody;
+    /** Weights of its morph targets, when some were set. */
+    morphs?: Record<string, number>;
     /** Names of its child parts. */
     children: string[];
+}
+
+/** A light of a persisted world: its settings, and the name of the object it belonged to. */
+export interface PersistedLight {
+    name: string;
+    type: BrioLightType;
+    object?: string;
+    state: BrioLightState;
 }
 
 /**
@@ -90,6 +103,8 @@ export interface PersistedWorld {
     parts3D: PersistedObject3D[];
     /** Tile maps with the index of their tiles section. */
     tileMaps: { name: string; tiles: number }[];
+    /** Lights of the world and of its 3D objects. Missing in saves made before lights were saved. */
+    lights?: PersistedLight[];
 }
 
 /**
@@ -103,6 +118,8 @@ export interface WorldLookup {
     object3D(name: string): BrioObject3D | undefined;
     layer(name: string): BrioLayer | undefined;
     tileMap(name: string): BrioTileMap | undefined;
+    /** A light of the world itself, not of its objects. */
+    light(name: string): BrioLight | undefined;
 }
 
 /** `value` when it survives a JSON round trip unchanged in shape (plain data), otherwise `undefined`. */
@@ -188,6 +205,7 @@ export function persistWorld(world: CapturedWorld, sections: Uint8Array[]): Pers
         tag: entry.state.tag,
         ...(entry.state.collision ? { collision: persistCollision(entry.state.collision) } : {}),
         ...(entry.state.body ? { body: persistBody(entry.state.body) } : {}),
+        ...(entry.state.morphs ? { morphs: { ...entry.state.morphs } } : {}),
         children: entry.state.children.map((child) => child.name),
     });
 
@@ -215,12 +233,75 @@ export function persistWorld(world: CapturedWorld, sections: Uint8Array[]): Pers
         objects3D: world.objects3D.map(object3D),
         parts3D: world.parts3D.map(object3D),
         tileMaps: [],
+        ...(world.lights
+            ? {
+                  lights: world.lights.map(({ light, object, state }) => ({
+                      name: light.name,
+                      type: light.type,
+                      ...(object ? { object: object.name } : {}),
+                      state,
+                  })),
+              }
+            : {}),
     };
     for (const { map, tiles } of world.tileMaps) {
         sections.push(bytesOf(tiles));
         persisted.tileMaps.push({ name: map.name, tiles: sections.length - 1 });
     }
     return persisted;
+}
+
+const LIGHT_TYPES: readonly string[] = [
+    "directional",
+    "ambient",
+    "hemisphere",
+    "point",
+    "spot",
+] satisfies BrioLightType[];
+
+/** Throws unless every setting of a saved light has the type it has in a `defaults` light. */
+function lightState(saved: unknown, defaults: object, what: string): void {
+    const values = saved as Record<string, unknown> | null | undefined;
+    for (const [key, fallback] of Object.entries<unknown>({ ...defaults })) {
+        const value = values?.[key];
+        if (typeof fallback === "object" && fallback !== null) {
+            lightState(value, fallback, `${what}.${key}`);
+        } else if (typeof value !== typeof fallback || Number.isNaN(value)) {
+            throw new Error(`Save data is malformed: ${what}.${key} is not a ${typeof fallback}.`);
+        }
+    }
+}
+
+/**
+ * Finds the lights of a persisted world, or makes those that no longer exist: a light has no state besides its settings.
+ *
+ * @param object3D Finds the restored object with a name
+ */
+function resolveLights(
+    saved: unknown,
+    object3D: (name: string) => BrioObject3D | undefined,
+    lookup: WorldLookup,
+    warnings: string[],
+): CapturedLight[] | undefined {
+    if (saved === undefined) return undefined;
+    const defaults = new BrioLight("", "point").captureState();
+    return list<PersistedLight>(saved, "lights").flatMap((entry) => {
+        const name = text(entry?.name, "a light name");
+        if (!LIGHT_TYPES.includes(entry.type)) {
+            throw new Error(`Save data is malformed: the light '${name}' has no known type.`);
+        }
+        lightState(entry.state, defaults, `the light '${name}'`);
+        const { state } = entry;
+        const make = (known: BrioLight | undefined): BrioLight =>
+            known?.type === entry.type ? known : new BrioLight(name, entry.type, state);
+        if (entry.object === undefined) return [{ light: make(lookup.light(name)), state }];
+        const object = object3D(text(entry.object, `the object of the light '${name}'`));
+        if (!object) {
+            warnings.push(`Object '${entry.object}' of the light '${name}' is missing; left out.`);
+            return [];
+        }
+        return [{ light: make(object.lights.find((light) => light.name === name)), object, state }];
+    });
 }
 
 /** Throws unless `value` is a string. */
@@ -242,6 +323,20 @@ function slot(value: unknown, what: string): number {
 function list<T>(value: unknown, what: string): T[] {
     if (!Array.isArray(value)) throw new Error(`Save data is malformed: ${what} is not a list.`);
     return value as T[];
+}
+
+/** The weights of morph targets of a save, by name. */
+function resolveMorphs(value: unknown, name: string): Record<string, number> {
+    const morphs: Record<string, number> = {};
+    for (const [target, weight] of Object.entries(value ?? {}) as [string, unknown][]) {
+        if (typeof weight !== "number" || !Number.isFinite(weight)) {
+            throw new Error(
+                `Save data is malformed: the weight of '${target}' of '${name}' is not a number.`,
+            );
+        }
+        morphs[target] = weight;
+    }
+    return morphs;
 }
 
 /** The section at `index`, or an error naming it. */
@@ -307,6 +402,7 @@ export function resolveWorld(
             tag: text(entry.tag, `the tag of '${name}'`),
             collision: resolveCollision(entry.collision, object, warnings),
             body: resolveBody(entry.body, object, name),
+            ...(entry.morphs ? { morphs: resolveMorphs(entry.morphs, name) } : {}),
             children: list<string>(entry.children, `the children of '${name}'`).flatMap((child) => {
                 const part = resolved3D.get(child) ?? lookup.object3D(child);
                 if (!part) warnings.push(`Part '${child}' of '${name}' is missing; left out.`);
@@ -381,5 +477,11 @@ export function resolveWorld(
             state: state3D(entry, object),
         })),
         tileMaps,
+        lights: resolveLights(
+            persisted.lights,
+            (name) => resolved3D.get(name) ?? lookup.object3D(name),
+            lookup,
+            warnings,
+        ),
     };
 }

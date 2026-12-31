@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.7.0).
+Last updated: 2026-12-31 (v0.8.0).
 
 ## Known issues
 
@@ -33,7 +33,6 @@ Last updated: 2026-12-31 (v0.7.0).
 | Scenes               | `game.setScene()` for a scene with `preload()` / `load()` completes asynchronously.                                                                                                                                                  | `await game.ready()` before touching the scene content.                                                                                     |
 | Packaging            | ESM only: `require("@brio-js/core")` from CommonJS fails.                                                                                                                                                                            | Use `import` (or `await import("@brio-js/core")` from CommonJS).                                                                            |
 | Bundle size          | The 3D backends and model loaders are split out, but `BrioGame` still references the 3D object, camera and math classes, so a 2D-only game bundles about 164 kB minified (48 kB gzip; the backends and loaders add 29 kB on demand). | None yet; see "Before 1.0".                                                                                                                 |
-| glTF                 | Morph targets are ignored (a warning is recorded in `model.warnings`).                                                                                                                                                               | Bake the shapes into bones.                                                                                                                  |
 
 ## Before 1.0
 
@@ -55,7 +54,6 @@ Last updated: 2026-12-31 (v0.7.0).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
   `game.renderStats` since v0.5).
-- **3D particles** (2D emitters are in v0.6).
 
 ## Later
 
@@ -66,6 +64,17 @@ Last updated: 2026-12-31 (v0.7.0).
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
+
+## Done in v0.8.0
+
+The details are under `[0.8.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- 3D particles that face every camera (`BrioParticleEmitter3D`).
+- Morph targets, set by hand or animated, from glTF files or made in code.
+- Vertex colors, meshes whose vertices change, capsules and toruses.
+- Toon shading.
+- Lights in checkpoints and saves.
+- `shader.onCompile()` and the shader lab example.
 
 ## Done in v0.7.0
 

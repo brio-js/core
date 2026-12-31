@@ -23,11 +23,13 @@ export type Scenario =
     | "shadows3d"
     | "instances3d"
     | "skinned3d"
+    | "morphs3d"
     | "levels3d"
     | "props3d"
     | "physics"
     | "ground3d"
-    | "particles";
+    | "particles"
+    | "particles3d";
 
 /**
  * Bytes per frame that engine code allocates in `scenario` with `count` objects.
@@ -53,7 +55,9 @@ export async function engineBytesPerFrame(
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
             const instanced = scenario === "instances3d";
             // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
-            const skinned = scenario === "skinned3d";
+            // Characters whose clip moves a morph target too (A-06)
+            const morphing = scenario === "morphs3d";
+            const skinned = scenario === "skinned3d" || morphing;
             // Objects that change their level of detail, pass their cull distance and leave the sectors in sight while the
             // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
@@ -65,8 +69,11 @@ export async function engineBytesPerFrame(
             const props = scenario === "props3d";
             // Balls and turned capsules that roll in a valley of triangles, a capsule character and queries (P-04)
             const ground = scenario === "ground3d";
+            // Emitters on moving objects, seen by a panning camera (T-03)
+            const sparks = scenario === "particles3d";
             const is3D =
                 props ||
+                sparks ||
                 scenario === "boxes3d" ||
                 scenario === "scaled3d" ||
                 shadows ||
@@ -83,7 +90,7 @@ export async function engineBytesPerFrame(
             // sprites: a small canvas keeps SwiftShader fast
             // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: the scenes with
             // the most fragments use a small canvas
-            const tiny = instanced || mixed || skinned || scenario === "particles";
+            const tiny = instanced || mixed || skinned || sparks || scenario === "particles";
             const game = new B.BrioGame({
                 width: tiny ? 160 : 640,
                 height: tiny ? 90 : 360,
@@ -110,13 +117,19 @@ export async function engineBytesPerFrame(
             const skeleton = B.BrioSkeleton.create("s", [
                 { name: "root" },
                 { name: "tip", parent: "root", position: [0, 0.5, 0] },
+                { name: "box:grow", parent: "root" },
             ]);
             const skin = B.BrioSkin.fromRestPose("skin", skeleton);
+            if (morphing) {
+                const large = B.BrioMesh.createBox("large", 2, 2, 2);
+                bent.setMorphTargets([bent.morphTargetTo("grow", large)]);
+            }
             const sway = new B.BrioAnimationClip("sway").rotation(
                 "tip",
                 [0, 1, 2],
                 [0, 0, 0, 1, 0, 0, 0.38268, 0.92388, 0, 0, 0, 1],
             );
+            if (morphing) sway.morph("box:grow", [0, 1, 2], [0, 1, 0]);
             // Root motion there and back, mixed with the sway in a blend space (A-05). Posed in every frame: with an
             // `updateRate` the JIT sees half the calls and would need a longer warm-up
             const step = new B.BrioAnimationClip("step").translation(
@@ -134,6 +147,7 @@ export async function engineBytesPerFrame(
                 );
                 const animator = new B.BrioAnimator(object, object.pose, [sway, step]);
                 object.animator = animator;
+                if (morphing) animator.bindMorph(object, 2, "grow");
                 animator.addBlendSpace("mix", [
                     { clip: "sway", at: 0 },
                     { clip: "step", at: 1 },
@@ -149,7 +163,7 @@ export async function engineBytesPerFrame(
                           skinned ? bent : B.BrioMesh.createBox("box"),
                           B.BrioMesh.createBox("far"),
                           new B.BrioMaterial("mat", { color: "#f80" }),
-                          ...(props ? [new B.BrioSprite("spr", svg(16, 16))] : []),
+                          ...(props || sparks ? [new B.BrioSprite("spr", svg(16, 16))] : []),
                       ]
                     : [
                           new B.BrioSprite("spr", svg(16, 16)),
@@ -363,6 +377,29 @@ export async function engineBytesPerFrame(
                         ui.addObject(emitter);
                         out.push(emitter);
                         moving.push(emitter);
+                    } else if (sparks) {
+                        const emitter = new B.BrioParticleEmitter3D(`e${i}`, {
+                            sprite: "spr",
+                            capacity: 64,
+                            rate: 30,
+                            lifetime: [0.5, 1.5],
+                            speed: [0.2, 1],
+                            size: 0.05,
+                            gravity: { x: 0, y: -1, z: 0 },
+                            drag: 0.5,
+                            shape: { type: "cone", radius: 0.1, angle: 1 },
+                            sizeOverLife: [1, 0.2],
+                            colorOverLife: ["#fff", "#f40"],
+                            opacityOverLife: [1, 0],
+                            spin: [-2, 2],
+                            blend: i % 2 ? "additive" : "normal",
+                            space: i % 3 ? "world" : "local",
+                        });
+                        const cart = new B.BrioObject3D(`o${i}`, "");
+                        cart.addChild(emitter);
+                        cart.transform.position = { x: (i % 10) - 5, y: 0, z: -(i % 7) };
+                        out.push(cart);
+                        moving.push(cart);
                     } else if (scenario === "tilemap") {
                         const map = new B.BrioTileMap(
                             `map${i}`,

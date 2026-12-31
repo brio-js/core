@@ -514,7 +514,11 @@ export class BrioModel {
         if (!drawn) return this.#instantiateFlat(objectName, meshesArr, meshesArr);
         if (kept === 1) {
             const only = nodes[keep.indexOf(true)];
-            const rigid = only.bone === undefined && !this.#skins[only.skin ?? -1] && !only.lod;
+            const rigid =
+                only.bone === undefined &&
+                only.morphWeights === undefined &&
+                !this.#skins[only.skin ?? -1] &&
+                !only.lod;
             if (
                 only.parent < 0 &&
                 rigid &&
@@ -548,9 +552,20 @@ export class BrioModel {
             const part = (partName: string, index: number): BrioObject3D => {
                 const mesh = meshesArr[index];
                 const material = this.#materialFor(mesh, index);
-                return pose && skin && mesh.joints
-                    ? new BrioSkinnedMesh(partName, mesh.name, material, pose, skin)
-                    : new BrioObject3D(partName, mesh.name, material);
+                const drawn =
+                    pose && skin && mesh.joints
+                        ? new BrioSkinnedMesh(partName, mesh.name, material, pose, skin)
+                        : new BrioObject3D(partName, mesh.name, material);
+                const { morphTargets } = mesh;
+                if (morphTargets.length === 0) return drawn;
+                const weights = drawn.useMorphs(morphTargets);
+                morphTargets.forEach((target, t) => {
+                    const weight = node.morphWeights?.[t];
+                    if (weight !== undefined) weights.set(target.name, weight);
+                    const bone = node.morphBones?.[t];
+                    if (bone !== undefined) animator?.bindMorph(drawn, bone, target.name);
+                });
+                return drawn;
             };
             let object: BrioObject3D;
             if (parts.length === 1) {
@@ -628,6 +643,10 @@ export class BrioModel {
                     ),
                 );
             }
+        }
+        for (const part of root.children.length > 0 ? root.children : [root]) {
+            const targets = this.#meshes.get(part.mesh)?.morphTargets ?? [];
+            if (targets.length > 0) part.useMorphs(targets);
         }
         root.addCollider3D("box", "solid", this.#boundingBox.center, this.#boundingBox.size);
         return root;

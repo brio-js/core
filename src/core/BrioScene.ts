@@ -10,6 +10,7 @@ import { BrioTileMap } from "../assets/BrioTileMap";
 import { BrioSerializer } from "../storage/BrioSerializer";
 import { CompositorSource } from "../rendering/BrioCompositor";
 import { BrioLayer } from "./BrioLayer";
+import { captureLights, restoreLights, type CapturedLight } from "./lightStates";
 import { BrioRegistry } from "./BrioRegistry";
 import { BrioSectors } from "./BrioSectors";
 import { BrioTimer } from "./BrioTimer";
@@ -69,6 +70,8 @@ export interface BrioSceneState {
         /** A copy of its tiles at capture time. */
         tiles: Uint32Array;
     }>;
+    /** Lights of the scene and of its 3D objects, with their settings. */
+    readonly lights?: readonly CapturedLight[];
 }
 
 /**
@@ -402,6 +405,7 @@ export class BrioScene {
             objects3D,
             parts3D,
             tileMaps,
+            lights: captureLights(this.#lights, this.#objects3D.list),
         };
     }
 
@@ -473,6 +477,7 @@ export class BrioScene {
         for (const { map, tiles } of state.tileMaps ?? []) {
             if (this.#tileMaps.get(map.name) === map) map.restoreTiles(tiles);
         }
+        restoreLights(state.lights, this.#lights, this.#objects3D.list);
     }
 
     /**
@@ -491,6 +496,7 @@ export class BrioScene {
             object3D: (name) => objects3D.get(name),
             layer: (name) => this.#layers.get(name),
             tileMap: (name) => this.#tileMaps.get(name),
+            light: (name) => this.#lights.get(name),
         };
     }
 

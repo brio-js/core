@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioMesh } from "../../src/assets/BrioMesh";
-import { BrioShader } from "../../src/assets/BrioShader";
+import { BrioShader, type BrioShaderCompileResult } from "../../src/assets/BrioShader";
 import { BrioConsole } from "../../src/debugging/BrioConsole";
 import { WebGL2Backend } from "../../src/rendering/WebGL2Backend";
 import { WebGPUBackend } from "../../src/rendering/WebGPUBackend";
@@ -205,7 +205,7 @@ describe("WebGPUBackend drawing", () => {
         expect(draw(9)).toEqual([8, 8, 2]);
     });
 
-    it("draws sprites with a canvas shader in batches of one material, plain once it fails", async () => {
+    it("draws sprites with a canvas shader in batches of one material, and keeps the last good one", async () => {
         const backend = await createBackend();
         const shader = new BrioShader("shd_2d", {
             domain: "canvas",
@@ -235,7 +235,8 @@ describe("WebGPUBackend drawing", () => {
         shader.wgsl = { fragment: `${must(shader.wgsl?.fragment)}\n` };
         draw();
         await backend.shadersSettled();
-        expect(draw()).toEqual([5]);
+        // The version that compiled goes on
+        expect(draw()).toEqual([2, 1, 1, 1]);
         expect(reports).toHaveLength(1);
         expect(reports[0]).toContain("BrioShader 'shd_2d' failed to compile");
         expect(reports[0]).toContain("fragment hook, line 2: broken");
@@ -333,6 +334,38 @@ describe("WebGPUBackend shaders", () => {
         shader.wgsl = { fragment: hook.replace("BROKEN", "(*s).roughness = 0.5") };
         drawBox(backend, material);
         expect(pipelines().join()).toContain("(*s).roughness = 0.5");
+    });
+
+    it("keeps drawing the last source that compiled, and reports each result", async () => {
+        const backend = await createBackend();
+        gpu.brokenCode = "BROKEN";
+        const good = hook.replace("BROKEN", "(*s).roughness = 0.5");
+        const shader = new BrioShader("shd_live", { wgsl: { fragment: good } });
+        const results: BrioShaderCompileResult[] = [];
+        const stop = shader.onCompile((result) => results.push(result));
+        const material = new BrioMaterial("a", { shader });
+        const show = async (source: string): Promise<string> => {
+            shader.wgsl = { fragment: source };
+            drawBox(backend, material);
+            await backend.shadersSettled();
+            drawBox(backend, material);
+            await backend.shadersSettled();
+            return pipelines().join();
+        };
+        expect(await show(good)).toContain("roughness = 0.5");
+        // Two failures in a row do not lose it
+        expect(await show(hook)).toContain("roughness = 0.5");
+        expect(await show(`${hook}\n`)).toContain("roughness = 0.5");
+        expect(await show(good.replace("0.5", "0.7"))).toContain("roughness = 0.7");
+        expect(results.map(({ ok }) => ok)).toEqual([true, false, false, true]);
+        expect(results.map(({ version }) => version)).toEqual([1, 2, 3, 4]);
+        expect(results[1]).toMatchObject({
+            backend: "webgpu",
+            errors: [{ hook: "fragment", line: 2, message: "broken" }],
+        });
+        stop();
+        await show(hook);
+        expect(results).toHaveLength(4);
     });
 
     it("draws the error material when a built-in variant fails", async () => {

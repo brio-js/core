@@ -1,10 +1,15 @@
-import type { BrioAnimationClip, BrioTrackInterpolation } from "../../animation/BrioAnimationClip";
+import {
+    sampleTrack,
+    type BrioAnimationClip,
+    type BrioAnimationTrack,
+    type BrioTrackInterpolation,
+} from "../../animation/BrioAnimationClip";
 import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { parseCanvasColor, srgbToLinear } from "../../rendering/color";
 import type { CSSColor } from "../../tools/base_types";
 import type { BrioMaterial } from "../BrioMaterial";
-import type { BrioMesh } from "../BrioMesh";
+import type { BrioMesh, BrioMorphTarget } from "../BrioMesh";
 import type { BrioTexture } from "../BrioTexture";
 import type { ParsedModelNode } from "./OBJLoader";
 
@@ -232,11 +237,70 @@ async function writeMaterials(
     return { materials, textures, samplers, images };
 }
 
+/** The morph targets of a node, by the bones that carry their weights. */
+interface MorphedNode {
+    readonly node: number;
+    readonly bones: readonly number[];
+    /** Weight of each target while no track moves it. */
+    readonly rest: readonly number[];
+}
+
+/**
+ * The tracks of the morph targets of one node as one glTF channel, which has a weight for every target in each key. Tracks
+ * with other keys are read at the moments of all of them.
+ */
+function writeWeights(
+    morphed: MorphedNode,
+    tracks: ReadonlyMap<number, BrioAnimationTrack>,
+    bin: BinaryChunk,
+): Item {
+    const { bones, rest } = morphed;
+    const own = bones.map((bone) => tracks.get(bone));
+    const [first] = own.filter((track) => track !== undefined);
+    const count = bones.length;
+    const same = own.every(
+        (track) =>
+            track?.interpolation === first.interpolation &&
+            track.times.length === first.times.length &&
+            track.times.every((time, k) => time === first.times[k]),
+    );
+    if (same) {
+        const keys = first.values.length / 3;
+        const values = new Float32Array(keys * count);
+        own.forEach((track, t) => {
+            if (!track) return;
+            for (let k = 0; k < keys; k++) values[k * count + t] = track.values[k * 3];
+        });
+        return {
+            input: bin.addAccessor(first.times, "SCALAR", undefined, true),
+            output: bin.addAccessor(values, "SCALAR"),
+            interpolation: INTERPOLATIONS[first.interpolation],
+        };
+    }
+    const moments = new Set(own.flatMap((track) => (track ? Array.from(track.times) : [])));
+    const times = Float32Array.from([...moments].sort((a, b) => a - b));
+    const values = new Float32Array(times.length * count);
+    const value = new Float32Array(4);
+    const cursors = new Uint32Array(1);
+    own.forEach((track, t) => {
+        times.forEach((time, k) => {
+            if (track) sampleTrack(track, Float64Array.of(time, 0), cursors, 0, value, 0);
+            values[k * count + t] = track ? value[0] : rest[t];
+        });
+    });
+    return {
+        input: bin.addAccessor(times, "SCALAR", undefined, true),
+        output: bin.addAccessor(values, "SCALAR"),
+        interpolation: "LINEAR",
+    };
+}
+
 /** glTF `skins` and `animations`; `nodeOfBone` gives the node written for each bone. */
 function writeRig(
     source: GLBSource,
     bin: BinaryChunk,
     nodeOfBone: ReadonlyMap<number, number>,
+    morphed: readonly MorphedNode[],
 ): { skins: Item[]; skinAt: Map<number, number>; animations: Item[] } {
     const skins: Item[] = [];
     const skinAt = new Map<number, number>();
@@ -262,10 +326,15 @@ function writeRig(
         // The format allows one channel per property: the last track wins, as when the clip plays
         const channels = new Map<string, Item>();
         const samplers: Item[] = [];
+        const weights = new Map<number, BrioAnimationTrack>();
         let lastKey = 0;
         for (const track of clip.tracks) {
             lastKey = Math.max(lastKey, track.times[track.times.length - 1]);
             const bone = track.boneIndex ?? source.skeleton?.boneIndex(track.bone) ?? -1;
+            if (morphed.some(({ bones }) => bones.includes(bone))) {
+                weights.set(bone, track);
+                continue;
+            }
             const node = nodeOfBone.get(bone);
             if (node === undefined) {
                 BrioConsole.report(
@@ -282,6 +351,14 @@ function writeRig(
             channels.set(`${node}/${track.path}`, {
                 sampler: samplers.length - 1,
                 target: { node, path: track.path },
+            });
+        }
+        for (const target of morphed) {
+            if (!target.bones.some((bone) => weights.has(bone))) continue;
+            samplers.push(writeWeights(target, weights, bin));
+            channels.set(`${target.node}/weights`, {
+                sampler: samplers.length - 1,
+                target: { node: target.node, path: "weights" },
             });
         }
         if (channels.size === 0) continue;
@@ -335,7 +412,15 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
     sourceNodes.forEach((node, i) => {
         if (node.bone !== undefined) nodeOfBone.set(node.bone, i);
     });
-    const { skins, skinAt, animations } = writeRig(source, bin, nodeOfBone);
+    const targetsOf = (node: ParsedModelNode): readonly BrioMorphTarget[] =>
+        source.meshes[node.meshes[0]]?.morphTargets ?? [];
+    const morphed = sourceNodes.flatMap((node, i): MorphedNode[] => {
+        const { morphBones: bones, morphWeights } = node;
+        if (!bones) return [];
+        const rest = targetsOf(node).map(({ weight }, t) => morphWeights?.[t] ?? weight ?? 0);
+        return [{ node: i, bones, rest }];
+    });
+    const { skins, skinAt, animations } = writeRig(source, bin, nodeOfBone, morphed);
 
     const isSkinned = new Set<number>();
     for (const node of sourceNodes) {
@@ -355,6 +440,9 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
         if (mesh.uvs.length === mesh.vertexCount * 2 && mesh.uvs.some((v) => v !== 0)) {
             attributes.TEXCOORD_0 = bin.addAccessor(mesh.uvs, "VEC2", ARRAY_BUFFER);
         }
+        if (mesh.colors) {
+            attributes.COLOR_0 = bin.addAccessor(mesh.colors, "VEC4", ARRAY_BUFFER);
+        }
         if (mesh.joints && mesh.weights && isSkinned.has(index)) {
             attributes.JOINTS_0 = bin.addAccessor(mesh.joints, "VEC4", ARRAY_BUFFER);
             attributes.WEIGHTS_0 = bin.addAccessor(mesh.weights, "VEC4", ARRAY_BUFFER);
@@ -367,6 +455,16 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
             attributes,
             indices: bin.addAccessor(indices, "SCALAR", ELEMENT_ARRAY_BUFFER),
             ...(material === undefined ? {} : { material }),
+            ...(mesh.morphTargets.length === 0
+                ? {}
+                : {
+                      targets: mesh.morphTargets.map(({ positions, normals }) => ({
+                          POSITION: bin.addAccessor(positions, "VEC3", ARRAY_BUFFER, true),
+                          ...(normals && {
+                              NORMAL: bin.addAccessor(normals, "VEC3", ARRAY_BUFFER),
+                          }),
+                      })),
+                  }),
         };
     };
 
@@ -378,9 +476,15 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
         if (meshAt.has(key)) return meshAt.get(key);
         const primitives = list.map(primitiveOf).filter((p) => p !== undefined);
         const name = list.length === 1 ? short(source.meshes[list[0]]?.name ?? "") : undefined;
+        // The format has one list of weights for all the primitives of a mesh
+        const targets = source.meshes[list[0]]?.morphTargets ?? [];
+        const morphs = targets.length > 0 && {
+            weights: targets.map(({ weight }) => weight ?? 0),
+            extras: { targetNames: targets.map((target) => target.name) },
+        };
         const index =
             primitives.length > 0
-                ? meshes.push({ ...(name && { name }), primitives }) - 1
+                ? meshes.push({ ...(name && { name }), primitives, ...morphs }) - 1
                 : undefined;
         meshAt.set(key, index);
         return index;
@@ -408,6 +512,8 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
             item.mesh = mesh;
             const skin = node.skin === undefined ? undefined : skinAt.get(node.skin);
             if (skin !== undefined) item.skin = skin;
+            const { morphWeights } = node;
+            if (morphWeights && targetsOf(node).length > 0) item.weights = [...morphWeights];
         }
         if (node.light) {
             const { type, color, intensity, range, angle, penumbra } = node.light;
