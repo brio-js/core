@@ -27,6 +27,23 @@ export function parseCanvasColor(color: string): [number, number, number, number
 }
 
 /**
+ * Reads a color that multiplies an image as `0xRRGGBB`. It takes no color names: those need a canvas, which a game
+ * without a display does not have.
+ *
+ * @param color `"#rrggbb"`, `"#rgb"` or `"rgb(r, g, b)"`
+ * @throws {TypeError} When `color` is something else
+ * @internal
+ */
+export function parseTint(color: string): number {
+    const channels = parseCanvasColor(color);
+    if (!channels) {
+        throw new TypeError(`'${color}' is not a color. Use "#rrggbb", "#rgb" or "rgb(r, g, b)".`);
+    }
+    const [r, g, b] = channels;
+    return Math.round(r) * 65536 + Math.round(g) * 256 + Math.round(b);
+}
+
+/**
  * Converts one sRGB-encoded channel in `[0, 1]` to linear light (sRGB EOTF, IEC 61966-2-1).
  *
  * @param c sRGB channel value in `[0, 1]`

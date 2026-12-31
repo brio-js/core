@@ -19,6 +19,7 @@ export const SPRITE_LAYOUT: GPUVertexBufferLayout = {
         { shaderLocation: 1, offset: 8, format: "float32x4" },
         { shaderLocation: 2, offset: 24, format: "float32x4" },
         { shaderLocation: 3, offset: 40, format: "float32x2" },
+        { shaderLocation: 4, offset: 48, format: "float32" },
     ],
 };
 

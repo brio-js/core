@@ -446,6 +446,66 @@ _Avoid_: HDMA Table, Raster Interrupt
 The size a 2D layer is drawn at around a point of the viewport, and how much of the camera zoom it follows.
 _Avoid_: Parallax Zoom
 
+## Mixing 2D and 3D
+
+**3D Sprite (`BrioSprite3D`)**:
+A sprite drawn on a flat quad in the 3D world, hidden by the objects in front of it.
+_Avoid_: Impostor, Decal
+
+**Billboard (`billboard`)**:
+How a 3D sprite turns to the camera: always facing it (`"spherical"`), around its own up axis (`"cylindrical"`), or not at all.
+_Avoid_: Look-At Sprite
+
+**Layer Order of a Camera (`camera.layerOrder`)**:
+The place of a 3D camera among the 2D layers, compared with their `order`.
+_Avoid_: Camera Priority, Render Queue
+
+**Pixel Camera (`camera.pixelCamera`)**:
+A 2D camera whose view a 3D camera copies, so that 3D objects are placed in the pixels of a 2D game.
+_Avoid_: UI Camera
+
+## Animation States
+
+**Animation State Machine (`BrioAnimationStateMachine`)**:
+The rules that choose the clip of a character: its states, its parameters and the ways between the states.
+_Avoid_: Animator Controller, Animation Graph
+
+**Transition**:
+A way from one animation state to another, with the conditions it needs and the length of its cross-fade.
+_Avoid_: Edge, Arrow
+
+**Trigger**:
+A parameter that is set once and used up by the transition it causes.
+_Avoid_: Event (a `BrioClipEvent` is a moment of a clip), Flag
+
+## 2D Look
+
+**Tint (`object.tint`)**:
+A color the sprite of a 2D object is multiplied with.
+_Avoid_: Color Filter, Overlay
+
+**Blend Mode (`object.blendMode`)**:
+Whether a 2D object covers what is under it (`"normal"`) or adds its light to it (`"additive"`).
+_Avoid_: Composite Operation
+
+**Y-Sort (`layer.ySort`)**:
+Drawing the objects of one depth from top to bottom, by their bottom edge in the world.
+_Avoid_: Z-Index, Isometric Sort
+
+## Particles
+
+**Particle Emitter (`BrioParticleEmitter2D`)**:
+A 2D object that creates many small images, moves them and removes them at the end of their lives.
+_Avoid_: Particle System (a system is a `BrioSystem`), Spawner
+
+**Burst**:
+Particles born at once at a moment of the emitter's cycle.
+_Avoid_: Wave, Explosion
+
+**Particle Space (`space`)**:
+Whether particles stay where they were born (`"world"`) or move with their emitter (`"local"`).
+_Avoid_: Reference Frame
+
 ## 3D Visibility
 
 **Level of Detail (`BrioLOD`)**:

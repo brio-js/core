@@ -13,6 +13,33 @@ While the major version is `0`, minor releases may include breaking changes.
   `light.parent` names the object, and `BrioLight.clone()` copies a light.
 - glTF lights (`KHR_lights_punctual`, part of R-12): `model.instantiate(name, { lights: true, lightScale })` creates them
   on the objects of their nodes. The extension is built in, so `BrioModel.registerExtension()` refuses that name.
+- **Sprites in the 3D world** (T-07): `BrioSprite3D` shows a `BrioSprite`, or a frame of a sprite sheet, on a quad that
+  depth-tests against the 3D objects. `billboard` is `"spherical"` (default), `"cylindrical"` or `"none"`; with
+  `pixelsPerUnit`, `anchor`, `lit`, `filter` and `flipX`. `BrioSpriteAnimator` takes any object with a `name` and a
+  `sprite`. Pixels under half opacity are cut out, and these sprites cast no shadow. The 2D canvas backend draws them
+  over the 3D objects, without depth, and warns once.
+- **3D cameras between 2D layers** (T-07): `BrioCamera3D.layerOrder` places what the camera draws above the layers of that
+  order and under the higher ones. Without it a 3D camera draws after every layer, as before.
+- **3D props in 2D games** (T-07): `BrioCamera3D.pixelCamera` makes an orthographic camera in the pixels of a 2D camera;
+  the 2D point `(x, y)` is `(x, -y, z)` in 3D.
+- **Tint and additive blending of 2D objects** (part of T-02): `BrioObject2D.tint` multiplies the sprite with a color, and
+  `blendMode = "additive"` adds it to what is under it. On WebGPU and WebGL2 they do not break batches.
+- **Layers sorted by feet** (part of T-02): with `BrioLayer.ySort`, objects of one depth are drawn by their bottom edge, so
+  characters walk behind and in front of things in games seen from above. `ySortOffset` moves the line of an object.
+- **Animation state machine** (part of A-05): `BrioAnimationStateMachine` chooses the clip of a character from parameters
+  (`set`, `trigger`), with states and transitions written as plain data: conditions, exit time, cross-fade, offset,
+  priority and transitions from any state. It drives a `BrioAnimator`, or sprite clips with `forSprites()`.
+- **Clip tools** (A-07): `BrioAnimationClip.subclip()`, `reverse()`, `retarget()`, `additiveFrom()`, `fromPoses()`, `toJSON()`
+  and `fromJSON()`; `BrioAnimator.capturePose()`, `BrioPose.clone()` and `BrioSkeleton.toBones()`. The option `skeleton` of a
+  clip rejects unknown bones while the clip is written.
+- **2D particles** (part of T-03): `BrioParticleEmitter2D` emits smoke, sparks or rain by rate, by `bursts` or with
+  `emit(count)`. Options for lifetime, speed, direction and spread, gravity, drag, size, color, opacity and sprite over
+  the life, rotation, shape (point, circle, box), `space` and additive `blend`. It is a 2D object, so it goes on layers
+  and follows a parent. `game.random` seeds it, so replays draw the same particles; they are not in snapshots. On the
+  2D canvas an emitter draws at most 1000 particles.
+- `SpriteDraw.tint` and `SpriteDraw.additive` (optional), for custom backends.
+- `RenderPassDescriptor.keepColor` (optional), for custom backends: the pass draws over the picture and clears only the
+  depth.
 
 ## [0.5.0] - 2026-12-31
 

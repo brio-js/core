@@ -1,6 +1,7 @@
 import { MAX_LOD_LEVELS, type BrioLOD } from "../assets/BrioLOD";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
+import type { BrioSprite } from "../assets/BrioSprite";
 import { BrioCamera2D } from "../cameras/BrioCamera2D";
 import { BrioCamera3D } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
@@ -13,11 +14,14 @@ import { DirtyFlag } from "../ecs/ComponentStorage";
 import { ECSWorld } from "../ecs/ECSWorld";
 import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer";
 import { BrioObject2D } from "../objects/BrioObject2D";
+import { NO_TINT } from "./tintedImages";
+import type { SelfDrawn2D } from "../objects/SelfDrawn2D";
 import { BrioInstancedMesh, CELL_IN_VIEW, CELL_SHADOW } from "../objects/BrioInstancedMesh";
 import { BrioSkinnedMesh, type MeshBounds } from "../objects/BrioSkinnedMesh";
 import { BrioObject3D } from "../objects/BrioObject3D";
 import { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
+import { BrioSprite3D } from "../objects/BrioSprite3D";
 import {
     LegacyRenderBackend,
     RenderBackend,
@@ -36,6 +40,8 @@ import {
     MAX_PUNCTUAL_LIGHTS,
 } from "./lighting";
 import { LightPicker, ViewLights } from "./lightSelection";
+import { placeSprite, SpriteQuads } from "./spriteQuads";
+import { sortInPlace } from "../tools/sort";
 import { drawRasterPlane2D, rasterPlaneDrawOf } from "./BrioRasterPlaneRenderer";
 import { drawTileMaps, type TileChunkSink } from "./BrioTileMapRenderer";
 import { LayerView, resolveLayerView } from "../cameras/layerView";
@@ -72,6 +78,34 @@ export interface CompositorSource {
     readonly lights?: readonly BrioLight[];
     /** Sectors of `objects3D`; objects in those a camera does not see are skipped. */
     readonly sectors?: BrioSectors;
+}
+
+/** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
+interface FlatSprite {
+    sprite: BrioSprite | undefined;
+    matrix: Float32Array;
+    opacity: number;
+    depth: number;
+}
+
+/** Farthest first. Returns whole numbers, which are not allocated. */
+function compareFlatDepth(a: FlatSprite, b: FlatSprite): number {
+    if (a.depth === b.depth) return 0;
+    return a.depth > b.depth ? -1 : 1;
+}
+
+/** Lowest `layerOrder` of the cameras above `previous`, or `undefined` when only cameras without one are left. */
+function nextLayerOrder(
+    cameras: readonly BrioCamera3D[],
+    previous: number | undefined,
+): number | undefined {
+    let next: number | undefined;
+    for (let i = 0; i < cameras.length; i++) {
+        const order = cameras[i].layerOrder;
+        if (order === undefined || (previous !== undefined && order <= previous)) continue;
+        if (next === undefined || order < next) next = order;
+    }
+    return next;
 }
 
 /**
@@ -242,6 +276,8 @@ class ChunkSink implements TileChunkSink {
         draw.sh = 0;
         draw.opacity = this.opacity;
         draw.material = undefined;
+        draw.tint = NO_TINT;
+        draw.additive = false;
         return this.backend?.drawSprite?.(draw) ?? false;
     }
 }
@@ -249,6 +285,17 @@ class ChunkSink implements TileChunkSink {
 /** Whether any of `objects` is drawn with a material. */
 function hasMaterial(objects: readonly BrioObject2D[]): boolean {
     for (let i = 0; i < objects.length; i++) if (objects[i].materialId !== 0) return true;
+    return false;
+}
+
+/**
+ * Whether any of `objects` cannot be kept in a picture of the layer: it changes on its own in every frame (particles),
+ * or it adds its light to the layers below, which the picture does not have.
+ */
+function hasLive(objects: readonly BrioObject2D[]): boolean {
+    for (let i = 0; i < objects.length; i++) {
+        if (objects[i].blendMode === "additive" || objects[i].selfDrawn) return true;
+    }
     return false;
 }
 
@@ -280,6 +327,18 @@ export class BrioCompositor {
     #backend3D?: RenderBackend;
     #meshes: AssetsById<BrioMesh> = NO_ASSETS;
     #materials: AssetsById<BrioMaterial> = NO_ASSETS;
+    #spriteAssets: AssetsById<BrioSprite> = NO_ASSETS;
+    readonly #spriteQuads = new SpriteQuads();
+    /** Sprites of the pass that a backend without textures leaves to the 2D canvas; the first `#flatCount` are set. */
+    readonly #flatSprites: FlatSprite[] = [];
+    readonly #flatScratch: (FlatSprite | undefined)[] = [];
+    #flatCount: number = 0;
+    /** Canvas positions of three corners of the sprite being drawn there. */
+    readonly #flatCorners = new Float64Array(6);
+    /** Whether `#drawFlatSprites()` has reported. */
+    #warnedFlat: boolean = false;
+    /** `game.scale` of the frame being drawn. */
+    #gameScale: number = 1;
     readonly #defaultMaterial = new BrioMaterial("mat_brio_default", { color: "#9ca3af" });
     readonly #defaultCamera = new BrioCamera2D("cam_brio_default");
     /** Camera of the `ui` layers: always at the origin, so only their own scale moves them. */
@@ -388,6 +447,7 @@ export class BrioCompositor {
     readonly #pass: RenderPassDescriptor = {
         viewport: { x: 0, y: 0, width: 1, height: 1 },
         clearColor: undefined,
+        keepColor: false,
         viewProjection: NO_VIEW_PROJECTION,
         parameters: this.#passParams,
     };
@@ -412,6 +472,10 @@ export class BrioCompositor {
     #runH = 0;
     /** Canvas-pixel matrix of the layer being drawn (pixel ratio, viewport, camera). */
     readonly #layerMatrix = new Affine2D();
+    /** The same without `game.scale`, for the object that draws itself. */
+    readonly #effectMatrix = new Affine2D();
+    readonly #queueSprite = (draw: Readonly<SpriteDraw>): boolean =>
+        this.#backend2D?.drawSprite?.(draw) ?? false;
     /** Sprite record handed to `drawSprite()`, reused for every sprite. */
     readonly #spriteDraw: SpriteDraw = {
         image: undefined,
@@ -429,6 +493,8 @@ export class BrioCompositor {
         version: -1,
         smooth: true,
         material: undefined,
+        tint: NO_TINT,
+        additive: false,
     };
     /** View of the layer being drawn. */
     readonly #view = new LayerView();
@@ -458,12 +524,16 @@ export class BrioCompositor {
      * is driven through an adapter
      * @param meshes Mesh registry indexed by asset id (`BrioAssetMap.byId`)
      * @param materials Material registry indexed by asset id
+     * @param sprites Sprite registry indexed by asset id, for `BrioSprite3D`
      */
     public configure3D(
         backend: RenderBackend | LegacyRenderBackend | undefined,
         meshes: AssetsById<BrioMesh>,
         materials: AssetsById<BrioMaterial>,
+        sprites: AssetsById<BrioSprite> = NO_ASSETS,
     ): void {
+        this.#spriteAssets = sprites;
+        this.#spriteQuads.clear();
         this.#backend3D = backend ? adaptRenderBackend(backend) : undefined;
         this.#meshes = meshes;
         this.#materials = materials;
@@ -486,6 +556,19 @@ export class BrioCompositor {
                 ? backend
                 : undefined;
         this.#chunkSink.backend = this.#backend2D;
+    }
+
+    /**
+     * Frees what `BrioSprite3D` objects drew an unloaded sprite with.
+     *
+     * @internal
+     * @param sprite Unloaded sprite
+     * @param imageInUse Whether another registered sprite has the same `src`
+     */
+    public releaseSprite(sprite: BrioSprite, imageInUse: boolean): void {
+        this.#spriteQuads.release(sprite, imageInUse, (resource) =>
+            this.#backend3D?.release?.(resource),
+        );
     }
 
     /** Whether sprites draw through the GPU 2D renderer (`configure2D()` got a backend with `sprites2D`). */
@@ -538,6 +621,7 @@ export class BrioCompositor {
         stats.composites = 0;
         this.#spritesRefused = false;
         this.#debug = debug;
+        this.#gameScale = gameScale;
         // Before any save(): a layer filter changes it inside one, and restore() brings it back
         this.#sprites.syncSmoothingState();
         this.#pixelRatio = pixelRatio > 0 ? pixelRatio : 1;
@@ -576,21 +660,34 @@ export class BrioCompositor {
             const cameras =
                 source.cameras2D.length > 0 ? source.cameras2D : this.#defaultCameraList;
 
-            for (let c = 0; c < cameras.length; c++) {
-                this.#renderCameraPass(
-                    ctx,
-                    width,
-                    height,
-                    gameScale,
-                    source,
-                    layers,
-                    cameras[c],
-                    debug,
-                );
-            }
-
-            if (source.cameras3D.length > 0) this.#endSpriteRun();
-            this.#render3DPasses(ctx, source, width, height);
+            // 3D cameras with a `layerOrder` split the layers into groups; usually there is one group
+            let from = 0;
+            let order: number | undefined;
+            do {
+                order = nextLayerOrder(source.cameras3D, order);
+                let to = from;
+                while (to < layers.length && (order === undefined || layers[to].order <= order)) {
+                    to++;
+                }
+                // The last group also counts the pass and draws the debug outlines, so it is never skipped
+                for (let c = 0; c < cameras.length && (to > from || order === undefined); c++) {
+                    this.#renderCameraPass(
+                        ctx,
+                        width,
+                        height,
+                        gameScale,
+                        source,
+                        layers,
+                        from,
+                        to,
+                        cameras[c],
+                        order === undefined ? debug : undefined,
+                    );
+                }
+                if (source.cameras3D.length > 0) this.#endSpriteRun();
+                this.#render3DPasses(ctx, source, width, height, order);
+                from = to;
+            } while (order !== undefined);
         }
 
         // Screen-space "ui" layers of every source go on top of all world content (a game-level HUD stays
@@ -625,6 +722,10 @@ export class BrioCompositor {
         ctx.restore();
     }
 
+    /**
+     * Draws the layers `from` to `to` (excluded) for one 2D camera. `debug` comes with the last group of layers of the
+     * camera only.
+     */
     #renderCameraPass(
         ctx: Context2D,
         width: number,
@@ -632,8 +733,10 @@ export class BrioCompositor {
         gameScale: number,
         source: CompositorSource,
         layers: readonly BrioLayer[],
+        from: number,
+        to: number,
         camera: BrioCamera2D,
-        debug: CompositorDebugOptions,
+        debug: CompositorDebugOptions | undefined,
     ): void {
         const viewport = camera.viewport;
         const vx = Math.round(viewport.x * width);
@@ -641,7 +744,7 @@ export class BrioCompositor {
         const vw = Math.round(viewport.width * width);
         const vh = Math.round(viewport.height * height);
         if (vw <= 0 || vh <= 0) return;
-        this.#stats.passes2D++;
+        if (debug) this.#stats.passes2D++;
 
         // Keeps follow/deadzone/culling math in sync with the real viewport size (split-screen)
         if (camera.size.x !== vw || camera.size.y !== vh) {
@@ -658,7 +761,7 @@ export class BrioCompositor {
         clip.height = vh;
         clip.wanted = true;
 
-        for (let l = 0; l < layers.length; l++) {
+        for (let l = from; l < to; l++) {
             const layer = layers[l];
             if (!layer.visible || layer.policy === "ui") continue;
 
@@ -669,8 +772,7 @@ export class BrioCompositor {
             }
         }
 
-        const outlines = debug.showRenderBounds || debug.showCollisionBounds;
-        if (outlines) {
+        if (debug && (debug.showRenderBounds || debug.showCollisionBounds)) {
             this.#useCanvas(ctx);
             ctx.save();
             ctx.translate(vx, vy);
@@ -848,6 +950,19 @@ export class BrioCompositor {
         return drawn > 0 || sink.refused === 0;
     }
 
+    /** Queues an object that draws itself on the GPU; `false` when the 2D canvas has to draw it. */
+    #queueEffect(effect: SelfDrawn2D, gameScale: number): boolean {
+        const backend = this.#backend2D;
+        if (!backend || !this.#openSpriteRun(backend)) return false;
+        const matrix = this.#effectMatrix.copy(this.#layerMatrix);
+        if (gameScale !== 1) matrix.scale(gameScale, gameScale);
+        const draw = this.#spriteDraw;
+        draw.smooth = this.#sprites.smooth;
+        const count = effect.queue(this.#queueSprite, matrix, draw, this.#sprites.spriteAssets);
+        if (count > 0) this.#stats.gpuSprites2D += count;
+        return count >= 0;
+    }
+
     /** Draws the visible chunks of the layer's tile maps on `ctx`, which holds the layer view. */
     #drawLayerTileMaps(ctx: Context2D, layer: BrioLayer, gameScale: number): void {
         if (layer.tileMaps.length === 0) return;
@@ -875,13 +990,25 @@ export class BrioCompositor {
         if (layer.filter !== undefined) this.#sprites.applySmoothingTo(ctx);
         for (let i = 0; i < objects.length; i++) {
             const obj = objects[i];
-            if (cull && !BrioCamera2D.isVisibleIn(obj, view)) {
+            const effect = obj.selfDrawn;
+            if (
+                cull &&
+                !(effect ? effect.isVisibleIn(view) : BrioCamera2D.isVisibleIn(obj, view))
+            ) {
                 this.#stats.objectsCulled++;
+                continue;
+            }
+            this.#stats.objectsDrawn++;
+            if (effect) {
+                const gameScale = this.#gameScale;
+                ctx.save();
+                if (gameScale !== 1) ctx.scale(gameScale, gameScale);
+                effect.drawOn(ctx, this.#sprites.spriteAssets);
+                ctx.restore();
                 continue;
             }
             if (obj.materialId !== 0) this.#warnPlain(this.#materials.byId(obj.materialId));
             this.#sprites.renderObject(obj, ctx);
-            this.#stats.objectsDrawn++;
         }
     }
 
@@ -970,11 +1097,27 @@ export class BrioCompositor {
         const stats = this.#stats;
         for (let i = 0; i < objects.length; i++) {
             const obj = objects[i];
-            if (cull && !BrioCamera2D.isVisibleIn(obj, view)) {
+            const effect = obj.selfDrawn;
+            if (
+                cull &&
+                !(effect ? effect.isVisibleIn(view) : BrioCamera2D.isVisibleIn(obj, view))
+            ) {
                 stats.objectsCulled++;
                 continue;
             }
             stats.objectsDrawn++;
+            if (effect) {
+                if (this.#queueEffect(effect, gameScale)) continue;
+                this.#useCanvas(ctx);
+                ctx.save();
+                if (sprites.layerFilter !== undefined) sprites.applySmoothingTo(ctx);
+                ctx.translate(vx, vy);
+                this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
+                if (gameScale !== 1) ctx.scale(gameScale, gameScale);
+                effect.drawOn(ctx, sprites.spriteAssets);
+                ctx.restore();
+                continue;
+            }
             const result = sprites.spriteDrawOf(obj, matrix, draw);
             if (result === SpriteDrawResult.Nothing) continue;
             draw.material = obj.materialId === 0 ? undefined : this.#materials.byId(obj.materialId);
@@ -1045,7 +1188,9 @@ export class BrioCompositor {
         const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
         const objects = layer.getSortedObjects();
         // The cache is a 2D canvas, which runs no shader, and shaders are often animated
-        if (this.#backend2D && !this.#spritesRefused && hasMaterial(objects)) {
+        const live =
+            (this.#backend2D && !this.#spritesRefused && hasMaterial(objects)) || hasLive(objects);
+        if (live) {
             cache.valid = false;
             this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
             return;
@@ -1124,6 +1269,8 @@ export class BrioCompositor {
             draw.sh = 0;
             draw.opacity = 1;
             draw.material = undefined;
+            draw.tint = NO_TINT;
+            draw.additive = false;
             const queued = this.#openSpriteRun(backend) && backend.drawSprite?.(draw);
             draw.image = undefined;
             if (queued) return;
@@ -1193,15 +1340,26 @@ export class BrioCompositor {
         return canvas;
     }
 
-    #render3DPasses(ctx: Context2D, source: CompositorSource, width: number, height: number): void {
+    #render3DPasses(
+        ctx: Context2D,
+        source: CompositorSource,
+        width: number,
+        height: number,
+        order: number | undefined,
+    ): void {
         const backend = this.#backend3D;
         // A camera without objects still clears its viewport to its clear color
-        if (!backend || source.cameras3D.length === 0) return;
+        if (!backend) return;
+        let any = false;
+        for (let c = 0; c < source.cameras3D.length; c++) {
+            if (source.cameras3D[c].layerOrder === order) any = true;
+        }
+        if (!any) return;
         // World matrices of the source's bound 3D objects, parents first, read below without further checks (WP-08)
         const hierarchy = source.world.storage.hierarchy3D;
         hierarchy?.update();
         try {
-            this.#draw3DPasses(ctx, source, width, height, backend);
+            this.#draw3DPasses(ctx, source, width, height, backend, order);
         } finally {
             hierarchy?.close();
         }
@@ -1213,6 +1371,7 @@ export class BrioCompositor {
         width: number,
         height: number,
         backend: RenderBackend,
+        order: number | undefined,
     ): void {
         // A backend that draws on the 2D canvas itself comes after what another one has drawn
         if (this.#gpuFrame !== backend) this.#present();
@@ -1223,7 +1382,19 @@ export class BrioCompositor {
 
         for (let c = 0; c < source.cameras3D.length; c++) {
             const camera = source.cameras3D[c];
+            if (camera.layerOrder !== order) continue;
             this.#viewIndex = c % SEPARATE_VIEWS;
+            const pixels = camera.pixelCamera;
+            if (pixels) {
+                const vw = pixels.viewport.width * width;
+                const vh = pixels.viewport.height * height;
+                const view = this.#view;
+                camera.matchPixels(
+                    resolveLayerView(view, pixels, undefined, vw, vh, this.#gameScale),
+                    vw,
+                    vh,
+                );
+            }
             const views = camera.views;
             if (views.length === 0) {
                 // Keeps the projection undistorted for any viewport shape (split-screen, minimaps)
@@ -1320,6 +1491,9 @@ export class BrioCompositor {
         const pass = this.#pass;
         pass.viewport = viewport;
         pass.clearColor = camera.clearColor;
+        pass.keepColor =
+            !camera.clearColor &&
+            (camera.layerOrder !== undefined || camera.pixelCamera !== undefined);
         pass.viewProjection = viewProj;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;
@@ -1329,6 +1503,7 @@ export class BrioCompositor {
         const submission = this.#submission;
         submission.reset();
         this.#boundsCount = 0;
+        this.#flatCount = 0;
         this.#prepareShadowCulling(backend, camera, reuse);
         const eye = this.#eye;
         const position = camera.eyePosition;
@@ -1351,6 +1526,7 @@ export class BrioCompositor {
         this.#stats.triangles3D += stats.triangles;
         this.#stats.instances3D += stats.instances ?? 0;
         this.#stats.instancedDraws3D += stats.instancedDraws ?? 0;
+        if (this.#flatCount > 0) this.#drawFlatSprites(ctx, viewport, viewProj);
         if (this.#boundsCount > 0) {
             // The outlines go above this pass, so it reaches the canvas first
             this.#present();
@@ -1443,6 +1619,8 @@ export class BrioCompositor {
             if (obj.mesh) this.#stats.objects3DHiddenBySector++;
         } else if ((layers & camera.cullingMask) === 0) {
             if (obj.mesh) this.#stats.objects3DMasked++;
+        } else if (obj instanceof BrioSprite3D) {
+            this.#renderSprite3D(obj, opacity, camera);
         } else if (obj.mesh) {
             const full = this.#meshes.byId(obj.meshId);
             const world = obj.transform.frameWorldMatrix;
@@ -1485,6 +1663,125 @@ export class BrioCompositor {
         for (let i = 0; i < children.length; i++) {
             this.#renderObject3D(children[i], camera, opacity, layers, hidden);
         }
+    }
+
+    /**
+     * Submits a sprite of the 3D world as a quad placed for this camera. Its image may still be loading: then it is
+     * left out. Shadow maps ignore transparency, so a sprite casts none.
+     */
+    #renderSprite3D(obj: BrioSprite3D, opacity: number, camera: BrioCamera3D): void {
+        const sprite = this.#spriteAssets.byId(obj.spriteId);
+        const quad = sprite && this.#spriteQuads.quadOf(sprite);
+        if (!sprite || !quad) return;
+        placeSprite(obj, quad, obj.transform.frameWorldMatrix, camera.viewMatrix);
+        const world = obj.quadMatrix;
+        if (!this.#isMeshVisible(obj, quad.mesh, world, camera)) {
+            this.#stats.objects3DCulled++;
+            return;
+        }
+        this.#stats.objects3DDrawn++;
+        if (this.#backend3D?.capabilities.textures === false) {
+            const flat = (this.#flatSprites[this.#flatCount++] ??= {
+                sprite,
+                matrix: world,
+                opacity,
+                depth: 0.5,
+            });
+            const v = camera.viewMatrix;
+            flat.sprite = sprite;
+            flat.matrix = world;
+            flat.opacity = opacity;
+            flat.depth = -(v[2] * world[12] + v[6] * world[13] + v[10] * world[14] + v[14]);
+            return;
+        }
+        const picker = this.#lightPicker;
+        if (picker.active && obj.lit) picker.pick(this.#sphere);
+        this.#submission.add(
+            quad.mesh,
+            this.#debug?.wireframe3D
+                ? this.#drawMaterial(obj)
+                : this.#spriteQuads.materialOf(sprite, obj),
+            world,
+            opacity,
+            obj.receiveShadow ? SHADOW_RECEIVE : 0,
+            false,
+            undefined,
+            undefined,
+            picker.low,
+            picker.high,
+        );
+    }
+
+    /**
+     * Draws the sprites of a pass on the 2D canvas, farthest first, for a backend that cannot draw images (Canvas2D).
+     * They go over the 3D objects of the pass, because it has no depth buffer. A quad seen at an angle is drawn as a
+     * parallelogram, without perspective.
+     */
+    #drawFlatSprites(ctx: Context2D, viewport: ViewportRect, viewProj: Mat4): void {
+        const count = this.#flatCount;
+        this.#flatCount = 0;
+        if (!this.#warnedFlat) {
+            this.#warnedFlat = true;
+            BrioConsole.report(
+                "warn",
+                "BrioCompositor: the 2D canvas backend draws every BrioSprite3D over the 3D objects, without depth or lighting.",
+            );
+        }
+        const gpuFrame = this.#gpuFrame;
+        this.#present();
+        this.#gpuFrame = gpuFrame;
+        sortInPlace(this.#flatSprites, count, compareFlatDepth, this.#flatScratch);
+        const width = ctx.canvas.width;
+        const height = ctx.canvas.height;
+        const px = viewport.x * width;
+        const py = viewport.y * height;
+        const pw = viewport.width * width;
+        const ph = viewport.height * height;
+        const m = this.#flatCorners;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(px, py, pw, ph);
+        ctx.clip();
+        for (let i = 0; i < count; i++) {
+            const flat = this.#flatSprites[i];
+            const sprite = flat.sprite;
+            flat.sprite = undefined;
+            if (!sprite) continue;
+            const w = flat.matrix;
+            // Top left, top right and bottom left corners in canvas pixels
+            let visible = true;
+            for (let c = 0; c < 3; c++) {
+                const lx = c === 1 ? 0.5 : -0.5;
+                const ly = c === 2 ? -0.5 : 0.5;
+                const x = w[0] * lx + w[4] * ly + w[12];
+                const y = w[1] * lx + w[5] * ly + w[13];
+                const z = w[2] * lx + w[6] * ly + w[14];
+                const cw = viewProj[3] * x + viewProj[7] * y + viewProj[11] * z + viewProj[15];
+                if (!(cw > 1e-6)) visible = false;
+                const cx = viewProj[0] * x + viewProj[4] * y + viewProj[8] * z + viewProj[12];
+                const cy = viewProj[1] * x + viewProj[5] * y + viewProj[9] * z + viewProj[13];
+                m[c * 2] = px + (cx / cw + 1) * 0.5 * pw;
+                m[c * 2 + 1] = py + (1 - cy / cw) * 0.5 * ph;
+            }
+            if (!visible) continue;
+            const image = sprite.element;
+            const region = sprite.sourceRect;
+            ctx.globalAlpha = Math.min(1, flat.opacity);
+            ctx.setTransform(m[2] - m[0], m[3] - m[1], m[4] - m[0], m[5] - m[1], m[0], m[1]);
+            ctx.drawImage(
+                image,
+                region?.x ?? 0,
+                region?.y ?? 0,
+                region?.width ?? image.naturalWidth,
+                region?.height ?? image.naturalHeight,
+                0,
+                0,
+                1,
+                1,
+            );
+        }
+        ctx.restore();
     }
 
     /**

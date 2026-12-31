@@ -1,3 +1,4 @@
+import { ADDITIVE_SLOT } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
 import {
     FEATURE_ALPHA_TEST,
@@ -458,12 +459,12 @@ export function buildSpriteWgsl(slots: number): string {
     );
     const cases = indices.map((i) => {
         const uv = `inside(v, vec2f(textureDimensions(image${i})))`;
-        const read = `return textureSampleGrad(image${i}, sampler${i}, ${uv}, dx, dy) * v.opacity;`;
+        const read = `return textureSampleGrad(image${i}, sampler${i}, ${uv}, dx, dy) * v.color;`;
         return `        ${i === slots - 1 ? "default" : `case ${i}u`}: { ${read} }`;
     });
     const body =
         slots === 1
-            ? "    return textureSample(image0, sampler0, inside(v, vec2f(textureDimensions(image0)))) * v.opacity;"
+            ? "    return textureSample(image0, sampler0, inside(v, vec2f(textureDimensions(image0)))) * v.color;"
             : `    let dx = dpdx(v.uv);
     let dy = dpdy(v.uv);
     switch v.slot {
@@ -475,14 +476,19 @@ struct Run { invSize: vec4f };
 ${bindings.join("\n")}
 struct V {
     @builtin(position) p: vec4f, @location(0) uv: vec2f,
-    @location(1) @interpolate(flat, either) uvRect: vec4f, @location(2) opacity: f32,
+    @location(1) @interpolate(flat, either) uvRect: vec4f, @location(2) @interpolate(flat, either) color: vec4f,
     @location(3) @interpolate(flat, either) slot: u32,
 };
-@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f) -> V {
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f, @location(4) packed: f32) -> V {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u));
     let p = origin + edges.xy * corner.x + edges.zw * corner.y;
+    let rgb = u32(packed);
+    let tint = vec3f(vec3u(rgb >> 16u, (rgb >> 8u) & 255u, rgb & 255u)) / 255.0;
+    let slot = u32(look.y);
+    // Premultiplied: without its alpha, a color is added to the picture and hides nothing
+    let color = vec4f(tint, select(1.0, 0.0, slot >= ${ADDITIVE_SLOT}u)) * look.x;
     return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), mix(uvRect.xy, uvRect.zw, corner),
-        uvRect, look.x, u32(look.y));
+        uvRect, color, slot % ${ADDITIVE_SLOT}u);
 }
 // Like drawImage() with a source rectangle, filtering never reads texels outside it
 fn inside(v: V, size: vec2f) -> vec2f {

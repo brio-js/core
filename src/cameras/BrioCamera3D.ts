@@ -2,6 +2,8 @@ import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioVec3, Mat4, Matrix4, Vec3, Vector3 } from "../math/index";
 import { ScratchVec3 } from "../math/scratch";
 import type { BrioObject3D } from "../objects/BrioObject3D";
+import type { BrioCamera2D } from "./BrioCamera2D";
+import type { LayerView } from "./layerView";
 
 /**
  * 3D projection mode supported by `BrioCamera3D`.
@@ -111,6 +113,10 @@ export interface BrioCamera3DOptions {
     fog?: BrioFog;
     /** Render layers the camera draws, as bit flags (defaults to all of them). */
     cullingMask?: number;
+    /** Place of the camera among the 2D layers (see `BrioCamera3D.layerOrder`). */
+    layerOrder?: number;
+    /** 2D camera to match in pixels (see `BrioCamera3D.pixelCamera`). */
+    pixelCamera?: BrioCamera2D;
 }
 
 /**
@@ -141,6 +147,7 @@ export class BrioCamera3D {
     #near: number = 0;
     #far: number = 0;
     #orthoSize: number = 0;
+    #layerOrder: number | undefined;
     #viewport: BrioViewport;
 
     /** Optional CSS color used by `BrioGame` to clear this camera's viewport before rendering (transparent when `undefined`). */
@@ -272,6 +279,8 @@ export class BrioCamera3D {
         this.exposure = Math.max(0, options.exposure ?? 1);
         this.fog = options.fog;
         this.cullingMask = options.cullingMask ?? -1;
+        this.layerOrder = options.layerOrder;
+        this.pixelCamera = options.pixelCamera;
     }
 
     /** Unique camera identifier. */
@@ -442,6 +451,83 @@ export class BrioCamera3D {
         this.#shakeIntensity = Math.max(0, intensity);
         this.#shakeDuration = Math.max(0, durationSeconds);
         this.#shakeElapsed = 0;
+    }
+
+    /**
+     * Place of what this camera draws among the 2D layers: above the layers of the same `order` or lower, and under
+     * the higher ones. `"ui"` layers are always on top. Without a `clearColor`, a camera with an order draws over the
+     * layers under it.
+     *
+     * `undefined` (default) draws after all of them and erases what is under the viewport, except with a
+     * `pixelCamera`.
+     *
+     * With several 2D cameras whose viewports overlap, each group of layers is drawn for all of them before the next
+     * one.
+     *
+     * @example
+     * ```ts
+     * // Backdrop (order 0), then the 3D objects, then the foreground (order 10)
+     * camera3D.layerOrder = 5;
+     * ```
+     */
+    public get layerOrder(): number | undefined {
+        return this.#layerOrder;
+    }
+    public set layerOrder(value: number | undefined) {
+        this.#layerOrder = value !== undefined && Number.isNaN(value) ? undefined : value;
+    }
+
+    /**
+     * Makes this an orthographic camera in the pixels of a 2D camera, for 3D props in a 2D game: the 2D point `(x, y)`
+     * is `(x, -y, z)` in 3D, because y points up there. It follows the position, zoom, rotation and viewport of the 2D
+     * camera and `game.scale`, so its own position, target, projection and viewport are overwritten in each frame.
+     * Objects are visible from `z = -1000` to `1000`. Give models a scale in pixels.
+     *
+     * @example
+     * ```ts
+     * const props = new BrioCamera3D("props", { pixelCamera: camera2D, layerOrder: 5 });
+     * chest.transform.position = { x: 320, y: -200, z: 0 };
+     * chest.transform.scale = { x: 32, y: 32, z: 32 };
+     * ```
+     */
+    public pixelCamera: BrioCamera2D | undefined;
+
+    /**
+     * Places the camera over the pixels of `pixelCamera`.
+     *
+     * @internal
+     * @param view What the 2D camera sees
+     * @param width Width of the viewport in pixels
+     * @param height Height of the viewport in pixels
+     */
+    public matchPixels(view: Readonly<LayerView>, width: number, height: number): void {
+        const camera = this.pixelCamera;
+        if (!camera || !(width > 0) || !(height > 0)) return;
+        const x = view.x + (width * 0.5) / view.scaleX;
+        const y = -(view.y + (height * 0.5) / view.scaleY);
+        this.projection = "orthographic";
+        this.orthoSize = (height * 0.5) / view.scaleY;
+        this.near = 0.1;
+        this.far = 2001;
+        this.viewport = camera.viewport;
+        this.#position.set(x, y, 1000);
+        this.#target.set(x, y, 0);
+        const sin = Math.sin(camera.rotation);
+        const cos = Math.cos(camera.rotation);
+        this.#up.set(sin, cos, 0);
+        // What lookAt() would write for these vectors, without the numbers it allocates to read them
+        const m = this.#viewMatrix;
+        m[0] = cos;
+        m[1] = sin;
+        m[4] = -sin;
+        m[5] = cos;
+        m[10] = 1;
+        m[12] = sin * y - cos * x;
+        m[13] = -sin * x - cos * y;
+        m[14] = -1000;
+        m[15] = 1;
+        m[2] = m[3] = m[6] = m[7] = m[8] = m[9] = m[11] = 0;
+        this.#viewDirty = false;
     }
 
     /**

@@ -60,6 +60,9 @@ export interface BrioObject3DState {
     readonly body?: BrioRigidBodyState;
     /** What the animator plays, or `undefined` without one. */
     readonly animator?: BrioAnimatorState;
+    /** Sprite and mirroring of a `BrioSprite3D`. */
+    readonly sprite?: string;
+    readonly flipX?: boolean;
     /** Child parts at capture time. */
     readonly children: readonly BrioObject3D[];
 }

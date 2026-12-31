@@ -81,7 +81,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` done; `FontFace` loading and bitmap fonts open | T-02 |
 | WP-38 tile maps | Chunks and Tiled import done; flips, animated tiles, several tilesets open (`ROADMAP.md`) | T-02 |
-| WP-39, WP-40 2D lights, particles | Open | T-04, T-03 |
+| WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | DPR and `"fit"` done; integer scale and render scale open | Q-01 |
@@ -143,8 +143,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-07** mixing 2D and 3D, unblocked by T-01.
-2. **R-10** grid of static objects, when a game needs it.
+1. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
 P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
@@ -619,15 +618,26 @@ Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive la
 bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
 and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
 
-#### A-05 State machine, blend spaces, root motion, attachments, update rate `[ ]`
+#### A-05 State machine, blend spaces, root motion, attachments, update rate `[~]`
 
 P1, M. Depends on A-04. Design: WP-27. The state machine also drives sprite clips (T-06). Accept: as in WP-27.
+
+Slice 1 (state machine) done on 2026-12-31: `BrioAnimationStateMachine`; attachments came with A-04 (`animator.attach`).
+Decisions:
+- The definition is plain data (states, parameters, transitions), checked and resolved to indices in the constructor, so an
+  update compares numbers. Errors name the transition and what it asks for.
+- The machine keeps its own clock per state instead of reading the animator, so skeletal and sprite clips follow the same
+  rules. `exitTime` counts from the entry: with a repeating clip, `1` is the end of its first round.
+- One transition per update, and none from `"*"` to the state itself.
+- It is a `BrioSystem` that the game registers, like a sprite animator.
+
+Open: blend spaces, root motion, `updateRate`, and the walk-run-jump example.
 
 #### A-06 Morph targets `[ ]`
 
 P2, M. Depends on A-04. Design: WP-28. Accept: as in WP-28.
 
-#### A-07 Authoring skeletons and clips in code `[ ]`
+#### A-07 Authoring skeletons and clips in code `[x]`
 
 P1, M. Depends on A-04. Tier: core data API. Stone: `animation`.
 
@@ -652,6 +662,19 @@ const bent = BrioAnimationClip.fromPoses("clip_bend", [pose, otherPose], [0, 0.4
 - Clips and skeletons serialize to plain JSON for scene documents (C-06) and to glTF (A-10).
 
 Why: procedural creatures, tests without model files, teaching, and the MCP tools, which create content as data. Accept: a clip built in code plays identically to the same clip loaded from a generated GLB; builder errors name the bone and the key.
+
+Done on 2026-12-31. The builders came with A-03 and A-04; this package added `subclip()`, `reverse()`, `retarget()`,
+`additiveFrom()`, `BrioAnimationClip.fromPoses()`, `animator.capturePose()`, `toJSON()` / `fromJSON()` and
+`skeleton.toBones()`. Decisions:
+- The names of the sketch are not all kept: clips use the constructor and `translation()` instead of `create()` and
+  `position()`, which A-04 released.
+- `subclip()` and `reverse()` keep the interpolation of each track, and a cubic curve cut in the middle keeps its shape.
+  Tests compare the motion at many moments with the original.
+- `additiveFrom()` stores the reference value in the track (`BrioAnimationTrack.reference`) instead of subtracting it from
+  the keys, so the clip still plays as itself on a normal layer.
+- `retarget()` copies rotations as they are; skeletons with other bone axes need a tool outside the engine. With `from`,
+  translations are fitted to the lengths of the new bones.
+- The option `skeleton` of a clip checks bone names while it is built. Export to glTF is A-10.
 
 #### A-08 Skin binding `[ ]`
 
@@ -778,7 +801,7 @@ Done (slice 4, 2026-12-31):
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
-- `tint`, `blendMode`, `ySort`; `BrioShape2D`; `BrioNineSlice`; repeated sprites.
+- `tint`, `blendMode`, `ySort` (done, see below); `BrioShape2D`; `BrioNineSlice`; repeated sprites.
 - `BrioFont` through the `FontFace` interface in `preload()`; `BrioBitmapFont`.
 - Tile maps: flipped and rotated tiles, animated tiles, several tilesets.
 
@@ -793,10 +816,18 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 
 Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
 through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
-`filter`). Open: palettes. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+`filter`). Open: palettes, and shapes, nine-slices, fonts and the tile map remainder of the first list. A plane has one point of view, so a split screen needs one plane per view, and its state is not
 part of checkpoints.
 
-#### T-03 Particles `[ ]`
+Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `BrioLayer.ySort`. Decisions:
+- `blendMode` is `"normal"` or `"additive"`: with premultiplied colors both fit one blend state, so they share batches (see
+  T-03). Multiply and screen would need a batch break and are left out until a game asks.
+- The 2D canvas multiplies a copy of the image and keeps the last 16 per image.
+- `ySort` works inside one `transform.depth`, by the bottom edge in the world. It sorts in every frame without allocating.
+- An additive object on a `"static"` layer is drawn in every frame: the cached picture of the layer cannot add light to the
+  layers below.
+
+#### T-03 Particles `[~]`
 
 P1, M. Depends on T-01 for 2D, R-08 for 3D. Design: WP-40. Tier: opt-in module. Stone: new `particles`.
 
@@ -810,6 +841,22 @@ P1, M. Depends on T-01 for 2D, R-08 for 3D. Design: WP-40. Tier: opt-in module. 
 - GPU simulation is a WebGPU extra (G-05).
 
 Accept: 10,000 particles within the frame budget of F-03; no allocation once running; identical frames across two replays.
+
+Slice 1 (2D) done on 2026-12-31: `BrioParticleEmitter2D`. Decisions:
+- The emitter is a `BrioObject2D`: layers, order, parents, scenes, copies and `game.destroy()` work as for any object. The
+  compositor asks an object for `selfDrawn` (internal), so the engine core does not import the particle module.
+- Particles go through the sprite batchers. An instance gained one float, the tint, and additive blending is a flag in
+  the texture slot: the shader multiplies the alpha of the premultiplied color by 0, so both blend modes share a batch.
+- `space: "world"` is the default, as smoke and sparks need it.
+- Each emitter has its own generator (mulberry32), seeded by `game.random` in its first frame. Every particle takes the
+  same count of numbers, so changing one option does not change the others.
+- The 2D canvas draws at most 1000 particles of an emitter, and rounds their colors to 8 steps to reuse tinted images.
+- 10,000 particles take 0.7 ms of CPU per frame in Chromium in a cloud container (0.1 ms to move, 0.6 ms to describe).
+  Heap scenario `particles`: 141 B per frame on WebGL2, nothing per emitter.
+- Colors over life take hex and `rgb()` only: names need a canvas to be read, which a headless game does not have.
+
+Open: slice 2, `BrioParticleEmitter3D` (billboards in the vertex shader, the cone shape, bones, after the blended
+materials of R-03).
 
 #### T-04 2D lights `[ ]`
 
@@ -843,7 +890,7 @@ P1, S. Design: WP-29. Fixes D-13. Accept: as in WP-29.
 
 Done on 2026-12-08: `BrioSpriteAnimator` (a `BrioSystem`), `BrioTween` on `BrioTimer` and `game.tween()`, and `BrioEasing` adapted from Godot with Penner's notice. `BrioAnimation` stays as the clip and keeps its single-object playback, documented as such, since dropping it gains nothing. The state machine of WP-27 that drives sprite clips is not part of this package; it arrives with the state machine package that depends on A-04 (WP-27).
 
-#### T-07 Mixing 2D and 3D `[ ]`
+#### T-07 Mixing 2D and 3D `[x]`
 
 P1, M. Depends on T-01. Stones: `rendering`, `scenes`, `objects`.
 
@@ -853,6 +900,19 @@ P1, M. Depends on T-01. Stones: `rendering`, `scenes`, `objects`.
 - Render-target cameras (R-01) cover the remaining cases: a 3D scene shown as a texture in 2D, and a 2D scene on a 3D surface.
 
 Accept: goldens of a billboard in a 3D scene, a 3D prop between two 2D layers, and unchanged goldens for every existing example.
+
+Done on 2026-12-31. Decisions:
+- `BrioCamera3D.layerOrder` splits the layers of a source into groups. With several 2D cameras, a group is drawn for all of
+  them before the next one; this only shows when their viewports overlap.
+- A 3D pass without `clearColor` erases the 2D content under it, as it always did. A camera with a `layerOrder` or a
+  `pixelCamera` keeps it, through the new `RenderPassDescriptor.keepColor`. Backends of the per-object API erase it still.
+- `BrioCamera3D.pixelCamera` instead of a special layer: the camera copies the view of a 2D camera, so the prop is a common
+  `BrioObject3D` with lights, shadows and materials. It does not follow the parallax factor of a layer.
+- Billboards are placed on the CPU per view, like any other object, and not in the vertex shader. T-03 asks for the shader
+  because particles share one buffer between cameras; a sprite is one object and gets culling and instancing this way.
+- Sprites are cut out at half opacity and cast no shadow (the shadow map ignores alpha). Soft edges wait for R-03.
+- Goldens on WebGL2 (`e2e/mixed-dimensions.spec.ts`), parity with WebGPU (`sprites`, `layers`), the order checked pixel by
+  pixel on WebGL2 and Canvas2D, and the heap scenario `props3d`: 461 B per frame on WebGL2, nothing per object.
 
 ### Track Q: resolution and image quality
 
