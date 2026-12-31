@@ -19,6 +19,10 @@ export interface ModelLoaderLimits {
     maxSkins: number;
     /** Maximum number of joints in one glTF skin (defaults to 1,024). */
     maxJoints: number;
+    /** Maximum number of animation channels of one glTF file (defaults to 65,536). */
+    maxAnimationChannels: number;
+    /** Maximum number of keyframes of one animation channel (defaults to 1,048,576). */
+    maxKeyframes: number;
     /** Maximum bytes that glTF extension handlers may decode for one model (defaults to 512 MiB). */
     maxDecodedBytes: number;
 }
@@ -54,6 +58,8 @@ const DEFAULT_LIMITS: ModelLoaderLimits = {
     maxNodes: 65536,
     maxSkins: 1024,
     maxJoints: 1024,
+    maxAnimationChannels: 65536,
+    maxKeyframes: 1024 * 1024,
     maxDecodedBytes: 512 * 1024 * 1024,
 };
 

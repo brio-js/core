@@ -11,6 +11,13 @@ import { BrioSpriteSheet as SpriteSheet } from "./assets/BrioSpriteSheet";
 import { BrioAnimation as Animation } from "./assets/BrioAnimation";
 import { BrioSpriteAnimator as SpriteAnimator } from "./animation/BrioSpriteAnimator";
 import { BrioTween as Tween } from "./animation/BrioTween";
+import { BrioAnimationClip as AnimationClip } from "./animation/BrioAnimationClip";
+import { BrioAnimator as Animator } from "./animation/BrioAnimator";
+import {
+    BrioPose as Pose,
+    BrioSkeleton as Skeleton,
+    BrioSkin as Skin,
+} from "./animation/BrioSkeleton";
 import { BrioEasing as Easing } from "./animation/BrioEasing";
 import { BrioMesh as Mesh } from "./assets/BrioMesh";
 import { BrioMaterial as Material } from "./assets/BrioMaterial";
@@ -22,6 +29,9 @@ import { GLTFLoader } from "./assets/loaders/GLTFLoader";
 import { BrioObject2D as Object2D } from "./objects/BrioObject2D";
 import { BrioObject3D as Object3D } from "./objects/BrioObject3D";
 import { BrioInstancedMesh as InstancedMesh } from "./objects/BrioInstancedMesh";
+import { BrioLOD as LOD } from "./assets/BrioLOD";
+import { BrioRasterPlane as RasterPlane } from "./objects/BrioRasterPlane";
+import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
@@ -130,12 +140,18 @@ export type {
 } from "./assets/BrioTileMap";
 export type { BrioMaterialOptions, ShaderParameterValue } from "./assets/BrioMaterial";
 export type { TextureFilter, TextureWrap } from "./assets/BrioTexture";
-export type { BrioShaderOptions } from "./assets/BrioShader";
+export type {
+    BrioShaderDomain,
+    BrioShaderHooks,
+    BrioShaderOptions,
+    BrioShaderVariant,
+} from "./assets/BrioShader";
 export type { BrioShadowOptions } from "./objects/BrioLight";
 export type { BrioModelOptions, ModelFormat, ModelBoundingBox } from "./assets/BrioModel";
 export type {
     ParsedModelData,
     ParsedModelNode,
+    ParsedModelLevels,
     OBJLoaderOptions,
 } from "./assets/loaders/OBJLoader";
 export type {
@@ -227,6 +243,14 @@ export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject
 export type { BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
+export type {
+    BrioRasterPlaneOptions,
+    RasterPlaneFog,
+    RasterPlaneLine,
+    RasterPlanePoint,
+    RasterPlaneProjection,
+    RasterPlaneSource,
+} from "./objects/BrioRasterPlane";
 export type { CollisionListener, CollisionPhase } from "./physics/BrioCollisionEvents";
 export type {
     InputBinding,
@@ -289,9 +313,26 @@ export type {
 } from "./storage/BrioFileStorage";
 export type { BrioAnimationOptions } from "./assets/BrioAnimation";
 export type { BrioSpriteAnimatorPlayOptions } from "./animation/BrioSpriteAnimator";
+export type {
+    BrioAnimationClipOptions,
+    BrioAnimationTrack,
+    BrioClipEvent,
+    BrioKeyValues,
+    BrioTrackInterpolation,
+    BrioTrackPath,
+} from "./animation/BrioAnimationClip";
+export type {
+    BrioAnimatorEventListener,
+    BrioAnimatorLayerOptions,
+    BrioAnimatorPlayOptions,
+    BrioAnimatorState,
+    BrioAnimatorUpdateMode,
+} from "./animation/BrioAnimator";
+export type { BrioBoneDefinition } from "./animation/BrioSkeleton";
 export type { BrioTweenEase } from "./animation/BrioTween";
 export type { BrioEasingFunction, BrioEasingName } from "./animation/BrioEasing";
 export type { BrioRegistry } from "./core/BrioRegistry";
+export type { BrioSectorOptions, BrioSectors, BrioSectorVolume } from "./core/BrioSectors";
 export type { BrioTimerHandle } from "./core/BrioTimer";
 export type { BrioUpdater } from "./game/BrioUpdater";
 export type { CollisionListeners } from "./physics/BrioCollisionEvents";
@@ -325,6 +366,8 @@ export type {
     BrioCharacterContact3D,
 } from "./physics/BrioCharacterBody";
 export type { CameraBounds2D, CameraScreenSpace2D } from "./cameras/BrioCamera2D";
+export type { LayerProjection2D } from "./cameras/layerView";
+export type { BrioLODLevel, BrioLODOptions } from "./assets/BrioLOD";
 export type {
     CameraProjection3D,
     BrioCamera3DOptions,
@@ -339,7 +382,7 @@ export type {
     BrioFirstPersonControlsOptions,
     BrioThirdPersonControlsOptions,
 } from "./cameras/BrioCameraControls";
-export type { LayerPolicy, BrioLayerOptions } from "./core/BrioLayer";
+export type { LayerPolicy, LayerFilter, BrioLayerOptions } from "./core/BrioLayer";
 export type { ViewportRect } from "./core/BrioViewport";
 export type { MouseButton } from "./input/BrioMouse";
 export type { TouchPoint } from "./input/BrioTouch";
@@ -353,6 +396,7 @@ export type {
     RenderPassDescriptor,
     RenderPassParameters,
     LegacyRenderBackend,
+    RasterPlaneDraw,
     SpriteDraw,
     SpriteImage,
 } from "./rendering/contracts/RenderBackend";
@@ -409,6 +453,11 @@ export {
     Animation as BrioAnimation,
     SpriteAnimator as BrioSpriteAnimator,
     Tween as BrioTween,
+    AnimationClip as BrioAnimationClip,
+    Animator as BrioAnimator,
+    Pose as BrioPose,
+    Skeleton as BrioSkeleton,
+    Skin as BrioSkin,
     Easing as BrioEasing,
     Mesh as BrioMesh,
     Material as BrioMaterial,
@@ -420,6 +469,9 @@ export {
     Object2D as BrioObject2D,
     Object3D as BrioObject3D,
     InstancedMesh as BrioInstancedMesh,
+    LOD as BrioLOD,
+    RasterPlane as BrioRasterPlane,
+    SkinnedMesh as BrioSkinnedMesh,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
     Transform2D as BrioTransform2D,
@@ -519,6 +571,11 @@ const Brio = {
     Animation,
     SpriteAnimator,
     Tween,
+    AnimationClip,
+    Animator,
+    Pose,
+    Skeleton,
+    Skin,
     Easing,
     Mesh,
     Material,
@@ -530,6 +587,9 @@ const Brio = {
     Object2D,
     Object3D,
     InstancedMesh,
+    LOD,
+    RasterPlane,
+    SkinnedMesh,
     StaticBatch,
     Text,
     Transform2D,

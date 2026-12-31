@@ -22,6 +22,7 @@ import { BrioCamera2D } from "../cameras/BrioCamera2D";
 import { BrioCamera3D } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
 import { BrioRegistry } from "../core/BrioRegistry";
+import { BrioSectors } from "../core/BrioSectors";
 import {
     BrioCompositor,
     CompositorDebugOptions,
@@ -105,22 +106,25 @@ export interface BrioGameConfig {
      */
     maxDeltaTime?: number;
     /**
-     * Preferred graphics backend for 3D passes (`"auto"` by default). The preferred backend is tried first when it
-     * is implemented and supported; if it is unavailable or fails to initialize, `BrioRenderer.initBackend()` tries
-     * every other usable backend of the cascade (`webgpu -> webgl2 -> canvas2d`) in order. When none
-     * initializes, 3D passes stay disabled.
+     * Preferred graphics backend, for 3D passes and for the GPU 2D renderer (`"auto"` by default: the cascade
+     * `webgpu -> webgl2 -> canvas2d`). The preferred backend is tried first when it is implemented and supported; if
+     * it is unavailable or fails to initialize, `BrioRenderer.initBackend()` tries every other usable backend of the
+     * cascade in order. When none initializes, 3D passes stay disabled.
+     *
+     * Under `"auto"`, a game with a `BrioShader` that has no WGSL variant runs on WebGL2, and the console names the
+     * shader. Under an explicit `"webgpu"`, the materials of that shader use the built-in shader.
      */
     renderBackend?: RenderBackendType | "auto";
     /**
      * Who draws 2D sprites (T-01, defaults to `"auto"`):
-     * - `"auto"`: the GPU 2D renderer when WebGL2 is available, otherwise the 2D canvas.
-     * - `"gpu"`: the GPU 2D renderer; when WebGL2 is unavailable sprites stay on the 2D canvas and a warning is logged.
+     * - `"auto"`: the GPU 2D renderer when WebGPU or WebGL2 is available, otherwise the 2D canvas.
+     * - `"gpu"`: the GPU 2D renderer; when neither is available sprites stay on the 2D canvas and a warning is logged.
      * - `"canvas2d"`: the 2D canvas (`drawImage()` per sprite).
      *
      * The GPU renderer draws the sprites of `"dynamic"` and `"ui"` layers in instanced batches and blends them over
      * the 2D canvas, so the image matches the 2D canvas within filtering differences. Text, tile maps, `"static"`
      * layer caches and debug overlays still draw on the 2D canvas, in layer order. In a `"3d"` or `"hybrid"` game
-     * it shares the WebGL2 backend of the 3D passes.
+     * it shares the backend of the 3D passes.
      */
     renderer2D?: "auto" | "gpu" | "canvas2d";
     /**
@@ -260,6 +264,19 @@ interface GameStateCapture {
     scene?: { scene: BrioScene; state: BrioSceneState };
 }
 
+/** Settings of level of detail selection (`game.rendering.lod`). */
+export interface BrioLODSettings {
+    /** Whether levels are selected; `false` draws every object at `maxLevel`'s mesh (defaults to `true`). */
+    enabled?: boolean;
+    /**
+     * Factor on the size of every object when its level is chosen: above `1` keeps detailed levels for longer, below
+     * `1` drops them sooner (defaults to `1`).
+     */
+    bias?: number;
+    /** Most detailed level used: `1` never draws level `0` where a coarser one exists (defaults to `0`). */
+    maxLevel?: number;
+}
+
 /**
  * Rendering settings exposed via `game.rendering`: 2D image interpolation, and 3D draw merging.
  */
@@ -279,6 +296,20 @@ export interface CanvasRendering {
      * ```
      */
     autoInstancing?: boolean;
+    /** Level of detail selection of objects with a `BrioLOD`. */
+    lod?: BrioLODSettings;
+    /**
+     * Default `cullDistance` of the 3D objects of each render layer, by layer number: the entry `n` is for objects
+     * whose `renderLayers` is `1 << n`. `0` or a missing entry sets no limit. An object on several layers takes the
+     * entry of the highest one, and a `cullDistance` of its own comes first.
+     *
+     * @example
+     * ```ts
+     * // Layer 0 (the default one) without a limit, small props (`renderLayers = 2`) up to 40 units away
+     * game.rendering.layerCullDistances = [0, 40];
+     * ```
+     */
+    layerCullDistances?: readonly number[];
 }
 
 /**
@@ -522,6 +553,12 @@ export class BrioGame {
      * WebGL2 for the GPU 2D renderer of a `"2d"` game (`renderer2D`); disposed by `end()`.
      */
     #backend3D?: RenderBackend;
+    /** `BrioGameConfig.renderBackend`. */
+    #preferredBackend: RenderBackendType | "auto" = "auto";
+    /** `BrioGameConfig.renderer2D`. */
+    #renderer2D: "auto" | "gpu" | "canvas2d" = DEFAULT_RENDERER_2D;
+    /** Backend being replaced, so two reasons to leave it start one replacement. */
+    #replacing?: RenderBackend;
     /** Incremented by `end()`, so a backend that finishes initializing after the game ended is disposed. */
     #session: number = 0;
     #debugger: BrioDebugger;
@@ -546,6 +583,7 @@ export class BrioGame {
     #ecsWorld: ECSWorld;
     /** Renderable view of the game-level content consumed by the compositor. */
     #source: CompositorSource;
+    readonly #sectors = new BrioSectors();
     /** Per-frame list of sources (game + active scene), reused to avoid allocations. */
     #frameSources: CompositorSource[] = [];
     /** Per-frame debug overlay flags, reused to avoid allocations. */
@@ -583,6 +621,8 @@ export class BrioGame {
     #fixedCallback?: (updater: BrioUpdater, fixedDeltaTime: number) => void;
     #fixedTimestep: number = 0;
     #maxFixedSteps: number = 5;
+    /** Whether the last frame ran on fixed steps. */
+    #fixedRunning: boolean = false;
     #fixedAccumulator: number = 0;
     #interpolate: boolean = false;
     /** Transform before the latest fixed step, per object (render interpolation). */
@@ -705,8 +745,6 @@ export class BrioGame {
         let rawHeight: number;
         let container: HTMLElement | undefined;
         let maxEntities = 4096;
-        let preferredBackend: RenderBackendType | "auto" = "auto";
-        let renderer2D: "auto" | "gpu" | "canvas2d" = DEFAULT_RENDERER_2D;
 
         if (typeof widthOrConfig === "object" && widthOrConfig !== null) {
             rawWidth = widthOrConfig.width;
@@ -715,8 +753,8 @@ export class BrioGame {
             this.#dimension = widthOrConfig.dimension ?? "2d";
             maxEntities = widthOrConfig.maxEntities ?? 4096;
             this.#ctxSettings = widthOrConfig.contextSettings ?? {};
-            preferredBackend = widthOrConfig.renderBackend ?? "auto";
-            renderer2D = widthOrConfig.renderer2D ?? DEFAULT_RENDERER_2D;
+            this.#preferredBackend = widthOrConfig.renderBackend ?? "auto";
+            this.#renderer2D = widthOrConfig.renderer2D ?? DEFAULT_RENDERER_2D;
             this.maxDeltaTime = widthOrConfig.maxDeltaTime ?? 0.1;
             this.fixedTimestep = widthOrConfig.fixedTimestep ?? 0;
             this.#maxFixedSteps = Math.max(1, Math.floor(widthOrConfig.maxFixedSteps ?? 5));
@@ -795,6 +833,7 @@ export class BrioGame {
             this.#gameLastFPS,
         );
         this.#compositor = new BrioCompositor(this.#renderer);
+        this.#compositor.configure2D(undefined, this.#assets.materials);
         this.#updater = new BrioUpdater(this.#assets, this.#renderer, this.#console);
 
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));
@@ -805,61 +844,120 @@ export class BrioGame {
             cameras3D: this.#assets.cameras3D.list,
             objects3D: this.#assets.objects3d.list,
             lights: this.#lights.list,
+            sectors: this.#sectors,
         };
 
-        if (this.#dimension !== "2d") {
+        if (this.#dimension !== "2d" || this.#renderer2D !== "canvas2d") {
             // Captured now: end() may run before the queued stage starts
             const session = this.#session;
             this.#chainLifecycle(async () => {
                 if (session !== this.#session) return;
                 // Walks the cascade: a backend that fails to initialize (blocklisted driver, context limit,
                 // test doubles) hands over to the next one instead of jumping straight to the software rasterizer
-                const backend = await BrioRenderer.initBackend(
-                    this.#canvas,
-                    preferredBackend,
-                    (type, error) => {
-                        this.#console.out(
-                            "warn",
-                            `3D backend '${type}' failed to initialize${error ? ` (${error})` : ""}; trying the next one.`,
-                        );
-                    },
-                );
-                if (backend && session !== this.#session) {
-                    // end() ran while the backend was initializing: release it instead of rendering with it
-                    backend.dispose();
-                } else if (backend) {
-                    this.#backend3D = backend;
-                    this.#compositor.configure3D(
-                        backend,
-                        this.#assets.meshes,
-                        this.#assets.materials,
-                    );
-                    if (renderer2D !== "canvas2d") this.#configureGpu2D(backend, renderer2D);
-                    this.#console.out("info", `3D backend '${backend.backendType}' ready.`);
-                } else {
-                    this.#console.out(
-                        "error",
-                        "No 3D backend could be initialized; 3D passes are disabled.",
-                    );
-                }
-            });
-        } else if (renderer2D !== "canvas2d") {
-            const session = this.#session;
-            this.#chainLifecycle(async () => {
-                if (session !== this.#session) return;
-                // Only WebGL2 draws sprites: a fallback of the cascade would add nothing for a 2D game
-                const backend = await BrioRenderer.initBackend(this.#canvas, "webgl2");
-                if (backend && (session !== this.#session || !backend.capabilities?.sprites2D)) {
-                    backend.dispose();
-                    if (session === this.#session) this.#configureGpu2D(undefined, renderer2D);
-                } else if (backend) {
-                    this.#backend3D = backend;
-                    this.#configureGpu2D(backend, renderer2D);
-                } else {
-                    this.#configureGpu2D(undefined, renderer2D);
-                }
+                const backend = await this.#initBackend(this.#preferredBackend);
+                // end() ran while the backend was initializing: release it instead of rendering with it
+                if (session !== this.#session) backend?.dispose();
+                else this.#attachBackend(backend);
             });
         }
+    }
+
+    /** Initializes the first backend of the cascade that works, starting with `preferred`. */
+    #initBackend(preferred: RenderBackendType | "auto"): Promise<RenderBackend | undefined> {
+        return BrioRenderer.initBackend(this.#canvas, preferred, (type, error) => {
+            this.#console.out(
+                "warn",
+                `Graphics backend '${type}' failed to initialize${error ? ` (${error})` : ""}; trying the next one.`,
+            );
+        });
+    }
+
+    /** Draws with `backend` from now on: 3D passes, and 2D sprites when `renderer2D` allows it. */
+    #attachBackend(backend: RenderBackend | undefined): void {
+        const has3D = this.#dimension !== "2d";
+        if (backend && !has3D && !backend.capabilities?.sprites2D) {
+            // A 2D game only needs a backend for its sprites
+            backend.dispose();
+            backend = undefined;
+        }
+        this.#backend3D = backend;
+        if (backend) {
+            const attached = backend;
+            backend.onDeviceLost = () => void this.#replaceBackend(attached, "the device is lost");
+            if (this.#preferredBackend === "auto") {
+                backend.onUnsupportedShader = (shader) => void this.#leaveForShader(shader);
+            }
+        }
+        if (has3D) {
+            this.#compositor.configure3D(backend, this.#assets.meshes, this.#assets.materials);
+            if (backend) this.#console.out("info", `3D backend '${backend.backendType}' ready.`);
+            else {
+                this.#console.out(
+                    "error",
+                    "No 3D backend could be initialized; 3D passes are disabled.",
+                );
+            }
+        }
+        if (this.#renderer2D !== "canvas2d") this.#configureGpu2D(backend, this.#renderer2D);
+    }
+
+    /**
+     * Replaces `current` with the next backend of the cascade after WebGPU. The game keeps drawing with `current`
+     * (nothing, when its device is lost) until the new one is ready; its resources are uploaded again on first use.
+     *
+     * @param reason Why `current` cannot stay, for the console
+     * @param only Backend type the replacement must have; with any other one, `current` stays
+     * @returns Whether `current` was replaced
+     */
+    async #replaceBackend(
+        current: RenderBackend,
+        reason: string,
+        only?: RenderBackendType,
+    ): Promise<boolean> {
+        if (this.#backend3D !== current || this.#replacing === current) return false;
+        this.#replacing = current;
+        const session = this.#session;
+        const next = await this.#initBackend("webgl2");
+        this.#replacing = undefined;
+        if (session !== this.#session || (only && next?.backendType !== only)) {
+            next?.dispose();
+            return false;
+        }
+        this.#console.out("info", `Graphics backend '${current.backendType}' replaced: ${reason}.`);
+        this.#attachBackend(next);
+        current.dispose();
+        return true;
+    }
+
+    /**
+     * Moves a game that lets the engine choose its backend to WebGL2 when `shader` only exists in GLSL (ADR 0001).
+     * Without WebGL2 the game stays where it is, and the materials of the shader use the built-in one.
+     */
+    async #leaveForShader(shader: BrioShader): Promise<void> {
+        const current = this.#backend3D;
+        if (!current?.onUnsupportedShader || this.#replacing === current) return;
+        current.onUnsupportedShader = undefined;
+        const replaced = await this.#replaceBackend(
+            current,
+            `the shader '${shader.name}' has no WGSL variant`,
+            "webgl2",
+        );
+        if (replaced) {
+            BrioConsole.report(
+                "warn",
+                `BrioJS: the game runs on WebGL2 because the shader '${shader.name}' has no WGSL variant (add one with the 'wgsl' option of BrioShader to run on WebGPU).`,
+            );
+        }
+    }
+
+    /** The first preloaded shader, or shader of a preloaded material, that WebGPU cannot run. */
+    #glslOnlyShader(): BrioShader | undefined {
+        const glslOnly = (shader: BrioShader): boolean => shader.hasGlsl && !shader.hasWgsl;
+        for (const shader of this.#assets.shaders.values()) if (glslOnly(shader)) return shader;
+        for (const { shader } of this.#assets.materials.values()) {
+            if (typeof shader === "object" && glslOnly(shader)) return shader;
+        }
+        return undefined;
     }
 
     /** Hands `backend` to the compositor for sprites, or reports that sprites stay on the 2D canvas. */
@@ -870,7 +968,7 @@ export class BrioGame {
         } else if (mode === "gpu") {
             this.#console.out(
                 "warn",
-                "renderer2D 'gpu' needs WebGL2, which is unavailable; sprites draw on the 2D canvas.",
+                "renderer2D 'gpu' needs WebGPU or WebGL2, which are unavailable; sprites draw on the 2D canvas.",
             );
         }
     }
@@ -1021,6 +1119,20 @@ export class BrioGame {
      */
     public get activeScene(): BrioScene | undefined {
         return this.#activeScene;
+    }
+
+    /**
+     * Sectors of the 3D objects added to the game: which rooms can be seen from which. Objects of a scene use
+     * `scene.sectors`.
+     *
+     * @example
+     * ```ts
+     * game.sectors.define("attic", { volume: { center: { x: 0, y: 6, z: 0 }, radius: 4 } });
+     * chest.sector = "attic";
+     * ```
+     */
+    public get sectors(): BrioSectors {
+        return this.#sectors;
     }
 
     /**
@@ -1689,6 +1801,12 @@ export class BrioGame {
                 }
             }
         }
+
+        // Before the first frame that uses it, so the game does not start with the built-in shader and then change
+        if (this.#backend3D?.backendType === "webgpu") {
+            const shader = this.#glslOnlyShader();
+            if (shader) await this.#leaveForShader(shader);
+        }
     }
 
     /**
@@ -2140,6 +2258,7 @@ export class BrioGame {
 
         // Active scene update, update systems, collision events, then game-level cameras (follow, bounds, shake)
         this.#activeScene?.step(deltaTime);
+        this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
         this.#dispatchCollisionEvents();
@@ -2191,10 +2310,19 @@ export class BrioGame {
         }
     }
 
-    /** Detects contacts among the game and active-scene objects and calls their collision listeners. */
     /** Runs the systems of `phase`, then applies the structural changes they queued. */
     #runSystems(phase: BrioSystemPhase, deltaTime: number): void {
         if (this.#systems.run(phase, deltaTime)) this.#playbackCommands();
+    }
+
+    /** Advances the skeletal animators of `mode` on the objects of the game and of the active scene. */
+    #updateAnimators(deltaTime: number, mode: "update" | "fixed" | "all"): void {
+        const objects = this.#assets.objects3d.list;
+        for (let i = 0; i < objects.length; i++) objects[i].updateAnimators(deltaTime, mode);
+        const scene = this.#activeScene;
+        if (scene && scene.objects3D.size > 0) {
+            for (const object of scene.objects3D.values()) object.updateAnimators(deltaTime, mode);
+        }
     }
 
     /** Applies the queued ECS commands of the game world and of the active scene's world. */
@@ -2204,6 +2332,7 @@ export class BrioGame {
         if (sceneWorld && sceneWorld.commands.pending > 0) sceneWorld.commands.playback();
     }
 
+    /** Detects contacts among the game and active-scene objects and calls their collision listeners. */
     #dispatchCollisionEvents(): void {
         const scene = this.#activeScene;
         const collisions2D = this.#collisions2D;
@@ -2227,6 +2356,7 @@ export class BrioGame {
         const sceneFixed = scene !== undefined && scene.hasFixedUpdate;
         const fixedSystems = this.#systems.has("fixed");
         const physics = this.#hasBodies();
+        this.#fixedRunning = false;
         if (!this.#fixedCallback && !sceneFixed && !fixedSystems && !physics) return;
         // A scene with onFixedUpdate(), a fixed system or a rigid body gets the default rate even when the game
         // registered none (D-18)
@@ -2234,6 +2364,7 @@ export class BrioGame {
             if (!sceneFixed && !fixedSystems && !physics) return;
             this.fixedTimestep = 1 / 60;
         }
+        this.#fixedRunning = true;
         const step = this.#fixedTimestep;
         this.#fixedAccumulator += deltaTime;
         let steps = 0;
@@ -2241,6 +2372,7 @@ export class BrioGame {
             if (this.#interpolate) this.#forEachInterpolable(this.#rememberPositionVisitor);
             this.#fixedCallback?.(this.#updater, step);
             if (sceneFixed) scene.fixedStep(step);
+            this.#updateAnimators(step, "fixed");
             this.#runSystems("fixed", step);
             // After the game code of the step, like Godot's physics after `_physics_process`
             if (physics) this.#stepPhysics(step);
@@ -2430,6 +2562,11 @@ export class BrioGame {
         if (this.#activeScene) sources.push(this.#activeScene.compositorSource);
         const backend = this.#backend3D;
         if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
+        const lod = this.#rendering.lod;
+        this.#compositor.lodEnabled = lod?.enabled !== false;
+        this.#compositor.lodBias = lod?.bias ?? 1;
+        this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
+        this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
 
         this.#compositor.renderFrame(
             this.ctx,
@@ -2570,9 +2707,7 @@ export class BrioGame {
     #releaseFromECS(object: BrioObject2D | BrioObject3D): void {
         // The GPU copy of an instanced mesh goes with it, instead of waiting for garbage collection
         if (object instanceof BrioInstancedMesh) {
-            this.#backend3D?.release?.(object.instanceData);
-            const shadow = object.shadowInstanceData;
-            if (shadow) this.#backend3D?.release?.(shadow);
+            for (const data of object.allInstanceData()) this.#backend3D?.release?.(data);
         }
         if (this.#ecsWorld.isAlive(object.entityId, object.entityGeneration)) {
             this.#ecsWorld.destroyEntity(object.entityId);

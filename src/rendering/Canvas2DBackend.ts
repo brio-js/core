@@ -11,7 +11,8 @@ import {
     RenderCapabilities,
     RenderPassDescriptor,
 } from "./contracts/RenderBackend";
-import { INSTANCE_FLOATS, type RenderSubmission } from "./gpu/RenderSubmission";
+import { INSTANCE_FLOATS, type RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
+import { bendVertices } from "../animation/skinning";
 import { sortInPlace } from "../tools/sort";
 import { BrioConsole } from "../debugging/BrioConsole";
 import {
@@ -178,6 +179,8 @@ export class Canvas2DBackend implements RenderBackend {
     #ctx?: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     #activeViewport: ViewportRect = { x: 0, y: 0, width: 1, height: 1 };
     readonly #mvpScratch: Mat4 = Matrix4.create();
+    /** Scratch copies of the skinned meshes drawn so far. */
+    readonly #bentMeshes = new WeakMap<BrioMesh, BrioMesh>();
     /** World matrix of the instance being drawn (`SubmittedDraw.instances`). */
     readonly #instanceWorld: Mat4 = Matrix4.create();
     /** Reusable triangle records so rasterizing a mesh does not allocate per frame. */
@@ -290,6 +293,23 @@ export class Canvas2DBackend implements RenderBackend {
         this.#viewProjection = pass.viewProjection;
     }
 
+    /** Copy of `mesh` with its vertices bent by `skin`, valid until the next call for the same mesh. */
+    #bend(mesh: BrioMesh, skin: SubmittedSkin): BrioMesh {
+        let bent = this.#bentMeshes.get(mesh);
+        if (!bent) {
+            bent = new BrioMesh(
+                mesh.name,
+                new Float32Array(mesh.positions.length),
+                new Float32Array(mesh.normals.length),
+                mesh.uvs,
+                mesh.indices,
+            );
+            this.#bentMeshes.set(mesh, bent);
+        }
+        bendVertices(mesh, skin, bent.positions, bent.normals);
+        return bent;
+    }
+
     /**
      * Projects and queues the draws of `submission` with the view-projection of the pass. Shadow-only draws are
      * skipped (no shadows here).
@@ -306,7 +326,7 @@ export class Canvas2DBackend implements RenderBackend {
             const instances = draw.instances;
             if (!instances) {
                 this.renderMesh3D(
-                    draw.mesh,
+                    draw.skin ? this.#bend(draw.mesh, draw.skin) : draw.mesh,
                     draw.material,
                     draw.world,
                     viewProjection,

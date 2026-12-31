@@ -23,6 +23,13 @@ export class BrioMesh {
     public readonly uvs: Float32Array;
     /** Triangle vertex indices (`3` indices per triangle). */
     public readonly indices: Uint16Array | Uint32Array;
+    /**
+     * Skinned meshes only: the four joints moving each vertex, as joint numbers of the `BrioSkin` it is drawn with
+     * (`undefined` for a rigid mesh).
+     */
+    public readonly joints: Uint16Array | undefined;
+    /** Skinned meshes only: the weight of each of the four joints; the weights of a vertex add up to `1`. */
+    public readonly weights: Float32Array | undefined;
 
     /**
      * Creates a new `BrioMesh` instance from typed geometry buffers.
@@ -32,6 +39,9 @@ export class BrioMesh {
      * @param normals Flat `[nx, ny, nz, ...]` normal buffer
      * @param uvs Flat `[u, v, ...]` UV buffer
      * @param indices Triangle index buffer (`Uint16Array` or `Uint32Array`)
+     * @param joints Four joint numbers per vertex, for a skinned mesh (needs `weights`)
+     * @param weights Four weights per vertex, for a skinned mesh (needs `joints`)
+     * @throws {RangeError} When `joints` and `weights` do not both hold four values per vertex
      */
     constructor(
         name: string,
@@ -39,7 +49,19 @@ export class BrioMesh {
         normals: Float32Array,
         uvs: Float32Array,
         indices: Uint16Array | Uint32Array,
+        joints?: Uint16Array,
+        weights?: Float32Array,
     ) {
+        if (joints || weights) {
+            const expected = (positions.length / 3) * 4;
+            if (joints?.length !== expected || weights?.length !== expected) {
+                throw new RangeError(
+                    `BrioMesh '${name}': skinning needs ${expected} joints and weights, got ${joints?.length ?? 0} and ${weights?.length ?? 0}.`,
+                );
+            }
+        }
+        this.joints = joints;
+        this.weights = weights;
         this.#name = name;
         this.positions = positions;
         this.normals = normals;

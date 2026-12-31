@@ -1,3 +1,6 @@
+import type { BrioAnimator, BrioAnimatorState } from "../animation/BrioAnimator";
+import type { BrioPose } from "../animation/BrioSkeleton";
+import type { BrioLOD } from "../assets/BrioLOD";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
     type ComponentStorage,
@@ -54,6 +57,8 @@ export interface BrioObject3DState {
     readonly collision: Collision3DType | undefined;
     /** The rigid body and its gravity, or `undefined` without one (its other values live in the ECS slot). */
     readonly body?: BrioRigidBodyState;
+    /** What the animator plays, or `undefined` without one. */
+    readonly animator?: BrioAnimatorState;
     /** Child parts at capture time. */
     readonly children: readonly BrioObject3D[];
 }
@@ -69,6 +74,18 @@ function copyCollision3D(collision: Collision3DType | undefined): Collision3DTyp
         size: { x: collision.size.x, y: collision.size.y, z: collision.size.z },
         ...(collision.groups !== undefined ? { groups: collision.groups } : {}),
     };
+}
+
+/** Maps every part under `source` to the part at the same place under `copy`. */
+function pairParts(
+    source: BrioObject3D,
+    copy: BrioObject3D,
+    out: Map<BrioObject3D, BrioObject3D>,
+): void {
+    out.set(source, copy);
+    for (let i = 0; i < source.children.length; i++) {
+        pairParts(source.children[i], copy.children[i], out);
+    }
 }
 
 /**
@@ -103,6 +120,49 @@ export class BrioObject3D implements VisualSlotOwner {
      * objects apart in collision callbacks without parsing names.
      */
     public tag: string = "";
+    /**
+     * Levels of detail of this object: the mesh drawn follows its size on screen (see `BrioLOD`). `mesh` still names
+     * the full mesh, which gives the bounds used for culling. `undefined` always draws `mesh`.
+     */
+    public lod: BrioLOD | undefined = undefined;
+    /**
+     * Distance from the camera, in world units, past which this object and its parts are not drawn and cast no
+     * shadow. It is measured from the object's position (from each group of instances for a `BrioInstancedMesh`).
+     * `0` (default) takes the default of its render layers (`game.rendering.layerCullDistances`), or draws it at any
+     * distance; `Infinity` always draws it.
+     */
+    public cullDistance: number = 0;
+    /**
+     * Render layers of this object, as bit flags. A camera draws the object when its `cullingMask` shares a bit with
+     * them: for example, markers only a minimap camera shows. `0` (default) takes the layers of the parent, or `1`
+     * without one.
+     *
+     * @example
+     * ```ts
+     * marker.renderLayers = 2;
+     * minimap.cullingMask = 1 | 2;
+     * mainCamera.cullingMask = 1;
+     * ```
+     */
+    public renderLayers: number = 0;
+    /**
+     * Name of the sector this object is in (`game.sectors` or `scene.sectors`): cameras that do not see the sector
+     * skip the object. `""` (default) takes the sector of the parent, or none without one: always considered.
+     */
+    public sector: string = "";
+    /**
+     * Level of detail drawn last, `-1` before the first frame.
+     *
+     * @internal Written by the compositor.
+     */
+    public lodLevel: number = -1;
+    /**
+     * Level of detail each camera drew last, plus one, in four bits per camera (`0`: none yet). The cameras see
+     * different sizes, so each needs a hysteresis of its own.
+     *
+     * @internal Written by the compositor.
+     */
+    public lodMemory: number = 0;
 
     /** Whether this object casts shadows from a shadow-casting directional light (defaults to `true`). */
     public get castShadow(): boolean {
@@ -204,6 +264,38 @@ export class BrioObject3D implements VisualSlotOwner {
     public entityGeneration: number = 0;
     /** Optional 3D collider configuration. */
     public collision?: Collision3DType;
+    /**
+     * Plays the skeletal clips of a character whose root is this object. `BrioModel.instantiate()` sets it for models
+     * with a skeleton; the game advances it while the object is registered with the game or the active scene.
+     */
+    public get animator(): BrioAnimator | undefined {
+        return this.#animator;
+    }
+    public set animator(animator: BrioAnimator | undefined) {
+        this.#animator = animator;
+        if (animator) BrioObject3D.#anyAnimator = true;
+    }
+
+    #animator: BrioAnimator | undefined;
+    /** Whether any object ever had an animator: games without characters skip `updateAnimators()`. */
+    static #anyAnimator = false;
+
+    /**
+     * Advances the animators of `mode` on this object and its parts, however deep (a rider attached to a horse).
+     * `"all"` stands for both modes, for a game that runs no fixed steps.
+     *
+     * @internal
+     */
+    public updateAnimators(deltaTime: number, mode: "update" | "fixed" | "all"): void {
+        if (!BrioObject3D.#anyAnimator) return;
+        const animator = this.#animator;
+        if (animator && animator.updateMode !== "manual") {
+            if (mode === "all" || animator.updateMode === mode) animator.update(deltaTime);
+        }
+        for (let i = 0; i < this.#children.length; i++) {
+            this.#children[i].updateAnimators(deltaTime, mode);
+        }
+    }
 
     #body: BrioRigidBody | undefined;
     /** Storage and slot the transform is bound to, so a body attached later binds to the same slot. */
@@ -417,6 +509,10 @@ export class BrioObject3D implements VisualSlotOwner {
         copy.body = source.#body?.clone();
         copy.castShadow = source.castShadow;
         copy.receiveShadow = source.receiveShadow;
+        copy.lod = source.lod;
+        copy.cullDistance = source.cullDistance;
+        copy.renderLayers = source.renderLayers;
+        copy.sector = source.sector;
         copy.transform.position = {
             x: source.transform.position.x,
             y: source.transform.position.y,
@@ -443,8 +539,24 @@ export class BrioObject3D implements VisualSlotOwner {
                 : child.#name;
             copy.addChild(BrioObject3D.clone(child, childName));
         }
+        const animator = source.animator;
+        if (animator) {
+            const twins = new Map<BrioObject3D, BrioObject3D>();
+            pairParts(source, copy, twins);
+            const own = animator.cloneFor(copy, (object) => twins.get(object));
+            for (const twin of twins.values()) twin.rebindPose(animator.pose, own.pose);
+            copy.animator = own;
+        }
         return copy;
     }
+
+    /**
+     * Makes a part that draws the pose `from` draw `to` instead; `clone()` calls it so every copy of a character
+     * moves on its own. Only `BrioSkinnedMesh` holds a pose.
+     *
+     * @internal
+     */
+    public rebindPose(_from: BrioPose, _to: BrioPose): void {}
 
     /**
      * Creates the bare copy that `clone()` fills: an object of the same class with the same mesh, material and
@@ -475,6 +587,7 @@ export class BrioObject3D implements VisualSlotOwner {
             tag: this.tag,
             collision: copyCollision3D(this.collision),
             body: captureBody(this.#body),
+            animator: this.animator?.captureState(),
             children: this.#children.slice(),
         };
     }
@@ -502,6 +615,7 @@ export class BrioObject3D implements VisualSlotOwner {
         for (const child of state.children) {
             if (child.#parent !== this) this.addChild(child);
         }
+        if (state.animator) this.animator?.restoreState(state.animator);
     }
 
     /** Parent `BrioObject3D`, if this object is a child part. */

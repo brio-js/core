@@ -5,6 +5,8 @@ import { BrioTexture } from "../BrioTexture";
 import { ParsedModelData, ParsedModelNode, PendingTexture } from "./OBJLoader";
 import { CSSColor } from "../../tools/base_types";
 import { Mat4, Matrix4 } from "../../math/index";
+import { buildGLTFRig, normalizeInfluences, type GLTFRig } from "./gltfAnimation";
+import { readGLTFLevels, type GLTFNodeLevels } from "./gltfLevels";
 import { linearToSrgb } from "../../rendering/color";
 import {
     assertByteLimit,
@@ -89,13 +91,15 @@ interface GLTFNode extends GLTFExtensible {
     children?: number[];
 }
 
-/** glTF `materials[i]` (only the metallic-roughness base color and alpha settings are read). */
+/** glTF `materials[i]` (only the metallic-roughness base color, the emissive factor and alpha settings are read). */
 interface GLTFMaterial extends GLTFExtensible {
     name?: string;
     pbrMetallicRoughness?: {
         baseColorFactor?: number[];
         baseColorTexture?: { index: number };
     };
+    emissiveFactor?: number[];
+    emissiveTexture?: { index: number };
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     alphaCutoff?: number;
     doubleSided?: boolean;
@@ -103,7 +107,14 @@ interface GLTFMaterial extends GLTFExtensible {
 
 /** glTF `meshes[i].primitives[j]`: accessor indices of its attributes, indices and material. */
 interface GLTFPrimitive extends GLTFExtensible {
-    attributes: { POSITION?: number; NORMAL?: number; TEXCOORD_0?: number };
+    attributes: {
+        POSITION?: number;
+        NORMAL?: number;
+        TEXCOORD_0?: number;
+        JOINTS_0?: number;
+        WEIGHTS_0?: number;
+        JOINTS_1?: number;
+    };
     indices?: number;
     material?: number;
     /** Topology: `4` triangles (default), `5` strip, `6` fan; `0` to `3` are points and lines. */
@@ -115,6 +126,21 @@ interface GLTFImage extends GLTFExtensible {
     uri?: string;
     mimeType?: string;
     bufferView?: number;
+}
+
+/** glTF `skins[i]`: the nodes acting as joints, and the matrices taking the mesh into the space of each. */
+interface GLTFSkin extends GLTFExtensible {
+    name?: string;
+    joints?: number[];
+    inverseBindMatrices?: number;
+    skeleton?: number;
+}
+
+/** glTF `animations[i]`: channels moving a node property with a sampler (key times and values). */
+interface GLTFAnimation extends GLTFExtensible {
+    name?: string;
+    channels?: { sampler?: number; target?: { node?: number; path?: string } }[];
+    samplers?: { input: number; output: number; interpolation?: string }[];
 }
 
 /**
@@ -133,7 +159,8 @@ export interface GLTFDocument extends GLTFExtensible {
     nodes?: GLTFNode[];
     scene?: number;
     scenes?: { nodes?: number[] }[];
-    skins?: { joints?: number[] }[];
+    skins?: GLTFSkin[];
+    animations?: GLTFAnimation[];
     materials?: GLTFMaterial[];
     meshes?: { name?: string; primitives: GLTFPrimitive[] }[];
     textures?: { source?: number }[];
@@ -740,6 +767,18 @@ function linearFactorToByte(value: number | undefined): number {
     return Math.round(linearToSrgb(linear) * 255);
 }
 
+/** `#rrggbb` of three bytes. */
+function hexColor(r: number, g: number, b: number): CSSColor {
+    return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
+/** Multiplier of a `KHR_materials_emissive_strength` extension object, `1` without a valid one (untrusted input). */
+function emissiveStrength(extension: unknown): number {
+    if (typeof extension !== "object" || extension === null) return 1;
+    const value = "emissiveStrength" in extension ? extension.emissiveStrength : 1;
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 1;
+}
+
 /** `value` when it is an array of `length` finite numbers, otherwise `fallback` (untrusted node fields). */
 function finiteTuple(
     value: unknown,
@@ -854,13 +893,20 @@ interface DecodedPrimitive {
     indices: Uint16Array | Uint32Array;
     /** Name of the bound material, or `""`. */
     material: string;
+    /** Skinning influences, four per vertex. */
+    joints?: Uint16Array;
+    weights?: Float32Array;
 }
 
 /** A scene node found by `collectSceneNodes`, with the data the mesh pass needs beside the public node. */
 interface SceneNodeRecord {
     node: ParsedModelNode;
+    /** Index of the node in the file. */
+    source: number;
     /** glTF mesh drawn by the node, if any. */
     mesh?: number;
+    /** Coarser levels of the mesh (`MSFT_lod`). */
+    levels?: GLTFNodeLevels;
     /** Model-space matrix of the node (identity for a skinned mesh node), used by `bake: true`. */
     world: Mat4;
 }
@@ -918,6 +964,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
         for (let i = 0; i < nodes.length; i++) if (!isChild.has(i)) roots.push(i);
     }
 
+    const levels = readGLTFLevels(doc, nodeLocalMatrix, warnings);
     const records: SceneNodeRecord[] = [];
     const visited = new Set<number>();
     const visit = (
@@ -931,6 +978,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             warnings.push(`glTF node reference ${String(index)} does not name a node; ignored.`);
             return;
         }
+        if (levels.coarser.has(index)) return;
         if (visited.has(index)) {
             warnings.push(
                 `glTF node ${index} is reached more than once; node trees must be disjoint, so the extra reference is ignored.`,
@@ -957,7 +1005,13 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             meshes: [],
             joint: joints.has(index),
         };
-        const record: SceneNodeRecord = { node, mesh, world: Matrix4.create() };
+        const record: SceneNodeRecord = {
+            node,
+            source: index,
+            mesh,
+            levels: levels.of.get(index),
+            world: Matrix4.create(),
+        };
         const self = records.length;
         records.push(record);
         const children = Array.isArray(source.children) ? source.children : [];
@@ -983,6 +1037,30 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
     const identity = Matrix4.create();
     for (const root of roots) visit(root, -1, identity, null, 0);
     return records;
+}
+
+/**
+ * Joints and weights of a primitive with `numVertices` vertices: `undefined` when it has none, or the end of a warning
+ * when they cannot be used.
+ */
+function readInfluences(
+    doc: GLTFDocument,
+    buffers: GLTFBinaryBuffers,
+    attrs: GLTFPrimitive["attributes"],
+    numVertices: number,
+): { joints: Uint16Array; weights: Float32Array } | string | undefined {
+    if (attrs.JOINTS_0 === undefined || attrs.WEIGHTS_0 === undefined) return undefined;
+    const joints = extractGLTFAccessor(doc, buffers, attrs.JOINTS_0);
+    const weights = extractGLTFAccessorAsFloat(doc, buffers, attrs.WEIGHTS_0);
+    if (
+        !(joints instanceof Uint16Array) ||
+        joints.length !== numVertices * 4 ||
+        weights.length !== numVertices * 4
+    ) {
+        return "is drawn rigid: its joints or weights do not match its vertices.";
+    }
+    normalizeInfluences(joints, weights);
+    return { joints, weights };
 }
 
 /** Whether `m` is the identity matrix (within float tolerance). */
@@ -1202,7 +1280,7 @@ export class GLBLoader {
                     const g = linearFactorToByte(factor[1]);
                     const b = linearFactorToByte(factor[2]);
                     opacity = factor[3] ?? 1;
-                    color = `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+                    color = hexColor(r, g, b);
                 }
 
                 // MASK maps to an alpha test; BLEND keeps the factor opacity, and when that is opaque the
@@ -1214,6 +1292,19 @@ export class GLBLoader {
                     alphaCutoff = 0.5;
                 }
 
+                // With an emissive texture the factor only scales it: alone it would light the whole surface
+                let emissive: CSSColor = "#000000";
+                const glow = matDef.emissiveFactor;
+                if (Array.isArray(glow) && !matDef.emissiveTexture) {
+                    emissive = hexColor(
+                        linearFactorToByte(glow[0] ?? 0),
+                        linearFactorToByte(glow[1] ?? 0),
+                        linearFactorToByte(glow[2] ?? 0),
+                    );
+                }
+                const strength = matDef.extensions?.KHR_materials_emissive_strength;
+                const emissiveIntensity = emissiveStrength(strength);
+
                 // Names are namespaced by model: two models may both have a "Face" material
                 const material = new BrioMaterial(`${modelName}/${matDef.name || `mat_${i}`}`, {
                     color,
@@ -1221,6 +1312,8 @@ export class GLBLoader {
                     shading: "lambert",
                     doubleSided: matDef.doubleSided === true,
                     alphaCutoff,
+                    emissive,
+                    emissiveIntensity,
                 });
                 materials.push(material);
 
@@ -1320,6 +1413,17 @@ export class GLBLoader {
                     }
                     uvs ??= new Float32Array(numVertices * 2);
 
+                    const influences = options.bake
+                        ? undefined
+                        : readInfluences(doc, binBuffer, attrs, numVertices);
+                    if (typeof influences === "string") {
+                        warnings.push(`Primitive ${pIdx} of mesh ${mIdx} ${influences}`);
+                    } else if (influences && attrs.JOINTS_1 !== undefined) {
+                        warnings.push(
+                            `Primitive ${pIdx} of mesh ${mIdx}: only the first 4 joints of each vertex are used.`,
+                        );
+                    }
+
                     decodedPrimitives.push({
                         name:
                             meshDef.name && primitives.length === 1
@@ -1333,6 +1437,7 @@ export class GLBLoader {
                             prim.material !== undefined
                                 ? (materials[prim.material]?.name ?? "")
                                 : "",
+                        ...(typeof influences === "object" ? influences : {}),
                     });
                 }
             }
@@ -1344,7 +1449,9 @@ export class GLBLoader {
             let name = p.name;
             for (let k = 1; usedNames.has(name); k++) name = `${p.name}_${k}`;
             usedNames.add(name);
-            meshes.push(new BrioMesh(name, p.positions, p.normals, p.uvs, p.indices));
+            meshes.push(
+                new BrioMesh(name, p.positions, p.normals, p.uvs, p.indices, p.joints, p.weights),
+            );
             meshMaterials.push(p.material);
             return meshes.length - 1;
         };
@@ -1384,10 +1491,48 @@ export class GLBLoader {
         const meshIndices = decoded.map((primitives) => primitives.map((p) => push(p)));
         const nodes = scene.map((r) => {
             if (r.mesh !== undefined) r.node.meshes = meshIndices[r.mesh] ?? [];
+            if (r.levels) {
+                const all = r.levels.meshes.map((mesh) => meshIndices[mesh] ?? []);
+                if (r.node.meshes.length === 1 && all.every((parts) => parts.length === 1)) {
+                    r.node.lod = {
+                        meshes: all.map((parts) => parts[0]),
+                        screenSizes: r.levels.coverage,
+                    };
+                } else {
+                    warnings.push(
+                        `Node '${r.node.name}': its levels of detail (MSFT_lod) are ignored, because a level is not a single triangle primitive.`,
+                    );
+                }
+            }
             return r.node;
         });
 
-        return { meshes, materials, meshMaterials, pendingTextures, warnings, nodes };
+        const nodeAt = new Map<number, number>();
+        scene.forEach((r, i) => nodeAt.set(r.source, i));
+        const rig: GLTFRig | undefined = buildGLTFRig(
+            doc,
+            nodes,
+            nodeAt,
+            (accessor) => extractGLTFAccessorAsFloat(doc, binBuffer, accessor),
+            warnings,
+        );
+        if (rig) {
+            // A joint number past the end of the skin would read the matrices of another character
+            for (const node of nodes) {
+                const skin = node.skin === undefined ? undefined : rig.skins[node.skin];
+                if (!skin) continue;
+                const reach = node.meshes.some((i) =>
+                    meshes[i].joints?.some((joint) => joint >= skin.jointCount),
+                );
+                if (!reach) continue;
+                warnings.push(
+                    `Node '${node.name}': its vertices name joints that skin '${skin.name}' does not have; it keeps its modeled pose.`,
+                );
+                node.skin = undefined;
+            }
+        }
+
+        return { meshes, materials, meshMaterials, pendingTextures, warnings, nodes, ...rig };
     }
 
     /**

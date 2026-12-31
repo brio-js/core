@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>BrioJS examples</title>
+        <link rel="icon" href="data:," />
+        <style>
+            :root {
+                color-scheme: dark;
+            }
+            body {
+                margin: 0;
+                background: #12161f;
+                color: #e8ecf3;
+                font:
+                    16px/1.5 system-ui,
+                    sans-serif;
+            }
+            main {
+                max-width: 1080px;
+                margin: 0 auto;
+                padding: 48px 24px 72px;
+            }
+            h1 {
+                margin: 0 0 4px;
+                font-size: 30px;
+                letter-spacing: -0.01em;
+            }
+            h2 {
+                margin: 40px 0 14px;
+                font-size: 18px;
+            }
+            .lead {
+                margin: 0;
+                max-width: 64ch;
+                color: #a9b3c4;
+            }
+            ul {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+                gap: 14px;
+                margin: 0;
+                padding: 0;
+                list-style: none;
+            }
+            a {
+                display: block;
+                height: 100%;
+                box-sizing: border-box;
+                padding: 18px 20px;
+                border: 1px solid #2a3242;
+                border-radius: 8px;
+                background: #1a202c;
+                color: inherit;
+                text-decoration: none;
+            }
+            a:hover,
+            a:focus-visible {
+                border-color: #f6b73c;
+                outline: none;
+            }
+            strong {
+                display: block;
+                margin-bottom: 4px;
+                font-size: 17px;
+            }
+            span {
+                color: #a9b3c4;
+                font-size: 15px;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>BrioJS examples</h1>
+            <p class="lead">
+                Every image, model and sound here is made by code when the page loads. The new demos
+                play by themselves until you press a key.
+            </p>
+            <h2>Newest</h2>
+            <ul>
+                <li>
+                    <a href="./2d-raster-rally/">
+                        <strong>Raster Rally</strong>
+                        <span
+                            >A race on one flat picture seen in perspective, with a turning
+                            minimap.</span
+                        >
+                    </a>
+                </li>
+                <li>
+                    <a href="./2d-scaling-arena/">
+                        <strong>Scaling Arena</strong>
+                        <span
+                            >A duel whose camera zooms with the distance between the fighters, layer
+                            by layer.</span
+                        >
+                    </a>
+                </li>
+                <li>
+                    <a href="./3d-skeleton-parade/">
+                        <strong>Skeleton Parade</strong>
+                        <span
+                            >A glTF character with bones: blended walk and run, a waving arm and a
+                            dancing crowd.</span
+                        >
+                    </a>
+                </li>
+                <li>
+                    <a href="./3d-lod-forest/">
+                        <strong>Drone over the Forest</strong>
+                        <span
+                            >4,000 trees that lose detail as they get smaller on screen, and a map
+                            camera.</span
+                        >
+                    </a>
+                </li>
+                <li>
+                    <a href="./3d-sector-museum/">
+                        <strong>Museum of Knots</strong>
+                        <span
+                            >Nine rooms behind sliding doors, of which only the ones in sight are
+                            drawn.</span
+                        >
+                    </a>
+                </li>
+            </ul>
+            <h2>More examples</h2>
+            <ul>
+                <li>
+                    <a href="./2d-star-catcher/">
+                        <strong>Star Catcher</strong>
+                        <span
+                            >A complete small game: scenes, collisions, sound and a saved best
+                            score.</span
+                        >
+                    </a>
+                </li>
+                <li>
+                    <a href="./2d-tile-platformer/">
+                        <strong>Tile Platformer</strong>
+                        <span>A tile map with merged colliders, coins and checkpoints.</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="./2d-visual-novel/">
+                        <strong>Visual Novel</strong>
+                        <span>Branching dialogue with save and load in the middle of a line.</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="./3d-orbit-gallery/">
+                        <strong>Orbit Gallery</strong>
+                        <span>Lit meshes, an orbit camera and picking with the mouse.</span>
+                    </a>
+                </li>
+                <li>
+                    <a href="./3d-lantern-courtyard/">
+                        <strong>Lantern Courtyard</strong>
+                        <span>Shadows, point and spot lights, fog and a custom water shader.</span>
+                    </a>
+                </li>
+            </ul>
+        </main>
+    </body>
+</html>

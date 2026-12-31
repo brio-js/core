@@ -19,7 +19,7 @@ node benchmarks/run.mjs --scenes sprites-10k,meshes-2k-20 --runs 3 --frames 300
 
 `npm run bench` builds `dist/` first; `node benchmarks/run.mjs` expects it built. Options: `--scenes`, `--runs`
 (fresh page per run, default 5), `--frames` (measured frames per run, default 600), `--warmup` (default 120),
-`--out`, `--gpu` (use the machine's GPU instead of SwiftShader), `--browser-path` (another Chromium executable),
+`--out`, `--backend` (`auto`, `webgpu`, `webgl2` or `canvas2d`; the run fails if a scene gets another one), `--gpu` (use the machine's GPU instead of SwiftShader), `--browser-path` (another Chromium executable),
 `--no-bundles`.
 
 Results go to `benchmarks/results/<date>-<commit>.json` (ignored by Git). In CI the suite has its own workflow,
@@ -27,6 +27,18 @@ Results go to `benchmarks/results/<date>-<commit>.json` (ignored by Git). In CI 
 hand (Actions, Benchmarks, Run workflow, with a choice of scenes, runs and frames), on pull requests labelled
 `benchmark`, and on pushes to `main`, so every release keeps one result. The JSON is kept as the `benchmark-results`
 artifact for 90 days.
+
+To compare two backends, run each one with the same options and compare the files:
+
+```bash
+node benchmarks/run.mjs --backend webgl2 --out webgl2.json
+```
+
+```bash
+node benchmarks/run.mjs --backend webgpu --out webgpu.json
+```
+
+Without a WebGPU adapter in the browser, `auto` measures WebGL2; every scene of the result names its `backend`.
 
 ## What is measured
 
@@ -52,6 +64,8 @@ will make them measurable; nothing stands in for them.
   player's.
 - `frameMs` is CPU time of the main thread. WebGL work queued by a frame may finish later on the GPU process; the
   2D composite of the WebGL canvas makes most of it synchronous in practice, but not all.
+- That is why `frameMs` does not compare WebGPU with WebGL2: a WebGPU frame returns before the GPU has drawn it, and the
+  queue shows up as a high p95 instead. The benchmark website compares backends, with the wait included.
 - Allocation per frame is checked separately, with a stricter method, by `e2e/heap.spec.ts`.
 
 ## Scenes
@@ -69,9 +83,13 @@ Defined in [`scenes.js`](./scenes.js), built with the public API only:
 | `props-10k-static-batch` | 10,000 two-box trees as one `BrioStaticBatch`          | Static batches (R-08 slice 3, DL-09)  |
 | `meshes-2k-20`           | 2,000 rotating objects over 20 meshes and 20 materials | The automatic instancing case of R-08 |
 | `instances-10k-20`       | 10,000 instances of 20 meshes under a panning camera   | Grid culling, R-08 acceptance         |
+| `hybrid-split4`          | 1,000 sprites and 200 cubes in 4 viewports, plus a HUD | One GPU frame for 2D and 3D (T-01)    |
 | `meshes-1k-split4`       | 1,000 static cubes seen by 4 quarter-screen cameras    | One composite per frame (R-01, D-09)  |
 | `meshes-4k-hierarchy`    | 4,000 cubes in 500 chains of 8; every root turns       | The transform hierarchy pass of WP-08 |
-| `skinned-16`             | 16 skinned characters                                  | Pending A-03                          |
+| `tilemap-text`           | Two scrolling tile maps, 600 sprites and 200 labels    | One batch across textures (T-01)      |
+| `lod-10k`                | 10,000 instanced spheres with 3 levels of detail       | Level of detail (R-09)                |
+| `lod-10k-off`            | The same spheres without levels                        | For comparison                        |
+| `skinned-16`             | 16 skinned characters of 60 bones and 7,680 triangles  | GPU skinning (A-03)                   |
 | `post-processed`         | One scene through the effect chain                     | Pending R-06                          |
 
 Add a scene when a package needs a measurement, and keep existing ids stable so results stay comparable.

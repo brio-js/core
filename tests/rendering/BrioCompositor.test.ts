@@ -165,7 +165,8 @@ describe("BrioCompositor integration in BrioGame", () => {
                 scrollFactor: { x: 0.5, y: 0.25 },
             }),
         );
-        game.addObject(new BrioObject2D("obj_mountain", "spr"), "far");
+        const mountain = game.addObject(new BrioObject2D("obj_mountain", "spr"), "far");
+        mountain.transform.position = { x: 60, y: 20 };
         const offscreen = game.addObject(new BrioObject2D("obj_far_away", "spr"));
         offscreen.transform.position = { x: 5000, y: 5000 };
         game.addCamera(new BrioCamera2D("cam", { x: 100, y: 40 }));
@@ -177,6 +178,11 @@ describe("BrioCompositor integration in BrioGame", () => {
         expect(main.count("drawImage")).toBe(1);
         expect(game.renderStats.objectsCulled).toBe(1);
         expect(game.renderStats.passes2D).toBe(1);
+        // Parallax layers are culled against what their scroll factor shows
+        mountain.transform.position = { x: 30, y: 20 };
+        game.renderFrame();
+        expect(main.count("drawImage")).toBe(1);
+        expect(game.renderStats.objectsCulled).toBe(2);
     });
 
     it("caches static layers and only re-rasterizes when an object or the camera changes", () => {

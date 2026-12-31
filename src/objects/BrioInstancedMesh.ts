@@ -24,13 +24,35 @@ export interface InstanceMeshSphere {
     readonly radius: number;
 }
 
-/** The instance data handed to the backends; one per instanced mesh, rewritten in place. */
+/** Instance data handed to the backends, rewritten in place. */
 interface InstanceSet extends SubmittedInstances {
     data: Float32Array;
     count: number;
     mirroredStart: number;
     colors: Float32Array | undefined;
     version: number;
+}
+
+/** A choice of cells, packed: one byte per cell, and the version of the data it was packed from. */
+interface PackedCells {
+    readonly set: InstanceSet;
+    readonly cells: Uint8Array;
+    packed: number;
+}
+
+/**
+ * What one camera draws. Cameras see different cells at different sizes, so sharing any of this would make them undo
+ * each other's choices and pack and upload again on every frame.
+ */
+interface InstanceView {
+    /** Instances in view (or cast only, when no cell is in view), at the first level of detail. */
+    readonly visible: PackedCells;
+    /** Cells cast only while other cells are in view; created the first time it is needed. */
+    shadow: PackedCells | undefined;
+    /** Levels of detail past the first, created when a level is first drawn. */
+    readonly levels: PackedCells[];
+    /** Level of detail each cell was drawn with (`-1`: none yet). */
+    readonly cellLevels: Int8Array;
 }
 
 /**
@@ -44,8 +66,8 @@ interface InstanceSet extends SubmittedInstances {
  * position into a grid of cells (about 16 instances each, at most 256), and each frame the compositor culls the cells
  * against the view: only the instances of the cells in view are packed, uploaded and drawn, still in one draw call.
  * Cells out of view that reach the shadow light's box are only cast. Packing and uploading happen when the choice of
- * cells changes, so a still camera over a static field uploads nothing (two cameras seeing different parts of one
- * set pack it again for each, every frame). Instance data is not part of `captureState()` or saves.
+ * cells changes, so a still camera over a static field uploads nothing. Each camera drawing the object keeps packed
+ * data of its own, allocated when it first draws. Instance data is not part of `captureState()` or saves.
  *
  * @example
  * ```ts
@@ -75,10 +97,9 @@ export class BrioInstancedMesh extends BrioObject3D {
     readonly #builtWorld = new Float32Array(16);
     /** Double precision: the bounds arrive as doubles, which a `Float32Array` would round and never match again. */
     readonly #builtBounds = new Float64Array(4);
-    /** Instances drawn in view (or cast only, when no cell is in view): the selected cells, packed. */
-    readonly #set: InstanceSet;
-    /** Cells cast only while other cells are in view; created the first time it is needed. */
-    #shadowSet: InstanceSet | undefined;
+    /** Packed instances by camera (`useView()`), and those of the current camera. */
+    readonly #views: InstanceView[] = [];
+    #view: InstanceView;
     /** World and normal matrices of every instance, sorted by cell (front-facing first in each cell), and tints. */
     readonly #all: Float32Array;
     #allColors: Float32Array | undefined;
@@ -97,15 +118,12 @@ export class BrioInstancedMesh extends BrioObject3D {
     /** World-space sphere of each cell (center, radius; radius `< 0`: never culled). */
     readonly #cellBounds: Float64Array;
     readonly #cellFlags: Uint8Array;
+    /** Largest instance radius of each cell. */
+    readonly #cellRadius: Float64Array;
     /** Scratch of the grid build: raw cell to cell, write cursors, per-cell boxes. */
     readonly #cellIndex: Int16Array;
     readonly #cursor: Int32Array;
     readonly #cellBox: Float32Array;
-    /** What each set holds: one byte per cell, and the `#allVersion` it was packed from. */
-    readonly #setCells: Uint8Array;
-    #setVersion: number = -1;
-    #shadowCells: Uint8Array | undefined;
-    #shadowVersion: number = -1;
     #boundsX: number = 0;
     #boundsY: number = 0;
     #boundsZ: number = 0;
@@ -141,7 +159,6 @@ export class BrioInstancedMesh extends BrioObject3D {
             this.#local[o + 10] = 1;
             this.#local[o + 15] = 1;
         }
-        this.#set = BrioInstancedMesh.#createSet(capacity);
         this.#all = new Float32Array(capacity * INSTANCE_FLOATS);
         // Float64: the box of the centers is measured from the same numbers the cells are found from
         this.#spheres = new Float64Array(capacity * 4);
@@ -156,19 +173,34 @@ export class BrioInstancedMesh extends BrioObject3D {
         this.#cellFront = new Int32Array(maxCells);
         this.#cellBounds = new Float64Array(maxCells * 4);
         this.#cellFlags = new Uint8Array(maxCells);
+        this.#cellRadius = new Float64Array(maxCells);
         this.#cellIndex = new Int16Array(maxCells);
         this.#cursor = new Int32Array(maxCells * 2);
         this.#cellBox = new Float32Array(maxCells * 6);
-        this.#setCells = new Uint8Array(maxCells);
+        this.#view = this.#createView();
+        this.#views.push(this.#view);
     }
 
-    static #createSet(capacity: number): InstanceSet {
+    #createView(): InstanceView {
         return {
-            data: new Float32Array(capacity * INSTANCE_FLOATS),
-            count: 0,
-            mirroredStart: 0,
-            colors: undefined,
-            version: 0,
+            visible: this.#createPacked(),
+            shadow: undefined,
+            levels: [],
+            cellLevels: new Int8Array(this.#maxCells).fill(-1),
+        };
+    }
+
+    #createPacked(): PackedCells {
+        return {
+            set: {
+                data: new Float32Array(this.#capacity * INSTANCE_FLOATS),
+                count: 0,
+                mirroredStart: 0,
+                colors: undefined,
+                version: 0,
+            },
+            cells: new Uint8Array(this.#maxCells),
+            packed: -1,
         };
     }
 
@@ -275,24 +307,38 @@ export class BrioInstancedMesh extends BrioObject3D {
     }
 
     /**
-     * The instance data handed to the backends (rewritten in place by `prepareInstances()` and `selectInstances()`):
-     * its identity stays the same for the life of the object, so a backend can key its GPU copy by it.
-     * `BrioGame.destroy()` passes it to `RenderBackend.release()`.
+     * The instance data the first camera draws, handed to the backends (rewritten in place by `prepareInstances()` and
+     * `selectInstances()`): its identity stays the same for the life of the object, so a backend can key its GPU copy
+     * by it.
      *
      * @internal
      */
     public get instanceData(): SubmittedInstances {
-        return this.#set;
+        return this.#views[0].visible.set;
     }
 
     /**
-     * The second instance data, holding the cells that only cast a shadow while others are in view
-     * (`selectShadowInstances()`); `undefined` until first needed. Released with `instanceData`.
+     * The second instance data of the first camera, holding the cells that only cast a shadow while others are in view
+     * (`selectShadowInstances()`); `undefined` until first needed.
      *
      * @internal
      */
     public get shadowInstanceData(): SubmittedInstances | undefined {
-        return this.#shadowSet;
+        return this.#views[0].shadow?.set;
+    }
+
+    /**
+     * Every instance data in use, of all cameras and levels of detail: `BrioGame.destroy()` passes each to
+     * `RenderBackend.release()`.
+     *
+     * @internal
+     */
+    public *allInstanceData(): Generator<SubmittedInstances> {
+        for (const view of this.#views) {
+            yield view.visible.set;
+            if (view.shadow) yield view.shadow.set;
+            for (const level of view.levels) yield level.set;
+        }
     }
 
     /**
@@ -345,6 +391,36 @@ export class BrioInstancedMesh extends BrioObject3D {
      */
     public get cellFlags(): Uint8Array {
         return this.#cellFlags;
+    }
+
+    /**
+     * Radius of the largest instance in each cell, which the level of detail of the cell is chosen from.
+     *
+     * @internal
+     */
+    public get cellRadius(): Float64Array {
+        return this.#cellRadius;
+    }
+
+    /**
+     * Level of detail of each cell for the current camera (`-1`: not chosen yet), written by the compositor before
+     * `selectLevel()`.
+     *
+     * @internal
+     */
+    public get cellLevels(): Int8Array {
+        return this.#view.cellLevels;
+    }
+
+    /**
+     * Chooses the camera that `cellLevels` and the `select` methods work for.
+     *
+     * @internal
+     * @param index Index of the camera, from 0
+     */
+    public useView(index: number): void {
+        while (this.#views.length <= index) this.#views.push(this.#createView());
+        this.#view = this.#views[index];
     }
 
     /**
@@ -402,11 +478,7 @@ export class BrioInstancedMesh extends BrioObject3D {
      * @returns The instance data
      */
     public selectInstances(bit: number): SubmittedInstances {
-        if (this.#select(this.#setCells, this.#setVersion, bit)) {
-            this.#setVersion = this.#allVersion;
-            this.#pack(this.#set, this.#setCells);
-        }
-        return this.#set;
+        return this.#select(this.#view.visible, bit);
     }
 
     /**
@@ -417,13 +489,22 @@ export class BrioInstancedMesh extends BrioObject3D {
      * @returns The second instance data
      */
     public selectShadowInstances(bit: number): SubmittedInstances {
-        const set = (this.#shadowSet ??= BrioInstancedMesh.#createSet(this.#capacity));
-        const cells = (this.#shadowCells ??= new Uint8Array(this.#maxCells));
-        if (this.#select(cells, this.#shadowVersion, bit)) {
-            this.#shadowVersion = this.#allVersion;
-            this.#pack(set, cells);
-        }
-        return set;
+        return this.#select((this.#view.shadow ??= this.#createPacked()), bit);
+    }
+
+    /**
+     * Same as `selectInstances(CELL_IN_VIEW)` for the cells drawn at one level of detail; each level has instance
+     * data of its own.
+     *
+     * @internal
+     * @param level Level, matched against `cellLevels`
+     * @returns The instance data of the level
+     */
+    public selectLevel(level: number): SubmittedInstances {
+        const { visible, levels } = this.#view;
+        if (level === 0) return this.#select(visible, CELL_IN_VIEW, 0);
+        while (levels.length < level) levels.push(this.#createPacked());
+        return this.#select(levels[level - 1], CELL_IN_VIEW, level);
     }
 
     /** Copies the instances (transforms, colors, count) into a copy made by `BrioObject3D.clone()`. */
@@ -450,20 +531,26 @@ export class BrioInstancedMesh extends BrioObject3D {
     }
 
     /**
-     * Records in `cells` which cells hold `bit` now; returns whether that differs from what the set holds (or the data
-     * was rebuilt since it was packed).
+     * Packs into `packed` the cells that hold `bit` now, when they differ from what it holds or the data was rebuilt
+     * since. `level` keeps only the cells of one level of detail (`-1`: any).
      */
-    #select(cells: Uint8Array, packedVersion: number, bit: number): boolean {
+    #select(packed: PackedCells, bit: number, level: number = -1): InstanceSet {
         const flags = this.#cellFlags;
-        let changed = packedVersion !== this.#allVersion;
+        const levels = this.#view.cellLevels;
+        const cells = packed.cells;
+        let changed = packed.packed !== this.#allVersion;
         for (let c = 0; c < this.#cellCount; c++) {
-            const chosen = (flags[c] & bit) !== 0 ? 1 : 0;
+            const chosen = (flags[c] & bit) !== 0 && (level < 0 || levels[c] === level) ? 1 : 0;
             if (cells[c] !== chosen) {
                 cells[c] = chosen;
                 changed = true;
             }
         }
-        return changed;
+        if (changed) {
+            packed.packed = this.#allVersion;
+            this.#pack(packed.set, cells);
+        }
+        return packed.set;
     }
 
     /** Copies the chosen cells of `#all` into `set`: their front-facing runs, then their mirrored runs. */
@@ -659,6 +746,11 @@ export class BrioInstancedMesh extends BrioObject3D {
             cells++;
         }
         start[cells] = offset;
+        // Other cells than before: their levels are chosen afresh
+        if (this.#cellCount !== cells) {
+            for (const view of this.#views) view.cellLevels.fill(-1);
+        }
+        this.#cellRadius.fill(0);
         this.#cellCount = cells;
         // Write cursors: front-facing from the cell start, mirrored after them
         for (let c = 0; c < cells; c++) {
@@ -689,6 +781,7 @@ export class BrioInstancedMesh extends BrioObject3D {
             }
             const s = i * 4;
             const r = spheres[s + 3];
+            if (r > this.#cellRadius[cell]) this.#cellRadius[cell] = r;
             const o = cell * 6;
             if (spheres[s] - r < box[o]) box[o] = spheres[s] - r;
             if (spheres[s + 1] - r < box[o + 1]) box[o + 1] = spheres[s + 1] - r;

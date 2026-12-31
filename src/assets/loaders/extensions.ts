@@ -36,7 +36,7 @@ export type BrioModelExtensionHandler = (
 ) => void | Promise<void>;
 
 /** Extensions the core loader reads without a handler. */
-const BUILT_IN: ReadonlySet<string> = new Set(["KHR_mesh_quantization"]);
+const BUILT_IN: ReadonlySet<string> = new Set(["KHR_mesh_quantization", "MSFT_lod"]);
 
 const handlers = new Map<string, BrioModelExtensionHandler>();
 

@@ -4,8 +4,14 @@ import { parseCanvasColor, srgbToLinear } from "./color";
 /** Maximum directional lights evaluated per pass (extra lights are ignored). */
 export const MAX_DIRECTIONAL_LIGHTS = 4;
 
-/** Maximum point and spot lights evaluated per pass (extra lights are ignored); fixed so shaders never recompile. */
-export const MAX_PUNCTUAL_LIGHTS = 8;
+/**
+ * Maximum point and spot lights of a pass; fixed so shaders never recompile. A scene may have more: each camera takes
+ * the ones that reach its view.
+ */
+export const MAX_PUNCTUAL_LIGHTS = 64;
+
+/** Maximum point and spot lights that light one draw: the strongest of the pass at its place. */
+export const MAX_LIGHTS_PER_DRAW = 8;
 
 /** `punctualColors[i * 4 + 3]` value of a point light. */
 export const PUNCTUAL_POINT = 1;
@@ -85,6 +91,9 @@ export function createLightingEnvironment(): LightingEnvironment {
         sourceVersions: [],
     };
 }
+
+/** Direction being read: typed, because reading the accessors of a vector may allocate its numbers. */
+const scratch = new Float32Array(3);
 
 const colorCache = new Map<string, [number, number, number]>();
 
@@ -175,20 +184,20 @@ export function buildLightingEnvironment(
                 break;
             case "directional": {
                 if (out.directionalCount >= MAX_DIRECTIONAL_LIGHTS) break;
-                const d = light.direction;
-                const len = Math.hypot(d.x, d.y, d.z);
+                light.direction.writeTo(scratch, 0);
+                const len = Math.hypot(scratch[0], scratch[1], scratch[2]);
                 if (len === 0) break;
                 const o = out.directionalCount * 3;
                 // Shaders use the direction toward the light (opposite to the rays)
-                out.directions[o] = -d.x / len;
-                out.directions[o + 1] = -d.y / len;
-                out.directions[o + 2] = -d.z / len;
+                out.directions[o] = -scratch[0] / len;
+                out.directions[o + 1] = -scratch[1] / len;
+                out.directions[o + 2] = -scratch[2] / len;
                 addScaled(out.colors, o, linearRgb(light.color), light.intensity);
                 if (light.castShadow && out.shadowLight < 0) {
                     out.shadowLight = out.directionalCount;
-                    out.shadowDirection[0] = d.x / len;
-                    out.shadowDirection[1] = d.y / len;
-                    out.shadowDirection[2] = d.z / len;
+                    out.shadowDirection[0] = scratch[0] / len;
+                    out.shadowDirection[1] = scratch[1] / len;
+                    out.shadowDirection[2] = scratch[2] / len;
                     const shadow = light.shadow;
                     const settings = out.shadowSettings;
                     settings[0] = shadow.size;
@@ -205,18 +214,15 @@ export function buildLightingEnvironment(
             case "spot": {
                 if (out.punctualCount >= MAX_PUNCTUAL_LIGHTS) break;
                 const o = out.punctualCount * 4;
-                const p = light.position;
-                out.punctualPositions[o] = p.x;
-                out.punctualPositions[o + 1] = p.y;
-                out.punctualPositions[o + 2] = p.z;
+                light.position.writeTo(out.punctualPositions, o);
                 out.punctualPositions[o + 3] = light.range;
                 addScaled(out.punctualColors, o, linearRgb(light.color), light.intensity);
                 out.punctualColors[o + 3] = light.type === "spot" ? PUNCTUAL_SPOT : PUNCTUAL_POINT;
-                const d = light.direction;
-                const len = Math.hypot(d.x, d.y, d.z) || 1;
-                out.punctualDirections[o] = d.x / len;
-                out.punctualDirections[o + 1] = d.y / len;
-                out.punctualDirections[o + 2] = d.z / len;
+                light.direction.writeTo(scratch, 0);
+                const len = Math.hypot(scratch[0], scratch[1], scratch[2]) || 1;
+                out.punctualDirections[o] = scratch[0] / len;
+                out.punctualDirections[o + 1] = scratch[1] / len;
+                out.punctualDirections[o + 2] = scratch[2] / len;
                 // Points use a cone that covers every direction
                 const outer = light.type === "spot" ? light.angle : Math.PI;
                 const inner = outer * (1 - light.penumbra);

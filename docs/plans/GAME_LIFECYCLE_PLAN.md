@@ -8,6 +8,7 @@ Evidence and reasons:
 
 - [`GAME_LIFECYCLE_STUDY.md`](../architecture/GAME_LIFECYCLE_STUDY.md): state of the engine, target capability classes, engine and developer responsibility, decisions DL-01 to DL-11, third-party sources.
 - [`RENDER_QUALITY_AND_WEBGPU_STUDY.md`](../architecture/RENDER_QUALITY_AND_WEBGPU_STUDY.md): WebGPU, shader languages, upscaling, optimization order, low-fidelity rendering.
+- [`WEBGPU_BACKEND_STUDY.md`](../architecture/WEBGPU_BACKEND_STUDY.md): how to implement track G, from a prototype compared with WebGL2 pixel by pixel: equivalences, WGSL shaders, API compatibility, tests, slices and open decisions.
 - [`docs/PLAN.md` of `brio-js/mcp`](https://github.com/brio-js/mcp/blob/main/docs/PLAN.md): the `@brio-js/mcp` package, track M.
 - [`REPOSITORY_SPLIT_PLAN.md`](./REPOSITORY_SPLIT_PLAN.md): one repository per deliverable (ADR 0009), with the steps that are still open.
 - [`XR_STUDY_PLAN.md`](./XR_STUDY_PLAN.md): the study of virtual and mixed reality through WebXR, track V (decision DL-11).
@@ -47,7 +48,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | Scale | Many objects, many sounds, large levels | Frustum culling | R-01, R-08 to R-12, S-02, C-07 |
 | Test | Deterministic replays, golden frames, allocation and frame budgets | `game.step`, seeded random, Playwright goldens, heap test | F-02, F-03, X-01, X-05, M-07 |
 | Ship | Build, compress assets, offline, desktop and mobile shells, versioned saves | npm package only | X-02, X-03, C-05 |
-| Reach | Run on every device class | WebGL2 and Canvas2D | G-01 to G-05 |
+| Reach | Run on every device class | WebGPU, WebGL2 and Canvas2D | G-04, G-05 |
 
 ## 3. Status of the earlier plan
 
@@ -66,7 +67,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
-| WP-16 lights | Point and spot done, capacity 8, lights are not in the ECS | R-12 |
+| WP-16 lights | Point and spot done, 64 per view and 8 per object, lights are not in the ECS | R-12 |
 | WP-17 standard material | Scalar roughness and metalness, emissive | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
@@ -142,11 +143,9 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-01 slice 2**: `"static"` layers into render targets, tile maps and text through the batcher, several textures
-   per batch. Then slices 3 (`canvas` shader domain) and 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
-2. **R-09** level of detail and **R-10** visibility (distance, layers, sectors), which build on R-08's instance groups
-   and grid cells (levels per cell).
-3. **R-12** lights at scale.
+1. **R-12** slice 2: lights that follow objects, in the ECS and from glTF files (slice 1, 64 lights per view, is done).
+2. **T-07** mixing 2D and 3D, unblocked by T-01.
+3. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
 P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
@@ -290,7 +289,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[ ]`
+#### R-02 Mesh and texture v2 `[~]` (`joints` and `weights` only)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -321,7 +320,7 @@ Remaining from the sprint, section S3, plus what this study adds:
 - `light()` hook; custom varyings; custom vertex attributes; `defines`; render state on the material; includes with `<brio/...>`; parameter discovery and annotations; `parameter()` handles; `shader.onCompile`; global parameters; per-object parameters.
 - **New: a clip-space hook** (`void clip(inout vec4 position)`) that runs after projection, and the built-ins `RESOLUTION` (render target size in pixels) and `VIEWPORT`. Needed by vertex snapping (render study section 7).
 - **New: texture access in hooks**: the material texture and its size as built-ins, and texture parameters on `BrioShader`, so a hook can sample with its own filter (three-point filtering, render study section 7).
-- **New: named shader variants.** GLSL and WGSL are separate languages and are never mixed or translated in core (ADR 0001, update of 2026-11-16). Inline: `new BrioShader(name, { glsl: { fragment, vertex }, wgsl: { fragment, vertex } })`; files: a `.wgsl` file next to the `.glsl` one. The existing top-level `fragment` and `vertex` options keep meaning GLSL. The WGSL variant is stored and checked for presence only, until G-04 uses it. Add "Shader Variant" to `GLOSSARY.md`.
+- **New: named shader variants.** GLSL and WGSL are separate languages and are never mixed or translated in core (ADR 0001, update of 2026-11-16). Inline: `new BrioShader(name, { glsl: { fragment, vertex }, wgsl: { fragment, vertex } })`; files: a `.wgsl` file next to the `.glsl` one. The existing top-level `fragment` and `vertex` options keep meaning GLSL. Done on 2026-12-24, with "Shader Variant" in `GLOSSARY.md`.
 - Parallel compile with `KHR_parallel_shader_compile`, deferred status checks, `game.compileShaders()` warm-up with progress, a visible error material, program reference counting.
 
 Accept: as in WP-21, plus a test that a clip hook moves vertices and that a shadow pass honors `vertex()` and `clip()`.
@@ -445,7 +444,7 @@ Done (slice 4, branch `feat/r-08-grid-culling`):
   against 200 ms. Scenes that see nearly every instance (`meshes-4k-instanced`, `props-10k-static-batch`) are
   unchanged.
 
-#### R-09 Level of detail `[ ]`
+#### R-09 Level of detail `[x]`
 
 P1, M. Depends on R-01, R-08 (instances select levels per cell). Tier: opt-in module, on by default when a `BrioLOD` is assigned. Stones: `rendering`, `assets`.
 
@@ -459,7 +458,15 @@ Design: study section 5, including the API sketch. In addition:
 
 Accept: a scene whose triangle count drops with distance in `renderStats`; no flicker when the camera oscillates around a threshold (test with `game.step`); turning `enabled` off restores level 0.
 
-#### R-10 Visibility: distance, layers, sectors, spatial index `[ ]`
+Done: `BrioLOD` (up to 8 levels with an optional material, 10% hysteresis), `object.lod`, `game.rendering.lod`, levels
+per grid cell of a `BrioInstancedMesh` and per camera, sibling nodes `name_LOD0`, `name_LOD1`, `renderStats.lodLevels`.
+`lod-10k` against `lod-10k-off`, SwiftShader, waiting for the GPU after each frame (median of 3 runs): 99 and 1,420 ms on
+WebGL2; 558 ms on WebGPU, where the scene without levels did not finish 15 frames within minutes.
+
+Done (2026-12-31): `MSFT_lod` of nodes, with `MSFT_screencoverage` as `screenSize`. Levels with children, several
+primitives, another transform or another skin keep the detailed mesh, with a warning. Levels of materials are not read.
+
+#### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (grid open)
 
 P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. Stones: `rendering`, `cameras`, `scenes`.
 
@@ -469,6 +476,19 @@ P1, M. Depends on R-01. Tier: core for distance and layers, opt-in for sectors. 
 - Occlusion culling is not in this package; decide it by measurement.
 
 Engine: the test and the API. Developer: sector layout. Accept: a multi-room test scene draws only the visible rooms; `renderStats` reports objects skipped by distance, layer and sector.
+
+Done: `object.cullDistance` (hides the parts too), `object.renderLayers` (`0` takes the parent's) and
+`camera.cullingMask`, with `renderStats.objects3DTooFar` and `objects3DMasked`; `game.rendering.layerCullDistances`;
+sectors (`BrioSectors` in `game.sectors` and `scene.sectors`, `renderStats.objects3DHiddenBySector`, example
+`3d-sector-museum`, whose browser test compares the image with and without them). Decisions taken:
+
+- Seeing is mutual: `sees` and `connect()` link both sectors. Doors are `connect()` / `disconnect()` calls of the game.
+- Where volumes overlap, what any of them sees is drawn, so nothing vanishes while crossing a doorway.
+- Sectors are not part of checkpoints; the game that opened a door closes it again after a restore.
+
+Open: the grid of static objects. Measured on 2026-12-29 with everything out of view (Chromium, median of 400 frames):
+4,000 objects add about 0.7 ms per frame and 16,000 about 3.4 ms, and that is all the grid could save. Crowded scenes
+already have `BrioInstancedMesh` and `BrioStaticBatch`, which cull by group, so it waits for a game that needs it.
 
 #### R-11 Compressed assets `[~]`
 
@@ -502,7 +522,7 @@ decoder, and re-encode the KayKit models of the showcase; an e2e test renders a 
 the original (and within tolerance with 8-bit octahedral normals). A test walks the imports of `src/index.ts` to
 check that the core never reaches the plugin.
 
-#### R-12 Lights at scale `[ ]`
+#### R-12 Lights at scale `[~]` (parenting, ECS and glTF import open)
 
 P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rendering`, `ecs`.
 
@@ -512,6 +532,25 @@ P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rende
 - glTF `KHR_lights_punctual` import.
 
 Accept: 64 lights in a scene with no new program; a test that an object lit by nine lights keeps the eight strongest.
+
+Slices, recorded here because the package lists none: (1) 64 lights per view, 8 per draw; (2) lights parented to
+objects and in the ECS, and the `KHR_lights_punctual` import, which needs them.
+
+Done (slice 1, 2026-12-31): a pass holds 64 point and spot lights and each draw receives the indices of the 8 strongest
+that reach its bounding sphere (`LightPicker`), by range, spot cone and falloff. The shaders loop over the 8 indices, so
+no program was added. Both acceptance tests are in `tests/rendering/LightSelection.test.ts`; the parity scene
+`many-lamps` draws the same pixels on WebGL2 and WebGPU. Decisions taken:
+
+- With 8 lights or fewer nothing is chosen, and frames and merged draws stay as they were.
+- With more than 64 lights each camera takes those whose range reaches its view, then the strongest at the camera, with
+  one warning when some that reach it are left out. The eyes of a headset share one choice, without the view test.
+- Draws merge only when they have the same lights, so many lights split instanced draws. A whole `BrioInstancedMesh` has
+  one set of lights: split a large one into several to light its parts apart.
+- Nothing is cached between frames (the package asked for it): the choice reads typed arrays and allocates nothing
+  (scenario `levels3d` of `e2e/heap.spec.ts`, with 80 lights). Its CPU time was not measured; cache it if a profile
+  shows it.
+- A light may appear or vanish on an object when another one overtakes it. Give lights a `range` to keep this rare.
+- Canvas2D evaluates every light of the pass for each triangle, without the limit of 8.
 
 #### R-13 Low-fidelity rendering kit `[ ]`
 
@@ -547,7 +586,7 @@ Done on 2026-12-10: `ParsedModelData.nodes` holds the tree (parents first, local
 - A skinned mesh node becomes an identity root, and its children keep their place by carrying its local transform, so no synthetic node is added.
 - A tree reduced to one identity root node is flattened into the root object, so simple models keep the one-object shape of before.
 
-#### A-03 Skeleton and GPU skinning `[ ]`
+#### A-03 Skeleton and GPU skinning `[x]`
 
 P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering`, `assets`.
 
@@ -557,9 +596,20 @@ P1, L. Depends on R-02, A-02. Design: WP-25. Stones: new `animation`, `rendering
 
 Accept: as in WP-25, plus the budget scene recorded in the benchmark.
 
-#### A-04 Clips and animator `[ ]`
+Done: `src/animation/` (`BrioSkeleton`, `BrioSkin`, `BrioPose`), `BrioSkinnedMesh`, one joint palette texture per pass
+shared by WebGL2 and WebGPU (`src/rendering/gpu/SkinPalette.ts`) with instanced crowds, skinned shadows, CPU skinning on
+Canvas2D. `e2e/skinning.spec.ts` compares GPU skinning with meshes bent on the CPU, the `skinning` parity scene compares
+the two GPU backends, and `skinned3d` holds the allocation budget. A backend that implements only the first render
+contract draws the bind pose. `skinned-16` on WebGL2 with SwiftShader (one run of 20 frames): 33.8 ms, 122,880 triangles,
+one draw call; a hardware run is still to be recorded.
+
+#### A-04 Clips and animator `[x]`
 
 P1, L. Depends on A-03. Design: WP-26. Accept: as in WP-26.
+
+Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive layers, bone masks, events, `postPose`,
+bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
+and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
 
 #### A-05 State machine, blend spaces, root motion, attachments, update rate `[ ]`
 
@@ -641,7 +691,7 @@ Accept: a jointed 2D character plays a blended clip with one draw call.
 
 The letter T (two-dimensional) is used because `D-nn` already names the defects of the earlier study.
 
-#### T-01 GPU 2D renderer `[~]` (slice 1: `feat/t-01-sprite-batcher`)
+#### T-01 GPU 2D renderer `[x]`
 
 P1, L. Depends on R-01, F-04. Design: WP-35 and the `canvas` domain of WP-23. Stones: `rendering`, `objects`.
 
@@ -676,7 +726,47 @@ Done (slice 1, branch `feat/t-01-sprite-batcher`):
   limited to the sprites' bounding box, a run left open by an exception dropped, `end()` turns the path off; the
   browser test gained a pixel ratio 2, two-camera, parallax and ui variant.
 
-#### T-02 2D visual set, fonts, tile map remainder `[ ]`
+Done (slice 2):
+- 8 textures per batch, tile map chunks and upright `BrioText` as sprites, `"static"` caches drawn as one sprite and
+  bypassed while the camera moves, and one run per frame when nothing is drawn on the 2D canvas in between. Text that is
+  turned, skewed, mirrored or over 2,048 pixels still uses the 2D canvas.
+- WebGPU and WebGL2 share the packing; WebGPU keeps the bind group of each batch of the last frame, and replaces a
+  texture whose pixels queued sprites still need, since its uploads run before every draw of the run.
+- The static cache is still rasterized on a 2D canvas, not in a render target.
+- SwiftShader, 120 frames, waiting for the GPU after each (median of 3 runs, before and after this slice): `tilemap-text`
+  112.7 and 47.5 ms on WebGL2, 236.3 and 156.6 ms on WebGPU; `sprites-10k` 52.2 and 53.5 ms on WebGL2, 206.5 and 210.6
+  ms on WebGPU. `benchmarks/run.mjs` does not wait, so its WebGPU medians of 2D scenes show CPU work only.
+
+Done (slice 3, 2026-12-30):
+- `BrioShader` with `domain: "canvas"` and `BrioObject2D.material`, on WebGL2 and WebGPU, for sprites and texts. Hooks:
+  `fragment(color)` on straight-alpha sRGB, `vertex(position)` in units of the sprite box.
+- A shaded batch holds one material and one image. Objects with their own parameters need their own material, and cost
+  one draw call each; per-object parameters can come later as instance data.
+- Static layers with a materialed object are drawn each frame instead of cached. The 2D canvas draws plain sprites.
+- The browser test reads the pixels of every built-in on both backends; a shader that changes nothing draws within 2
+  levels of the plain sprite. The shaded frame allocates 0.29 B (WebGL2) and 0.43 B (WebGPU) per extra object.
+
+Done (slice 4, 2026-12-31):
+- Sprite runs, 3D passes and `"ui"` layers of a frame share one picture and reach the 2D canvas in one copy
+  (`renderStats.composites`). The order stays as it was: a source's 3D above its 2D. A 3D pass as an entry of the layer
+  order is T-07.
+- New benchmark scene `hybrid-split4`. SwiftShader, 1280x720, 100 frames, waiting for the GPU after each (median of 3
+  runs), before, after, and after with the copy skipped:
+
+  | Scene           | Backend | Before | After | Without the copy |
+  | --------------- | ------- | ------ | ----- | ---------------- |
+  | `hybrid-split4` | WebGL2  | 45.1   | 23.2  | 17.0             |
+  | `hybrid-split4` | WebGPU  | 103.1  | 85.6  | 65.5             |
+  | `sprites-10k`   | WebGL2  | 40.5   | 42.8  | 32.6             |
+  | `sprites-10k`   | WebGPU  | 188.2  | 189.8 | 170.3            |
+  | `tilemap-text`  | WebGL2  | 35.5   | 35.2  | 29.4             |
+
+  Scenes that already had one copy did not change beyond the spread between runs.
+- **Direct presentation (WP-35): not now.** The last column is the most it could save, 6 to 20 ms here, where the CPU
+  copies the pixels. It would put a second visible canvas in the page, and `game.ctx` is public API. To be opened again
+  if a run on a hardware GPU shows the copy among the main costs; that run is still pending.
+
+#### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -692,6 +782,11 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 - Per-scanline parameter tables readable in `canvas` shaders (raster effects).
 - Palette-indexed sprites with palette swaps and color cycling.
 - Sprite scaling with nearest sampling that matches Canvas2D `"pixelated"` on the GPU path (T-01).
+
+Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
+through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
+`filter`). Open: palettes. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+part of checkpoints.
 
 #### T-03 Particles `[ ]`
 
@@ -794,9 +889,9 @@ Accept: a moving-camera golden sequence without ghosting on the test scene; a wr
 
 ### Track G: WebGPU
 
-Decision DL-01 is confirmed (ADR 0001, update of 2026-11-16). Read render study sections 1 to 4 first.
+Decision DL-01 is confirmed (ADR 0001, update of 2026-11-16). Read render study sections 1 to 4 first, then [`WEBGPU_BACKEND_STUDY.md`](../architecture/WEBGPU_BACKEND_STUDY.md). G-01 to G-04 were built on 2026-12-24 at the maintainer's request; `"auto"` includes WebGPU, as ADR 0001 says (update of 2026-12-24).
 
-#### G-01 Shared GPU layer `[ ]`
+#### G-01 Shared GPU layer `[x]`
 
 P1, L. Depends on R-01 and on the visual features that exist at that point.
 
@@ -806,7 +901,13 @@ P1, L. Depends on R-01 and on the visual features that exist at that point.
 
 Accept: `WebGL2Backend.ts` contains no sorting, light packing or cascade math; goldens identical.
 
-#### G-02 Built-in shaders in WGSL `[ ]`
+Done: `src/rendering/gpu/` holds feature keys, block packing, color cache, shadow box, instance and sprite packing, draw
+queue and canvas composite as plain data and rules. There is no `GpuDevice` interface: the two APIs disagree on when
+data is uploaded and what a program is (study, section 5). `tests/rendering/WebGL2Trace.test.ts` stores the ordered GL
+calls and a hash of every GLSL source, recorded before the code moved; they and the goldens are identical. The block
+layouts are written in both languages by hand and checked by the pixel comparison, not generated from one table.
+
+#### G-02 Built-in shaders in WGSL `[x]`
 
 P1, L. Depends on G-01. Decision DL-02 (confirmed).
 
@@ -815,16 +916,25 @@ P1, L. Depends on G-01. Decision DL-02 (confirmed).
 
 Accept: every feature combination validates in both languages.
 
-#### G-03 WebGPU device layer `[ ]`
+Done: `src/rendering/webgpu/WebGPUShaders.ts`. The browser compiles every combination in `e2e/webgpu/backend.spec.ts`,
+which replaces the offline validator: nothing to install, and it is the real compiler.
+
+#### G-03 WebGPU device layer `[x]`
 
 P1, L. Depends on G-02.
 
-- Spike first, one session: adapter and device, one triangle, composite onto the 2D canvas with `drawImage`, device loss. Record the findings in the rendering stone before continuing.
+- Spike: done on 2026-12-24, outside the repository. The findings are in `WEBGPU_BACKEND_STUDY.md` and in the rendering stone.
 - Then: `WebGPUBackend` registered through `registerBackend("webgpu", ...)` in its own chunk; asynchronous pipeline creation with a cache; bind groups by update frequency; texture upload and mipmap generation; depth convention correction; MSAA resolve; shadow passes; render targets.
 - `init()` resolves `false` when no adapter or device is available, so the cascade continues to WebGL2.
-- Browser tests need a Chromium with WebGPU in CI. If the CI image cannot provide it, tell the maintainer; do not skip the tests silently.
+- Browser tests need a Chromium with WebGPU in CI: a separate Playwright project with the flags of `WEBGPU_BACKEND_STUDY.md` section 8.5, because those flags break the allocation budget of the WebGL2 suite. If the CI image cannot provide it, tell the maintainer; do not skip the tests silently.
 
 Accept: every 3D example renders on WebGPU within tolerance of its WebGL2 golden; forced device loss recovers.
+
+Done: `WebGPUBackend.ts` and `src/rendering/webgpu/`. Pipelines are created synchronously, not with
+`createRenderPipelineAsync`, so `game.step()` stays deterministic; warm-up belongs to R-04. In Chromium 159 on
+SwiftShader: 28 scenes without antialiasing match WebGL2 but for at most 0.11% of the pixels (lines and mipmapped
+textures); with 4x MSAA only edges differ. The examples differ from their WebGL2 goldens on at most 0.34% of the pixels.
+Open: hardware GPUs, Firefox and Safari, and the numbers of F-03 on hardware.
 
 #### G-04 Parity and custom shaders `[ ]`
 
@@ -832,15 +942,19 @@ P1, M. Depends on G-03.
 
 - Remaining features to parity with the capability matrix (render study section 8).
 - Custom shaders through the WGSL variant of R-04, with the selection rule of render study section 4: under `"auto"`, a game with a GLSL-only shader stays on WebGL2 and logs once.
-- `preferredBackend` documentation and a `?backend=` switch in the examples.
+- `renderBackend` documentation and a `?backend=` switch in the examples.
 
 Accept: the shader lab example shows both variants; the rule is covered by a test.
+
+Done: parity with the capability matrix, WGSL variants, the selection rule (`tests/game/BackendCascade.test.ts` and the
+browser tests), `?backend=` in both 3D examples, and `water.wgsl` in the Lantern Courtyard. Open: the shader lab example
+does not exist yet, so the package is not ticked.
 
 #### G-05 Compatibility mode and WebGPU extras `[ ]`
 
 P3, L. Depends on G-04.
 
-- Read the compatibility mode restrictions first (render study section 1; not obtained by this study). Request `featureLevel: "compatibility"` as a second attempt before falling to WebGL2, if the backend can stay within the restrictions.
+- The compatibility mode restrictions are in `WEBGPU_BACKEND_STUDY.md` section 5.5; the backend stays within them and requests `featureLevel: "compatibility"` as a second attempt before falling to WebGL2 (done with G-03, tested in the browser).
 - Extras that use compute, each behind a capability and never required: GPU particle simulation, GPU culling of instances, clustered light assignment.
 
 Accept: each extra has a measured gain in F-03 and a fallback path.

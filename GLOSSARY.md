@@ -99,11 +99,19 @@ A 2D object that draws a string with a font, color, alignment, wrapping, outline
 _Avoid_: Label, TextSprite, Caption (as class names)
 
 **Shader (`BrioShader`)**:
-Custom GLSL hooks attached to a material (`surface()` per pixel, `vertex()` per vertex) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply.
+Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
 _Avoid_: Program, Effect (for the asset)
 
+**Shader Domain (`BrioShader.domain`)**:
+What a `BrioShader` changes: `"surface"`, the materials of 3D objects, or `"canvas"`, the sprites and texts of 2D objects. Each domain has its own hooks and built-ins. A shader used in the other domain is reported once and ignored.
+_Avoid_: Shader Type, Shader Stage
+
+**Shader Variant (`BrioShaderVariant`)**:
+The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU. The variants are written separately and never translated into each other.
+_Avoid_: Shader Version, Translation (the feature combinations of the built-in shader are not variants in this sense)
+
 **Error Material**:
-The solid magenta material the WebGL2 backend draws in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` falls back to the built-in shader instead.
+The solid magenta material the GPU backends draw in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` falls back to the built-in shader instead.
 _Avoid_: Fallback Shader, Missing Material
 
 **Tone Mapping (`camera.toneMapping`)**:
@@ -115,7 +123,7 @@ The number of canvas pixels per logical pixel. Game code, cameras and input alwa
 _Avoid_: Resolution, DPI, Zoom (for this factor)
 
 **Render Backend (`RenderBackend`)**:
-The graphics API implementation that draws the 3D passes (`WebGL2Backend`, the `Canvas2DBackend` software fallback, WebGPU planned), chosen by the backend cascade of `BrioRenderer` and loaded on demand. 2D content is drawn on the canvas 2D context, not by a backend.
+The graphics API implementation that draws the 3D passes and, on the GPU, 2D sprites (`WebGPUBackend`, `WebGL2Backend`, and the `Canvas2DBackend` software fallback), chosen by the backend cascade of `BrioRenderer` and loaded on demand. Other 2D content is drawn on the canvas 2D context, not by a backend.
 _Avoid_: Renderer (for the backend), Driver, Storage Backend (a storage tier is not a backend)
 
 **Compositor (`BrioCompositor`)**:
@@ -147,12 +155,16 @@ Frustum culling of an Instanced Mesh by groups of nearby instances: the instance
 _Avoid_: Per-instance culling (cells, not instances, are tested), Occlusion culling (nothing is hidden behind other geometry)
 
 **GPU 2D Renderer (`renderer2D`)**:
-The path that draws 2D sprites as instanced quads on a GPU backend instead of one `drawImage()` per sprite: the compositor opens a Sprite Run per camera viewport and the backend blends it over the 2D canvas. Text, tile maps, static layer caches and debug overlays stay on the 2D canvas, in layer order.
+The path that draws 2D sprites as instanced quads on a GPU backend instead of one `drawImage()` per sprite: the compositor opens a Sprite Run per camera viewport and the backend draws it into the GPU Frame. Tile maps, upright texts and static layer caches are sprites too; turned texts and debug overlays stay on the 2D canvas, in layer order.
 _Avoid_: WebGL Mode, Hardware Canvas (for this path)
 
 **Sprite Run (`beginSprites()` / `endSprites()`)**:
-Consecutive sprites the GPU 2D Renderer draws inside one canvas rectangle before anything draws on the 2D canvas again; it ends at the end of a camera pass, before a static layer, a tile map or text, and the area its sprites cover is then blended over the 2D canvas in one copy. A frame opens at most `MAX_SPRITE_RUNS_PER_FRAME` (16) runs; the rest of it draws on the 2D canvas.
+Consecutive sprites the GPU 2D Renderer draws inside one canvas rectangle; it ends at the end of a viewport, before a 3D pass, and before anything draws on the 2D canvas.
 _Avoid_: Batch (a run holds one batch per image), Flush (for the whole run)
+
+**GPU Frame**:
+The picture a GPU backend holds on its private canvas since the last `present()`: Sprite Runs and 3D passes in the order they were drawn. A frame needs one copy of it onto the 2D canvas (a composite), plus one each time something draws on the 2D canvas above it; after `MAX_COMPOSITES_PER_FRAME` (16) the sprites of the frame draw on the 2D canvas.
+_Avoid_: Framebuffer, Back Buffer (for this picture)
 
 **Render Target (`BrioRenderTarget`)**:
 An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`.
@@ -401,3 +413,54 @@ _Avoid_: Rig, Player Root
 **World Scale (`worldScale`)**:
 How many world units one real meter covers; 2 makes the player twice as large.
 _Avoid_: Player Scale
+
+## Skeletal Animation
+
+**Skeleton (`BrioSkeleton`), Bone**:
+A named tree of joints with a rest pose, shared by every character of a model. A bone is one joint of it.
+_Avoid_: Armature, Rig
+
+**Skin (`BrioSkin`)**:
+The bones a mesh is bound to, with the matrices that take its vertices from the bind pose into each bone.
+_Avoid_: Texture Skin
+
+**Pose (`BrioPose`)**:
+The current transform of every bone of one character.
+_Avoid_: Frame, Stance
+
+**Animator (`BrioAnimator`)**:
+Plays and blends the clips of one character and writes its pose. It is reached through `object.animator`.
+_Avoid_: Animation Player, Mixer
+
+## 2D Planes and Layer Scaling
+
+**Raster Plane (`BrioRasterPlane`)**:
+An image or tile map drawn as a flat plane that rotates, zooms or recedes to a horizon, with parameters per screen line.
+_Avoid_: Mode 7 Layer, Affine Background
+
+**Line Table (`onLine`, `lines`)**:
+The parameters a raster plane uses on each screen line; changing them per line gives waves, curves and split effects.
+_Avoid_: HDMA Table, Raster Interrupt
+
+**Layer Scale (`layer.scale`), Zoom Factor (`layer.zoomFactor`)**:
+The size a 2D layer is drawn at around a point of the viewport, and how much of the camera zoom it follows.
+_Avoid_: Parallax Zoom
+
+## 3D Visibility
+
+**Level of Detail (`BrioLOD`)**:
+Simpler meshes for an object that is small on screen, chosen by its size relative to the height of the view.
+_Avoid_: Mesh Quality, Impostor
+
+**Light Set**:
+The point and spot lights that light one 3D draw: the 8 strongest of the view that reach its bounding sphere.
+_Avoid_: Light Cluster, Light Probe
+
+**Render Layers (`object.renderLayers`), Culling Mask (`camera.cullingMask`)**:
+Bit flags that say which cameras draw a 3D object. They are not the layers of a 2D scene (`BrioLayer`).
+_Avoid_: Visibility Group, Tag
+
+**Sector (`BrioSectors`, `object.sector`, `camera.sector`)**:
+A named room or area of a 3D level, with the sectors that can be seen from it. A camera skips the objects of every
+sector its own does not see.
+_Avoid_: Zone, Portal (no opening is cut out of the view), Cell (used for the grid of an Instanced Mesh)

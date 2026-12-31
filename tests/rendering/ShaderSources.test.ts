@@ -5,10 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
     buildShaderSources,
+    buildSkinnedDepthShaders,
     ERROR_MATERIAL_SHADERS,
-    SHADER_FEATURE_COMBINATIONS,
     SHADOW_DEPTH_SHADERS,
 } from "../../src/rendering/WebGL2Backend";
+import { SHADER_FEATURE_COMBINATIONS } from "../../src/rendering/gpu/MaterialFeatures";
+import { buildCanvasShaderSources } from "../../src/rendering/WebGL2CanvasShaders";
+import { PLANE_SHADERS } from "../../src/rendering/WebGL2PlaneRenderer";
+import { SPRITE_SHADERS } from "../../src/rendering/WebGL2SpriteBatcher";
 
 // The fake WebGL2 context used by the other tests cannot compile GLSL. When the Khronos reference compiler is
 // installed (`glslangValidator`, package `glslang`), every program variant is compiled offline as GLSL ES 3.00,
@@ -26,6 +30,12 @@ describe.skipIf(!available)("WebGL2 shader sources (glslangValidator)", () => {
                 sources: buildShaderSources(features),
             }));
             variants.push({ name: "shadow depth", sources: SHADOW_DEPTH_SHADERS });
+            variants.push({ name: "skinned depth", sources: buildSkinnedDepthShaders(false) });
+            variants.push({ name: "skinned crowd depth", sources: buildSkinnedDepthShaders(true) });
+            variants.push({ name: "raster plane", sources: PLANE_SHADERS });
+            SPRITE_SHADERS.forEach((sources, i) =>
+                variants.push({ name: `sprites ${i}`, sources }),
+            );
             variants.push({ name: "error material", sources: ERROR_MATERIAL_SHADERS });
             // A custom BrioShader using both hooks, every built-in, a uniform of each kind and the BrioSurface fields
             const hooks = {
@@ -50,6 +60,20 @@ void surface(inout BrioSurface s) {
                     name: `hooks ${features}`,
                     sources: buildShaderSources(features, hooks),
                 });
+            }
+            const canvasVertex = `uniform vec2 uMove;
+void vertex(inout vec2 position) { position += uMove * sin(TIME) / RESOLUTION; }`;
+            const canvasFragment = `uniform vec3 uTint;
+void fragment(inout vec4 color) {
+    if (UV.x > 0.5) color = sampleSprite(UV + 1.0 / SPRITE_SIZE);
+    color.rgb = mix(color.rgb, uTint, SCREEN_UV.y * sin(TIME) / RESOLUTION.x);
+}`;
+            for (const [name, canvasHooks] of Object.entries({
+                "canvas fragment": { fragment: canvasFragment },
+                "canvas vertex": { vertex: canvasVertex },
+                "canvas both": { fragment: canvasFragment, vertex: canvasVertex },
+            })) {
+                variants.push({ name, sources: buildCanvasShaderSources(canvasHooks) });
             }
             for (const { name, sources } of variants) {
                 for (const [stage, source] of [
