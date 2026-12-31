@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.7.0).
+Last updated: 2026-12-31 (v0.8.0).
 
 ## Known issues
 
@@ -64,6 +64,17 @@ Last updated: 2026-12-31 (v0.7.0).
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
+
+## Done in v0.8.0
+
+The details are under `[0.8.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- 3D particles that face every camera (`BrioParticleEmitter3D`).
+- Morph targets, set by hand or animated, from glTF files or made in code.
+- Vertex colors, meshes whose vertices change, capsules and toruses.
+- Toon shading.
+- Lights in checkpoints and saves.
+- `shader.onCompile()` and the shader lab example.
 
 ## Done in v0.7.0
 

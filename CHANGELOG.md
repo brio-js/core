@@ -6,6 +6,11 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+Most code written for 0.7 needs no change; read "Changed" if a game loads glTF models with vertex colors or morph targets, or
+moves lights and then restores a checkpoint. `@brio-js/xr` needs 0.1.0-beta.5 or later with this version.
+
 ### Added
 
 - **3D particles** (T-03): `BrioParticleEmitter3D` emits images that face every camera, with the settings of the 2D
@@ -941,7 +946,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
