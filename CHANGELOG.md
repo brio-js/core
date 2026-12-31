@@ -14,8 +14,13 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Lights in checkpoints and saves** (R-12): `BrioLight.captureState()` / `restoreState()`, used by checkpoints, saves,
   `useSnapshot()` and `restart()`. A loaded save matches lights by name and makes the missing ones. Saves made before
   this version still load, and leave the lights alone.
+- `shader.onCompile(listener)` (R-04): tells whether a `BrioShader` compiled, with the hook and the line of each error, on
+  WebGL2 and WebGPU.
+- Example `3d-shader-lab`: a shader editor for GLSL and WGSL.
 
 ### Changed
+
+- A `BrioShader` whose new source does not compile keeps drawing with the last one that did, instead of the built-in shader.
 
 - Restoring a checkpoint and `restart()` undo changes to lights, and remove the lights added since, as they do with
   objects. Lights kept their current state before. Return the lights of a level from `load()` to keep them on restart.

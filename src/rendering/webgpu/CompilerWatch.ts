@@ -1,3 +1,5 @@
+import type { BrioShaderError } from "../../assets/BrioShader";
+
 /** A lost device rejects its pending scopes; the loss itself is handled by the backend. @internal */
 export function ignore(): void {}
 
@@ -23,14 +25,16 @@ export class CompilerWatch {
      *
      * @param answer Error scope of what was created
      * @param onError Called when the compiler rejected it
+     * @param onAccepted Called when it did not
      */
     public follow(
         answer: Promise<GPUError | null>,
         onError: (error: GPUError) => Promise<void>,
+        onAccepted?: () => void,
     ): void {
         const pending = answer
             .then((error) => {
-                if (!error) return undefined;
+                if (!error) return onAccepted?.();
                 this.#failures++;
                 return onError(error);
             })
@@ -79,23 +83,30 @@ export function createModule(device: GPUDevice, code: string): GPUShaderModule {
  *
  * @internal
  * @param module Rejected module
- * @param stage Stage named in the messages
+ * @param stage Stage of the module
  * @param hookOffset Lines before the hook, `-1` or `undefined` without one
  */
 export async function compilerErrors(
     module: GPUShaderModule,
-    stage: string,
+    stage: "fragment" | "vertex",
     hookOffset: number | undefined,
-): Promise<string[]> {
+): Promise<BrioShaderError[]> {
     const { messages } = await module.getCompilationInfo();
     return messages
         .filter((message) => message.type === "error")
         .map((message) => {
             const line = message.lineNum - (hookOffset ?? 0);
-            const place =
-                hookOffset !== undefined && hookOffset >= 0 && line > 0
-                    ? `${stage} hook, line ${line}`
-                    : `${stage} shader, line ${message.lineNum}`;
-            return `${place}: ${message.message}`;
+            return hookOffset !== undefined && hookOffset >= 0 && line > 0
+                ? { hook: stage, line, message: message.message }
+                : { message: `${stage} shader, line ${message.lineNum}: ${message.message}` };
         });
+}
+
+/** The errors as text for the console, one per line. @internal */
+export function describeErrors(errors: readonly BrioShaderError[]): string {
+    return errors
+        .map(({ hook, line, message }) =>
+            hook ? `${hook} hook, line ${line}: ${message}` : message,
+        )
+        .join("\n");
 }

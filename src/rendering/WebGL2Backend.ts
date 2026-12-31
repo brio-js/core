@@ -65,6 +65,7 @@ import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { GlslCompileError } from "./gpu/ShaderReport";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
@@ -1123,6 +1124,11 @@ export class WebGL2Backend implements RenderBackend {
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
+    /**
+     * Programs of the last source of each custom shader that compiled, by program key, while a newer source is not known to
+     * be good.
+     */
+    readonly #lastPrograms = new Map<number, ProgramInfo>();
     readonly #emissiveScratch = new Float32Array(3);
 
     // Directional shadow (one map per pass, from the first shadow-casting directional light)
@@ -2169,6 +2175,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const texture of this.#ownedTextures) gl.deleteTexture(texture);
             for (const framebuffer of this.#ownedFramebuffers) gl.deleteFramebuffer(framebuffer);
             for (const info of this.#programs.values()) gl.deleteProgram(info.program);
+            for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
@@ -2268,6 +2275,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#planes.reset();
         this.#spriteRunOpen = false;
         this.#programs.clear();
+        this.#lastPrograms.clear();
         this.#lightsUbo = null;
         this.#lightsDirty = true;
         this.#passUbo = null;
@@ -3040,20 +3048,17 @@ export class WebGL2Backend implements RenderBackend {
         if (shader) {
             // A new source (hot reload) drops the programs built from the previous one
             if (this.#shaderVersions.get(shader.id) !== shader.version) {
-                this.#forgetShaderPrograms(gl, shader);
+                this.#retireShaderPrograms(gl, shader);
                 this.#shaderVersions.set(shader.id, shader.version);
             }
         }
         const key = shader ? features + FEATURE_KEY_SPAN * shader.id : features;
         const cached = this.#programs.get(key);
         if (cached) return cached;
-        // A failed custom shader falls back to the built-in program of the same features, and a failed built-in
-        // program to the error material
-        if (this.#failedPrograms.has(key))
-            return shader ? this.#programFor(gl, features) : this.#errorProgramFor(gl);
+        if (this.#failedPrograms.has(key)) return this.#substituteFor(gl, key, features, shader);
 
         // A shader error must never throw from a draw (D-07): log it once with the driver's message and draw that
-        // variant with the built-in shader (custom shaders) or the error material, so the rest of the frame renders
+        // variant with what replaces it, so the rest of the frame renders
         let program: WebGLProgram | undefined;
         try {
             program = this.#linkProgram(gl, features, shader);
@@ -3062,11 +3067,26 @@ export class WebGL2Backend implements RenderBackend {
             BrioConsole.report(
                 "error",
                 shader
-                    ? `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its materials use the built-in shader. In the driver message, line numbers of source 1 are lines of the hook.`
+                    ? `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its materials keep the last source that compiled, or the built-in shader. In the driver message, line numbers of source 1 are lines of the hook.`
                     : `BrioJS WebGL2Backend: shader program (features ${features}) failed; its meshes are drawn with the magenta error material.`,
                 err,
             );
-            return shader ? this.#programFor(gl, features) : this.#errorProgramFor(gl);
+            shader?.reportCompile({
+                backend: "webgl2",
+                version: shader.version,
+                ok: false,
+                errors: err instanceof GlslCompileError ? err.errors : [{ message: String(err) }],
+            });
+            return this.#substituteFor(gl, key, features, shader);
+        }
+        if (shader) {
+            this.#dropLastPrograms(gl, shader);
+            shader.reportCompile({
+                backend: "webgl2",
+                version: shader.version,
+                ok: true,
+                errors: [],
+            });
         }
 
         const info = this.#programInfo(gl, program, shader !== undefined);
@@ -3167,12 +3187,44 @@ export class WebGL2Backend implements RenderBackend {
         return info;
     }
 
-    /** Deletes the cached programs of `shader` (every feature combination) and forgets its failures. */
-    #forgetShaderPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
+    /**
+     * What draws in place of a failed program: the last good source of a custom shader or else the built-in program of the
+     * same features, and the error material for a built-in program.
+     */
+    #substituteFor(
+        gl: WebGL2RenderingContext,
+        key: number,
+        features: number,
+        shader: BrioShader | undefined,
+    ): ProgramInfo | undefined {
+        if (!shader) return this.#errorProgramFor(gl);
+        return this.#lastPrograms.get(key) ?? this.#programFor(gl, features);
+    }
+
+    #deleteProgram(gl: WebGL2RenderingContext, info: ProgramInfo): void {
+        if (!this.#contextLost) gl.deleteProgram(info.program);
+        if (this.#currentProgram === info.program) this.#currentProgram = null;
+    }
+
+    /** Deletes the programs kept from an earlier source of `shader`. */
+    #dropLastPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
+        for (const [key, info] of this.#lastPrograms) {
+            if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
+            this.#deleteProgram(gl, info);
+            this.#lastPrograms.delete(key);
+        }
+    }
+
+    /**
+     * Sets the programs of `shader` (every feature combination) aside, for the case that its new source fails, and forgets
+     * its failures.
+     */
+    #retireShaderPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
         for (const [key, info] of this.#programs) {
             if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
-            if (!this.#contextLost) gl.deleteProgram(info.program);
-            if (this.#currentProgram === info.program) this.#currentProgram = null;
+            const older = this.#lastPrograms.get(key);
+            if (older) this.#deleteProgram(gl, older);
+            this.#lastPrograms.set(key, info);
             this.#programs.delete(key);
         }
         for (const key of this.#failedPrograms) {
@@ -3447,7 +3499,10 @@ export class WebGL2Backend implements RenderBackend {
         if (!linked(gl, program)) {
             const log = gl.getProgramInfoLog(program);
             gl.deleteProgram(program);
-            throw new Error(`WebGL2Backend: program link failed (features ${features}): ${log}`);
+            throw new GlslCompileError(
+                `WebGL2Backend: program link failed (features ${features}): ${log}`,
+                log,
+            );
         }
         return program;
     }
@@ -3461,7 +3516,11 @@ export class WebGL2Backend implements RenderBackend {
         if (!compiled(gl, shader)) {
             const log = gl.getShaderInfoLog(shader);
             gl.deleteShader(shader);
-            throw new Error(`WebGL2Backend: shader compilation failed: ${log}`);
+            throw new GlslCompileError(
+                `WebGL2Backend: shader compilation failed: ${log}`,
+                log,
+                type === gl.VERTEX_SHADER ? "vertex" : "fragment",
+            );
         }
         return shader;
     }

@@ -73,7 +73,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
 | WP-21, WP-22 shader API | `surface()` and `vertex()` hooks, `TIME`, parameters, hot reload | R-04 |
-| WP-23 canvas domain, shader lab | Open | T-01, X-04 |
+| WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
@@ -323,7 +323,7 @@ vertex attributes of R-02, and `"toon"` is open. Decisions:
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
-#### R-04 Shader API completion and program cache `[ ]`
+#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material)
 
 P1, L. Depends on R-01. Design: WP-15, WP-21, WP-22. Decision DL-02 (confirmed) for the shader variants. Stones: new `shaders`, `rendering`, `assets`.
 
@@ -337,6 +337,10 @@ Remaining from the sprint, section S3, plus what this study adds:
 - Parallel compile with `KHR_parallel_shader_compile`, deferred status checks, `game.compileShaders()` warm-up with progress, a visible error material, program reference counting.
 
 Accept: as in WP-21, plus a test that a clip hook moves vertices and that a shadow pass honors `vertex()` and `clip()`.
+
+Done (2026-12-31): `shader.onCompile()`, with the hook and line of each error on both GPU backends, and a shader whose new
+source fails keeps drawing with the last one that compiled. Listeners run in a microtask, because WebGL2 compiles in the
+middle of a draw. The error material existed already. Everything else in the list is open.
 
 #### R-05 Environment lighting and sky `[ ]`
 
@@ -1110,7 +1114,7 @@ SwiftShader: 28 scenes without antialiasing match WebGL2 but for at most 0.11% o
 textures); with 4x MSAA only edges differ. The examples differ from their WebGL2 goldens on at most 0.34% of the pixels.
 Open: hardware GPUs, Firefox and Safari, and the numbers of F-03 on hardware.
 
-#### G-04 Parity and custom shaders `[ ]`
+#### G-04 Parity and custom shaders `[x]`
 
 P1, M. Depends on G-03.
 
@@ -1121,8 +1125,13 @@ P1, M. Depends on G-03.
 Accept: the shader lab example shows both variants; the rule is covered by a test.
 
 Done: parity with the capability matrix, WGSL variants, the selection rule (`tests/game/BackendCascade.test.ts` and the
-browser tests), `?backend=` in both 3D examples, and `water.wgsl` in the Lantern Courtyard. Open: the shader lab example
-does not exist yet, so the package is not ticked.
+browser tests), `?backend=` in both 3D examples, and `water.wgsl` in the Lantern Courtyard.
+
+Closed on 2026-12-31 with `examples/3d-shader-lab`, which also closes WP-23: both variants side by side, compiled while
+typing, errors with their lines, and controls made from comments after the parameters. Tests: `e2e/shader-lab.spec.ts` and
+its WebGPU twin break a hook, check the line and the picture, and repair it. Decisions: a plain text area instead of the
+Monaco editor of the playground, so examples keep having no dependencies; the comments are read by the example, because
+parameter discovery in the engine belongs to R-04.
 
 #### G-05 Compatibility mode and WebGPU extras `[ ]`
 
@@ -1629,7 +1638,7 @@ Four examples, each with original or license-checked content recorded in its fol
 - `2d-action`: GPU 2D, mesh sprites reacting to the player, particles, 2D lights, a 3D prop between layers.
 - `2d-visual-novel`: DOM interface, dialogue, saves, touch.
 
-Plus the shader lab of WP-23.
+The shader lab of WP-23 came with G-04.
 
 #### X-05 Input injection and replay `[x]`
 

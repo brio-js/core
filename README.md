@@ -198,6 +198,7 @@ The [`examples/`](./examples/README.md) folder has five complete, runnable proje
 | **Visual Novel** | 2D | A dialogue script with a choice and flags, text revealed over game time with inline markup, an interface in a DOM root with focus navigation, a backlog, and saving in the middle of a line. |
 | **Orbit Gallery** | 3D | Procedural meshes, lights, an orbit camera, and mouse picking; add `?backend=webgpu`, `webgl2` or `canvas2d` to choose the renderer. |
 | **Lantern Courtyard** | 3D | Physically based materials, point and spot lights, shadows, fog, tone mapping, and a water pool written as a custom shader in GLSL and WGSL. |
+| **Shader Lab** | 3D | A shader editor: change the GLSL or the WGSL of a `BrioShader` and see it while you type, with the lines of the errors. |
 
 To run them locally:
 

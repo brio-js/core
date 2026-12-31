@@ -74,6 +74,28 @@ export interface BrioShaderHooks {
     readonly vertex?: string | undefined;
 }
 
+/** An error in a `BrioShader`, as the compiler of the GPU reported it. */
+export interface BrioShaderError {
+    /** Hook with the error; missing when it is not inside a hook. */
+    readonly hook?: "fragment" | "vertex";
+    /** Line of the hook, from 1; missing when it is not inside a hook. */
+    readonly line?: number;
+    /** What is wrong, in the words of the browser. */
+    readonly message: string;
+}
+
+/** What a GPU backend found when it compiled a `BrioShader` (see `BrioShader.onCompile()`). */
+export interface BrioShaderCompileResult {
+    /** Backend that compiled it: `"webgl2"` reads the GLSL variant and `"webgpu"` the WGSL one. */
+    readonly backend: "webgl2" | "webgpu";
+    /** `shader.version` that was compiled. */
+    readonly version: number;
+    /** Whether it can be drawn. */
+    readonly ok: boolean;
+    /** Why not; empty when `ok`. */
+    readonly errors: readonly BrioShaderError[];
+}
+
 /** Marker line separating the fragment hook from the vertex hook in a shader file. */
 const VERTEX_MARKER = /^\s*\/\/\s*@vertex\s*$/m;
 /** Prefix reserved for engine identifiers: user hooks may not declare names starting with it. */
@@ -105,9 +127,10 @@ let nextShaderId = 1;
  * Built-ins available to both hooks: `TIME` (`game.time` in seconds) and `CAMERA_POSITION`. Every
  * `material.parameters` entry is uploaded to the uniform of the same name: numbers to `float`, `[x, y]` /
  * `[x, y, z]` / `[x, y, z, w]` arrays to vectors, and CSS color strings to linear `vec3`. Names starting with
- * `brio_` are reserved. A shader that fails to compile is logged once (with the driver message and line numbers of
- * the generated source) and the material falls back to the built-in shader. The Canvas2D fallback draws the plain
- * material, and the shadow pass ignores the vertex hook.
+ * `brio_` are reserved, and the GLSL program has uniforms of the engine (`uColor` and others) whose names give a
+ * "redefinition" error. A shader that fails to compile is logged once, with the lines of the hook, and reported to
+ * `onCompile()`; its materials keep the last source that compiled, or the built-in shader if there is none. The Canvas2D
+ * fallback draws the plain material, and the shadow pass ignores the vertex hook.
  *
  * GLSL (WebGL2) and WGSL (WebGPU) are separate languages, kept as separate variants of one shader: the engine never
  * translates one into the other. Give both (`glsl` and `wgsl`) to run on either backend. Under `renderBackend: "auto"`,
@@ -208,6 +231,7 @@ export class BrioShader {
     #wgsl?: BrioShaderHooks;
     #version: number = 0;
     #loaded: boolean;
+    readonly #compileListeners = new Set<(result: BrioShaderCompileResult) => void>();
 
     /**
      * Creates a new `BrioShader`.
@@ -317,6 +341,37 @@ export class BrioShader {
     public set wgsl(hooks: BrioShaderHooks | undefined) {
         this.#wgsl = this.#checkedHooks(hooks);
         this.#version++;
+    }
+
+    /**
+     * Calls `listener` each time a GPU backend has compiled the shader or refused it: after the first draw that uses it and
+     * after each change of its source. A shader is compiled once per kind of material that uses it (with a texture, with
+     * bones, ...), so one version can be reported more than once.
+     *
+     * @param listener Receives the result, after the frame was drawn
+     * @returns Function that removes the listener
+     * @example
+     * ```ts
+     * shader.onCompile(({ ok, errors }) => {
+     *     for (const { hook, line, message } of errors) console.log(`${hook}:${line} ${message}`);
+     *     if (ok) console.log("The new source is on screen");
+     * });
+     * shader.fragment = editor.value;
+     * ```
+     */
+    public onCompile(listener: (result: BrioShaderCompileResult) => void): () => void {
+        this.#compileListeners.add(listener);
+        return () => void this.#compileListeners.delete(listener);
+    }
+
+    /**
+     * Tells the listeners of `onCompile()`, in a microtask: a listener may change the shader, and one that throws must not
+     * stop the frame.
+     *
+     * @internal Called by the GPU backends.
+     */
+    public reportCompile(result: BrioShaderCompileResult): void {
+        for (const listener of this.#compileListeners) queueMicrotask(() => listener(result));
     }
 
     /**

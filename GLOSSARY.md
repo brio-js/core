@@ -159,7 +159,7 @@ The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU.
 _Avoid_: Shader Version, Translation (the feature combinations of the built-in shader are not variants in this sense)
 
 **Error Material**:
-The solid magenta material the GPU backends draw in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` falls back to the built-in shader instead.
+The solid magenta material the GPU backends draw in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` keeps its last source that compiled, or else falls back to the built-in shader.
 _Avoid_: Fallback Shader, Missing Material
 
 **Tone Mapping (`camera.toneMapping`)**:

@@ -1,7 +1,7 @@
-import type { BrioShader } from "../../assets/BrioShader";
+import type { BrioShader, BrioShaderError } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { FLOATS_PER_SPRITE } from "../gpu/SpritePacking";
-import { type CompilerWatch, compilerErrors, createModule } from "./CompilerWatch";
+import { type CompilerWatch, compilerErrors, createModule, describeErrors } from "./CompilerWatch";
 import { PREMULTIPLIED_BLEND } from "./WebGPUPipelines";
 import {
     buildCanvasWgsl,
@@ -29,8 +29,12 @@ export interface CanvasPipeline {
     readonly pipeline: GPURenderPipeline | undefined;
     readonly fragmentParameters: readonly ParameterField[];
     readonly vertexParameters: readonly ParameterField[];
-    /** Set when the compiler rejected it; its sprites are then drawn plain. */
+    /** Set when the compiler rejected it; its sprites are then drawn with `last`, or plain. */
     failed: boolean;
+    /** Set when the compiler accepted it. */
+    compiled: boolean;
+    /** Pipeline of the last version that compiled, while this one is not known to be good. */
+    last: CanvasPipeline | undefined;
 }
 
 /**
@@ -84,15 +88,17 @@ export class WebGPUCanvasShaders {
     /**
      * The pipeline of `shader`, which has a WGSL variant.
      *
-     * @returns `undefined` when the compiler rejected it (reported once): its sprites are drawn plain
+     * @returns `undefined` when the compiler rejected it (reported once) and it never compiled: its sprites are drawn plain
      */
     public pipelineOf(shader: BrioShader): CanvasPipeline | undefined {
         let built = this.#built.get(shader.id);
         if (built?.version !== shader.version) {
+            const last = built?.compiled && !built.failed ? built : built?.last;
             built = this.#create(shader);
+            built.last = last;
             this.#built.set(shader.id, built);
         }
-        return built.failed ? undefined : built;
+        return built.failed ? built.last : built;
     }
 
     #create(shader: BrioShader): CanvasPipeline {
@@ -104,13 +110,16 @@ export class WebGPUCanvasShaders {
             fragmentParameters = parameterLayout(hooks.fragment);
             vertexParameters = parameterLayout(hooks.vertex);
         } catch (err) {
-            this.#report(shader, err instanceof Error ? err.message : String(err));
+            const message = err instanceof Error ? err.message : String(err);
+            this.#report(shader, version, [{ message }]);
             return {
                 version,
                 pipeline: undefined,
                 fragmentParameters: [],
                 vertexParameters: [],
                 failed: true,
+                compiled: false,
+                last: undefined,
             };
         }
         const device = this.#device;
@@ -134,19 +143,31 @@ export class WebGPUCanvasShaders {
             fragmentParameters,
             vertexParameters,
             failed: false,
+            compiled: false,
+            last: undefined,
         };
-        this.#compiler.follow(device.popErrorScope(), async (error) => {
-            built.failed = true;
-            this.#report(shader, await explainModules(vertex, fragment, sources, error));
-        });
+        this.#compiler.follow(
+            device.popErrorScope(),
+            async (error) => {
+                built.failed = true;
+                const errors = await explainModules(vertex, fragment, sources, error);
+                this.#report(shader, version, errors);
+            },
+            () => {
+                built.compiled = true;
+                built.last = undefined;
+                shader.reportCompile({ backend: "webgpu", version, ok: true, errors: [] });
+            },
+        );
         return built;
     }
 
-    #report(shader: BrioShader, detail: string): void {
+    #report(shader: BrioShader, version: number, errors: readonly BrioShaderError[]): void {
+        shader.reportCompile({ backend: "webgpu", version, ok: false, errors });
         BrioConsole.report(
             "error",
-            `BrioJS WebGPUBackend: BrioShader '${shader.name}' failed to compile; its 2D objects are drawn without it. "hook" line numbers are lines of the WGSL hook.`,
-            detail,
+            `BrioJS WebGPUBackend: BrioShader '${shader.name}' failed to compile; its 2D objects keep the last source that compiled, or are drawn without it. "hook" line numbers are lines of the WGSL hook.`,
+            describeErrors(errors),
         );
     }
 }
@@ -156,10 +177,10 @@ async function explainModules(
     fragment: GPUShaderModule,
     sources: WgslSources,
     error: GPUError,
-): Promise<string> {
+): Promise<BrioShaderError[]> {
     const messages = [
         ...(await compilerErrors(vertex, "vertex", sources.vertexHookOffset)),
         ...(await compilerErrors(fragment, "fragment", sources.fragmentHookOffset)),
     ];
-    return messages.length > 0 ? messages.join("\n") : error.message;
+    return messages.length > 0 ? messages : [{ message: error.message }];
 }

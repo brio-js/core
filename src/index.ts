@@ -166,6 +166,8 @@ export type {
     BrioShaderHooks,
     BrioShaderOptions,
     BrioShaderVariant,
+    BrioShaderCompileResult,
+    BrioShaderError,
 } from "./assets/BrioShader";
 export type { BrioShadowOptions } from "./objects/BrioLight";
 export type {

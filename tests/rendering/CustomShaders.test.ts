@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { BrioShader } from "../../src/assets/BrioShader";
+import { BrioShader, type BrioShaderCompileResult } from "../../src/assets/BrioShader";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioMesh } from "../../src/assets/BrioMesh";
 import { BrioGame } from "../../src/game/BrioGame";
 import { WebGL2Backend } from "../../src/rendering/WebGL2Backend";
+import { glslErrors } from "../../src/rendering/gpu/ShaderReport";
 import { Matrix4 } from "../../src/math/index";
 import { createFakeWebGL2 } from "../helpers/fakeWebGL2";
 import { createRecordingContext } from "../helpers/recordingContext";
@@ -152,6 +153,59 @@ describe("WebGL2Backend custom shaders", () => {
 
         await draw(backend, material);
         expect(consoleError).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps drawing the last source that compiled, and reports each result", async () => {
+        const backend = await createBackend();
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const sources = new Map<unknown, string>();
+        fake.stub("shaderSource", (shader, source) => {
+            sources.set(shader, String(source));
+        });
+        const broken = (shader: unknown): boolean => String(sources.get(shader)).includes("BROKEN");
+        fake.stub("getShaderParameter", (shader) => !broken(shader));
+        fake.stub("getShaderInfoLog", () => "ERROR: 1:2: 'BROKEN' : syntax error\n\0");
+        const shader = new BrioShader("shd_live", { fragment: SURFACE });
+        const results: BrioShaderCompileResult[] = [];
+        shader.onCompile((result) => results.push(result));
+        const material = new BrioMaterial("m", { shader, parameters: { uGlow: 0.5 } });
+        await draw(backend, material);
+
+        for (const source of ["BROKEN", "BROKEN again"]) {
+            fake.clear();
+            shader.fragment = source;
+            await draw(backend, material);
+            expect(fake.count("deleteProgram")).toBe(0);
+            // Only the custom program has the parameter
+            expect(fake.callsOf("uniform1f").some((a) => a[1] === 0.5)).toBe(true);
+            expect(fake.count("drawElements")).toBe(1);
+        }
+        fake.clear();
+        shader.fragment = `${SURFACE}\n`;
+        await draw(backend, material);
+        expect(fake.count("deleteProgram")).toBe(1);
+        expect(results.map(({ ok }) => ok)).toEqual([true, false, false, true]);
+        expect(results[1]).toEqual({
+            backend: "webgl2",
+            version: 1,
+            ok: false,
+            errors: [{ hook: "fragment", line: 2, message: "'BROKEN' : syntax error" }],
+        });
+    });
+
+    it("reads the log of the GLSL compiler", () => {
+        const log = [
+            "WARNING: 0:1: skipped",
+            "ERROR: 1:7: 'x' : undeclared identifier",
+            "ERROR: 0:90: 'main' : missing",
+            "link: too many varyings",
+        ].join("\n");
+        expect(glslErrors(log, "vertex")).toEqual([
+            { hook: "vertex", line: 7, message: "'x' : undeclared identifier" },
+            { message: "'main' : missing" },
+            { message: "link: too many varyings" },
+        ]);
+        expect(glslErrors(null)).toEqual([]);
     });
 
     it("draws with the magenta error material when a built-in program fails (D-07)", async () => {
