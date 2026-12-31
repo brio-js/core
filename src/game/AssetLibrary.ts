@@ -1,6 +1,7 @@
 import type { AssetFiles } from "../assets/assetFetch";
 import { BrioAtlas } from "../assets/BrioAtlas";
 import { BrioAudio } from "../assets/BrioAudio";
+import { BrioBitmapFont } from "../assets/BrioBitmapFont";
 import { BrioFont } from "../assets/BrioFont";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
@@ -52,7 +53,7 @@ function kindOf(asset: PreloadAsset): BrioAssetKind {
     if (asset instanceof BrioSpriteSheet) return "spriteSheet";
     if (asset instanceof BrioAtlas) return "atlas";
     if (asset instanceof BrioAudio) return "audio";
-    if (asset instanceof BrioFont) return "font";
+    if (asset instanceof BrioFont || asset instanceof BrioBitmapFont) return "font";
     if (asset instanceof BrioModel) return "model";
     if (asset instanceof BrioMesh) return "mesh";
     if (asset instanceof BrioMaterial) return "material";
@@ -85,6 +86,7 @@ function sourceOf(asset: PreloadAsset): string | undefined {
 function imageOf(asset: PreloadAsset): BrioTexture | undefined {
     return asset instanceof BrioSprite ||
         asset instanceof BrioSpriteSheet ||
+        asset instanceof BrioBitmapFont ||
         asset instanceof BrioAtlas
         ? asset.texture
         : undefined;
@@ -302,8 +304,9 @@ export class AssetLibrary {
         else if (asset instanceof BrioSpriteSheet) assets.spriteSheets.set(asset.name, asset);
         else if (asset instanceof BrioAtlas) assets.atlases.set(asset.name, asset);
         else if (asset instanceof BrioAudio) assets.audios.set(asset.name, asset);
-        else if (asset instanceof BrioFont) assets.fonts.set(asset.name, asset);
-        else if (asset instanceof BrioMesh) assets.meshes.set(asset.name, asset);
+        else if (asset instanceof BrioFont || asset instanceof BrioBitmapFont) {
+            assets.fonts.set(asset.name, asset);
+        } else if (asset instanceof BrioMesh) assets.meshes.set(asset.name, asset);
         else if (asset instanceof BrioMaterial) assets.materials.set(asset.name, asset);
         else if (asset instanceof BrioShader) assets.shaders.set(asset.name, asset);
         else {
@@ -372,6 +375,8 @@ export class AssetLibrary {
             asset.dispose();
         } else if (asset instanceof BrioFont) {
             asset.dispose();
+        } else if (asset instanceof BrioBitmapFont) {
+            if (asset.texture) this.#freeImage(asset.texture);
         } else if (asset instanceof BrioModel) {
             asset.meshes.forEach((mesh) => this.#free(mesh));
             asset.materials.forEach((material) => this.#free(material));
@@ -466,5 +471,7 @@ async function showPlaceholder(
         await asset.texture.usePlaceholder(asset.width, asset.height, true);
     } else if (asset instanceof BrioAudio || asset instanceof BrioModel) {
         asset.usePlaceholder();
+    } else if (asset instanceof BrioBitmapFont) {
+        await asset.usePlaceholder();
     }
 }

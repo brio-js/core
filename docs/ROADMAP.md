@@ -55,7 +55,7 @@ Last updated: 2026-12-31 (v0.6.0).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
   `game.renderStats` since v0.5).
-- **3D particles** (2D emitters are in v0.6), **bitmap fonts** and **color palettes** for sprites.
+- **3D particles** (2D emitters are in v0.6).
 
 ## Later
 
@@ -76,7 +76,7 @@ The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 - 3D cameras that draw into an image, for minimaps, mirrors and screens.
 - Reverb zones, and sounds muffled behind walls.
 - Normal, metallic-roughness, occlusion and emissive maps, blended textures, and the glTF materials that use them.
-- Nine-slices, repeated sprites, 2D shapes and fonts loaded with the assets.
+- Nine-slices, repeated sprites, 2D shapes, bitmap fonts, color palettes and fonts loaded with the assets.
 - Turned and animated tiles, and tile maps with several sheets.
 - Asset loading with progress by bytes, retries, placeholders and reference counts (`game.loading`, `game.loadAssets()`).
 - Render scale and dynamic resolution for 3D passes, integer scaling and pixel snapping for pixel art.

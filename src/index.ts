@@ -22,6 +22,9 @@ import {
 import { BrioEasing as Easing } from "./animation/BrioEasing";
 import { BrioMesh as Mesh } from "./assets/BrioMesh";
 import { BrioMaterial as Material } from "./assets/BrioMaterial";
+import { BrioBitmapFont as BitmapFont } from "./assets/BrioBitmapFont";
+import { BrioPalette as Palette } from "./assets/BrioPalette";
+import { BrioBitmapText as BitmapText } from "./objects/BrioBitmapText";
 import { BrioFont as Font } from "./assets/BrioFont";
 import { BrioShader as Shader } from "./assets/BrioShader";
 import { BrioModel as Model } from "./assets/BrioModel";
@@ -273,6 +276,8 @@ export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSl
 export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
 export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
 export type { BrioFontOptions } from "./assets/BrioFont";
+export type { BrioBitmapFontGrid } from "./assets/BrioBitmapFont";
+export type { BrioBitmapTextOptions } from "./objects/BrioBitmapText";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
 export type {
     BrioRasterPlaneOptions,
@@ -544,6 +549,9 @@ export {
     Material as BrioMaterial,
     Shader as BrioShader,
     Font as BrioFont,
+    BitmapFont as BrioBitmapFont,
+    BitmapText as BrioBitmapText,
+    Palette as BrioPalette,
     Model as BrioModel,
     OBJLoader,
     GLBLoader,
@@ -692,6 +700,9 @@ const Brio = {
     StaticBatch,
     Text,
     Font,
+    BitmapFont,
+    BitmapText,
+    Palette,
     NineSlice,
     RepeatedSprite,
     Shape2D,

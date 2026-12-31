@@ -401,6 +401,18 @@ _Avoid_: Channel, Track
 One playing positional sound, at a fixed world point (`game.audio.playAt`) or following an object (`game.audio.playOn`), whose panning and gain follow its distance and direction from the **Audio Listener**. Directional emitters shape the sound with cones around their forward axis.
 _Avoid_: Sound Source, Speaker, 3D Sound
 
+**Bitmap Font (`BrioBitmapFont`)**:
+A font whose characters are parts of an image, drawn by a `BrioBitmapText` with every pixel kept.
+_Avoid_: Sprite Font, Raster Font
+
+**Palette (`BrioPalette`)**:
+A list of colors of an image and the colors shown in their place. Objects that share a palette change together.
+_Avoid_: Color Map, Tint (which multiplies every color), Color Lookup Table (which changes a whole frame)
+
+**Color Cycle**:
+A run of colors of a **Palette** that move round in time (`palette.cycle()`).
+_Avoid_: Palette Animation, Palette Shift
+
 **Reverb Zone (`BrioReverbZone`)**:
 A part of the world whose positional sounds are heard with an echo made in code. In the `fade` around it the echo gets weaker.
 _Avoid_: Reverb Volume (volume is loudness here), Echo Area

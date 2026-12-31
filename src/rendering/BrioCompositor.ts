@@ -314,11 +314,14 @@ function hasMaterial(objects: readonly BrioObject2D[]): boolean {
 
 /**
  * Whether any of `objects` cannot be kept in a picture of the layer: it changes on its own in every frame (particles),
- * or it adds its light to the layers below, which the picture does not have.
+ * it adds its light to the layers below, which the picture does not have, or its palette may change at any time.
  */
 function hasLive(objects: readonly BrioObject2D[]): boolean {
     for (let i = 0; i < objects.length; i++) {
-        if (objects[i].blendMode === "additive" || objects[i].selfDrawn?.isLive) return true;
+        const object = objects[i];
+        if (object.blendMode === "additive" || object.palette || object.selfDrawn?.isLive) {
+            return true;
+        }
     }
     return false;
 }

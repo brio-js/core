@@ -849,7 +849,7 @@ Done (slice 4, 2026-12-31):
   copies the pixels. It would put a second visible canvas in the page, and `game.ctx` is public API. To be opened again
   if a run on a hardware GPU shows the copy among the main costs; that run is still pending.
 
-#### T-02 2D visual set, fonts, tile map remainder `[~]` (bitmap fonts and palettes open)
+#### T-02 2D visual set, fonts, tile map remainder `[x]`
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -868,7 +868,7 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 
 Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
 through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
-`filter`). Open: palettes, and `BrioBitmapFont` of the first list. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+`filter`). Palettes came later, see below. A plane has one point of view, so a split screen needs one plane per view, and its state is not
 part of checkpoints.
 
 Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `BrioLayer.ySort`. Decisions:
@@ -891,6 +891,19 @@ animated tiles in `BrioTileMap`. Decisions:
 - Flips are kept beside the tile IDs and not in their upper bits, so `getTile()`, colliders and `tileData` did not change.
 - A change of frame of an animated tile draws again the chunks that show it. Its time is not in checkpoints.
 - The tests compare the GPU with the 2D canvas in the same run instead of with golden images.
+
+Done after that: `BrioBitmapFont`, `BrioBitmapText` and `BrioPalette`, which close the package. Tests:
+`tests/assets/BitmapFont.test.ts`, `tests/assets/BrioPalette.test.ts`, and `e2e/pixel-art.spec.ts` with its WebGPU twin,
+which read every pixel. Decisions:
+- A bitmap text is one more list of image parts (`PatchedObject2D`), so it needed no change in the batches.
+- A font has one image. Fonts of several images, usual for Asian scripts, are refused with a message; a `BrioFont` serves
+  those. The binary form of BMFont is refused too.
+- A palette lists the colors that the image was drawn with, instead of images whose pixels are indexes: browsers decode
+  indexed files to full color, and any pixel-art file works as it is.
+- The colors change on a copy of the image, kept per palette and drawn again when a color changes, so both 2D paths and
+  custom shaders see the same picture. Large images that cycle would be faster with a lookup in the shader; that waits
+  for a game that needs it.
+- Tile maps and particles take no palette yet.
 
 #### T-03 Particles `[~]`
 

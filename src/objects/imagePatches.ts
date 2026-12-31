@@ -175,6 +175,11 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
         sh: number,
     ): void;
 
+    /** Sprite whose image has the parts. */
+    protected pickSprite(sprites: SpritesById): BrioSprite | undefined {
+        return sprites.byId(this.spriteId);
+    }
+
     public override get selfDrawn(): SelfDrawn2D {
         return this;
     }
@@ -226,14 +231,15 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
         draw: SpriteDraw,
         sprites: SpritesById,
     ): number {
-        const sprite = sprites.byId(this.spriteId);
+        const sprite = this.pickSprite(sprites);
         const image = sprite?.element;
         if (!sprite || !image || !image.complete || !(image.naturalWidth > 0)) return 0;
         this.#arrange(sprite);
         this.#enterBox(matrix);
         const m = matrix;
-        draw.image = image;
-        draw.version = -1;
+        const palette = this.palette;
+        draw.image = palette ? palette.pictureOf(image) : image;
+        draw.version = palette ? palette.version : -1;
         draw.material = undefined;
         draw.opacity = Math.min(1, this.transform.opacity);
         draw.tint = this.tintValue;
@@ -266,13 +272,17 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
     }
 
     public drawOn(ctx: DrawContext, sprites: SpritesById): void {
-        const sprite = sprites.byId(this.spriteId);
+        const sprite = this.pickSprite(sprites);
         const element = sprite?.element;
         if (!sprite || !element || !element.complete || !(element.naturalWidth > 0)) return;
         this.#arrange(sprite);
         const source = sprite.sourceRect;
         const tint = this.tintValue;
-        const tinted = tint === NO_TINT ? undefined : tintedImage(sprite, tint);
+        const picture = this.palette?.pictureOf(element) ?? element;
+        const tinted =
+            tint === NO_TINT
+                ? undefined
+                : tintedImage(sprite, tint, picture, this.palette?.version);
         // A tinted copy holds the sprite only, not its whole image
         const dx = tinted ? (source?.x ?? 0) : 0;
         const dy = tinted ? (source?.y ?? 0) : 0;
@@ -305,12 +315,12 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
                     ctx.save();
                     ctx.translate(x, y);
                     ctx.scale(Math.sign(width), Math.sign(height));
-                    this.#drawPatch(ctx, tinted ?? element, v, at, dx, dy, 0, 0, width, height);
+                    this.#drawPatch(ctx, tinted ?? picture, v, at, dx, dy, 0, 0, width, height);
                     ctx.restore();
                     continue;
                 }
             }
-            this.#drawPatch(ctx, tinted ?? element, v, at, dx, dy, x, y, width, height);
+            this.#drawPatch(ctx, tinted ?? picture, v, at, dx, dy, x, y, width, height);
         }
         ctx.restore();
     }

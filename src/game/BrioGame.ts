@@ -39,6 +39,7 @@ import {
 import { BrioRenderer } from "../rendering/BrioRenderer";
 import { RenderBackend, RenderBackendType } from "../rendering/contracts/RenderBackend";
 import { BrioAudio } from "../assets/BrioAudio";
+import type { BrioBitmapFont } from "../assets/BrioBitmapFont";
 import type { BrioFont } from "../assets/BrioFont";
 import { BrioAudioMixer } from "../audio/BrioAudioMixer";
 import { BrioConsole } from "../debugging/BrioConsole";
@@ -247,6 +248,7 @@ export type PreloadAsset =
     | BrioSpriteSheet
     | BrioAudio
     | BrioFont
+    | BrioBitmapFont
     | BrioAtlas
     | BrioModel
     | BrioMesh

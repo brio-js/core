@@ -58,6 +58,10 @@ While the major version is `0`, minor releases may include breaking changes.
   - `BrioRepeatedSprite` fills an area with copies of a sprite and scrolls them (`scroll()`, `offset`, `tileScale`). Only the
     copies on screen are drawn.
   - `BrioShape2D` draws rectangles, with round corners too, circles, ellipses, lines and polygons with `fill` and `stroke`.
+  - `BrioBitmapFont` and `BrioBitmapText` draw text with the characters of an image, from a grid or a BMFont description
+    (text, XML or JSON) with one image, with kerning, alignment, line breaks and a whole `scale`.
+  - `BrioPalette` shows colors of an image as others: `object.palette` swaps them, and `cycle()` moves them for water, lava
+    and lights.
   - `BrioFont` loads a font file in `preload()`, so texts are measured and drawn with it from the first frame.
 - **Tile maps** (T-02): turned tiles (`setTile(col, row, id, { x, y, diagonal })`, `getTileFlip()`), several sheets
   (`addTileset(sheet, firstId)`) and animated tiles (`animateTile(id, frames)`). `BrioTileMap.fromTiled()` reads all three;

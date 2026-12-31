@@ -227,12 +227,15 @@ export class BrioSpriteRenderer {
         // that part of its image
         const source = sprite.sourceRect;
         const tint = object.tintValue;
-        const tinted = tint === NO_TINT ? undefined : tintedImage(sprite, tint);
+        const palette = object.palette;
+        const picture = palette ? palette.pictureOf(sprite.element) : sprite.element;
+        const tinted =
+            tint === NO_TINT ? undefined : tintedImage(sprite, tint, picture, palette?.version);
         if (tinted) {
             ctx.drawImage(tinted, dx, dy, renderWidth, renderHeight);
         } else if (source) {
             ctx.drawImage(
-                sprite.element,
+                picture,
                 source.x,
                 source.y,
                 source.width,
@@ -243,7 +246,7 @@ export class BrioSpriteRenderer {
                 renderHeight,
             );
         } else {
-            ctx.drawImage(sprite.element, dx, dy, renderWidth, renderHeight);
+            ctx.drawImage(picture, dx, dy, renderWidth, renderHeight);
         }
 
         ctx.restore();
@@ -294,7 +297,8 @@ export class BrioSpriteRenderer {
         }
 
         const sprite = this.#assets.sprites.byId(object.spriteId) ?? BrioSprite.getEmptyInstance();
-        out.image = sprite.element;
+        const palette = object.palette;
+        out.image = palette ? palette.pictureOf(sprite.element) : sprite.element;
         out.tint = object.tintValue;
         out.x = m.a * dx + m.c * dy + m.e;
         out.y = m.b * dx + m.d * dy + m.f;
@@ -314,7 +318,7 @@ export class BrioSpriteRenderer {
             out.sw = 0;
             out.sh = 0;
         }
-        out.version = -1;
+        out.version = palette ? palette.version : -1;
         out.smooth = this.smooth;
         return SpriteDrawResult.Sprite;
     }
