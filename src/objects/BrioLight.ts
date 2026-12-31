@@ -68,6 +68,9 @@ export interface BrioLightOptions {
     enabled?: boolean;
 }
 
+/** Settings of a `BrioLight` as plain data, captured by snapshots, checkpoints and saves. */
+export type BrioLightState = Readonly<Required<BrioLightOptions>>;
+
 /** Fills the defaults of `options` and clamps the values. */
 function resolveShadowOptions(options: BrioShadowOptions = {}): Required<BrioShadowOptions> {
     return {
@@ -398,12 +401,23 @@ export class BrioLight {
      * ```
      */
     public clone(name: string = this.#name): BrioLight {
-        return new BrioLight(name, this.#type, {
+        return new BrioLight(name, this.#type, this.captureState());
+    }
+
+    /**
+     * Copies the settings of the light into plain data. The object it belongs to is not part of them.
+     *
+     * @returns State accepted by `restoreState()` and by the constructor
+     */
+    public captureState(): BrioLightState {
+        const { x, y, z } = this.#direction;
+        const at = this.#position;
+        return {
             color: this.#color,
             groundColor: this.#groundColor,
             intensity: this.#intensity,
-            direction: this.#direction,
-            position: this.#position,
+            direction: { x, y, z },
+            position: { x: at.x, y: at.y, z: at.z },
             range: this.#range,
             decay: this.#decay,
             angle: this.#angle,
@@ -411,7 +425,33 @@ export class BrioLight {
             castShadow: this.#castShadow,
             shadow: { ...this.#shadow },
             enabled: this.#enabled,
-        });
+        };
+    }
+
+    /**
+     * Restores the settings captured by `captureState()`.
+     *
+     * @param state State of this light, or of another one of the same type
+     * @example
+     * ```ts
+     * const day = sun.captureState();
+     * sun.intensity = 0.1;
+     * sun.restoreState(day);
+     * ```
+     */
+    public restoreState(state: BrioLightState): void {
+        this.color = state.color;
+        this.groundColor = state.groundColor;
+        this.intensity = state.intensity;
+        this.direction = state.direction;
+        this.position = state.position;
+        this.range = state.range;
+        this.decay = state.decay;
+        this.angle = state.angle;
+        this.penumbra = state.penumbra;
+        this.castShadow = state.castShadow;
+        this.shadow = state.shadow;
+        this.enabled = state.enabled;
     }
 
     /**

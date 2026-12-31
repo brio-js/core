@@ -11,6 +11,14 @@ While the major version is `0`, minor releases may include breaking changes.
 - **3D particles** (T-03): `BrioParticleEmitter3D` emits images that face every camera, with the settings of the 2D
   emitter, a direction in space, and the shapes `"sphere"`, `"box"`, `"circle"` and `"cone"`. It hangs from any object or
   bone, and draws in one call on WebGPU and WebGL2. `Canvas2DBackend` draws the newest 1000 of each over the 3D objects.
+- **Lights in checkpoints and saves** (R-12): `BrioLight.captureState()` / `restoreState()`, used by checkpoints, saves,
+  `useSnapshot()` and `restart()`. A loaded save matches lights by name and makes the missing ones. Saves made before
+  this version still load, and leave the lights alone.
+
+### Changed
+
+- Restoring a checkpoint and `restart()` undo changes to lights, and remove the lights added since, as they do with
+  objects. Lights kept their current state before. Return the lights of a level from `load()` to keep them on restart.
 
 ## [0.7.0] - 2026-12-31
 

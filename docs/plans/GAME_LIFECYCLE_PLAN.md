@@ -67,7 +67,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
-| WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, not in snapshots | R-12 |
+| WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Maps, alpha modes and glTF materials done; vertex colors, vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
@@ -535,7 +535,7 @@ decoder, and re-encode the KayKit models of the showcase; an e2e test renders a 
 the original (and within tolerance with 8-bit octahedral normals). A test walks the imports of `src/index.ts` to
 check that the core never reaches the plugin.
 
-#### R-12 Lights at scale `[~]` (lights in snapshots open)
+#### R-12 Lights at scale `[x]`
 
 P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rendering`, `ecs`.
 
@@ -568,11 +568,19 @@ no program was added. Both acceptance tests are in `tests/rendering/LightSelecti
 Done (slice 2, 2026-12-31): `object.addLight()` and the import of `KHR_lights_punctual`. Decisions taken:
 
 - Lights stay facade objects instead of ECS entities. Following an object needs only its world matrix, and a scene has
-  tens of lights, not thousands. What the ECS would still add is lights in binary snapshots, which stays open: it needs
-  a new section of the format.
+  tens of lights, not thousands. What the ECS would still add is lights in the binary snapshot of a world; see slice 3.
 - A hidden object takes its lights with it. A scene whose only lights belong to hidden objects is dark; the default rig
   is only for scenes without any light.
 - `instantiate()` creates the lights of a file only when asked, so models that load today keep their look.
+
+Done (slice 3, 2026-12-31): checkpoints, saves, `useSnapshot()` and `restart()` hold the lights, which closes the package.
+Tests: `tests/game/LightSnapshots.test.ts`. Decisions taken:
+
+- Lights are written next to the ECS bytes, as the state objects keep outside the ECS is, and not in a new section of
+  snapshot format v3. The bytes alone (`BrioSerializer`) still have no lights.
+- Membership is restored too: lights added since are removed, and a light goes back to the object it had.
+- A save writes lights as JSON with their name, type, settings and object. A missing light is made again without a
+  warning, because it has no state besides its settings. The save format stays the same: `lights` is an optional field.
 
 #### R-13 Low-fidelity rendering kit `[ ]`
 

@@ -204,7 +204,7 @@ export type {
     BrioAudioListenerSource,
     BrioSpatialTarget,
 } from "./audio/BrioSpatialAudio";
-export type { BrioLightType, BrioLightOptions } from "./objects/BrioLight";
+export type { BrioLightType, BrioLightOptions, BrioLightState } from "./objects/BrioLight";
 export type {
     BrioRequestHandler,
     BrioNoticeListener,
