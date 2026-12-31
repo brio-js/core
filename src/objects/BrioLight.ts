@@ -49,7 +49,8 @@ export interface BrioLightOptions {
     position?: Vec3;
     /**
      * Distance where a `"point"` or `"spot"` light fades out completely (defaults to `0`: no cutoff, the light only
-     * decays). Lights with a range also cost nothing for surfaces beyond it.
+     * decays). A range also keeps the light off the objects beyond it, which leaves room for others: an object is
+     * lit by the 8 strongest point and spot lights that reach it.
      */
     range?: number;
     /** Exponent of the distance falloff `1 / distance^decay` (defaults to `2`, physically based). */
@@ -92,7 +93,8 @@ function resolveShadowOptions(options: BrioShadowOptions = {}): Required<BrioSha
  * const sky = new BrioLight("light_sky", "hemisphere", { color: "#bcd7ff", groundColor: "#3b3226", intensity: 0.6 });
  * game.addLight(sun).addLight(sky);
  *
- * // A lantern and a stage spot (up to 8 point and spot lights per pass)
+ * // A lantern and a stage spot
+ * // (up to 64 point and spot lights per view; each object takes the 8 strongest that reach it)
  * const lantern = new BrioLight("light_lantern", "point", { position: { x: 2, y: 1.5, z: 0 }, color: "#ffb35c", intensity: 6, range: 8 });
  * const stage = new BrioLight("light_stage", "spot", { position: { x: 0, y: 5, z: 0 }, angle: 0.4, penumbra: 0.3, intensity: 30 });
  * ```
@@ -196,7 +198,7 @@ export class BrioLight {
      * Direction the rays of a `"directional"` light travel, or the axis a `"spot"` points along (need not be
      * normalized).
      */
-    public get direction(): Vec3 {
+    public get direction(): BrioVec3 {
         return this.#direction;
     }
     public set direction(value: Vec3) {
@@ -222,7 +224,7 @@ export class BrioLight {
      * lamp.position.y = 2 + Math.sin(time) * 0.2; // a flickering lantern
      * ```
      */
-    public get position(): Vec3 {
+    public get position(): BrioVec3 {
         return this.#position;
     }
     public set position(value: Vec3) {

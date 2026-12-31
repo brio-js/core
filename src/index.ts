@@ -140,12 +140,18 @@ export type {
 } from "./assets/BrioTileMap";
 export type { BrioMaterialOptions, ShaderParameterValue } from "./assets/BrioMaterial";
 export type { TextureFilter, TextureWrap } from "./assets/BrioTexture";
-export type { BrioShaderHooks, BrioShaderOptions, BrioShaderVariant } from "./assets/BrioShader";
+export type {
+    BrioShaderDomain,
+    BrioShaderHooks,
+    BrioShaderOptions,
+    BrioShaderVariant,
+} from "./assets/BrioShader";
 export type { BrioShadowOptions } from "./objects/BrioLight";
 export type { BrioModelOptions, ModelFormat, ModelBoundingBox } from "./assets/BrioModel";
 export type {
     ParsedModelData,
     ParsedModelNode,
+    ParsedModelLevels,
     OBJLoaderOptions,
 } from "./assets/loaders/OBJLoader";
 export type {

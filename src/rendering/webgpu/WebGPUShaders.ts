@@ -10,7 +10,7 @@ import {
     FEATURE_STANDARD,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
-import { MAX_DIRECTIONAL_LIGHTS, MAX_PUNCTUAL_LIGHTS } from "../lighting";
+import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
 // the same uniform layouts (`gpu/FrameBlocks.ts`): a change to one shading formula goes into both files, and the
@@ -127,6 +127,8 @@ struct Material {
     color: vec4f,
     emissive: vec4f,  // w: alpha cutoff
     surface: vec4f,   // roughness, metalness
+    // Indices of the point and spot lights of this draw, -1 after the last one
+    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
 };
 @group(1) @binding(0) var<uniform> material: Material;
 #ifdef USE_MAP
@@ -344,7 +346,9 @@ struct FragmentIn {
         let visibility = select(1.0, shadow, i == shadowLight);
         lit += shadeStandard(normal, V, lights.dirDirection[i].xyz, lights.dirColor[i].rgb * visibility, diffuseColor, f0, alpha);
     }
-    for (var i = 0; i < punctualCount; i++) {
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
@@ -357,7 +361,9 @@ struct FragmentIn {
         let visibility = select(1.0, shadow, i == shadowLight);
         irradiance += lights.dirColor[i].rgb * (max(dot(normal, lights.dirDirection[i].xyz), 0.0) * visibility);
     }
-    for (var i = 0; i < punctualCount; i++) {
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
@@ -486,6 +492,99 @@ fn inside(v: V, size: vec2f) -> vec2f {
 @fragment fn fs(v: V) -> @location(0) vec4f {
 ${body}
 }`;
+}
+
+/** Bindings and built-ins of both canvas hooks; engine names start with `brio_`, which hooks may not use. */
+const CANVAS_COMMON = `struct brio_Run { invSize: vec4f };
+@group(0) @binding(0) var<uniform> brio_run: brio_Run;
+var<private> TIME: f32;
+var<private> RESOLUTION: vec2f;
+struct brio_V {
+    @builtin(position) p: vec4f, @location(0) box: vec2f,
+    @location(1) @interpolate(flat, either) rect: vec4f, @location(2) @interpolate(flat, either) opacity: f32,
+};`;
+
+const CANVAS_VERTEX = `${CANVAS_COMMON}
+#ifdef HOOK_PARAMETERS
+@group(2) @binding(1) var<uniform> parameters: BrioParameters;
+#endif
+${VERTEX_HOOK_MARKER}
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f) -> brio_V {
+    TIME = brio_run.invSize.z;
+    RESOLUTION = 2.0 / brio_run.invSize.xy;
+    let box = vec2f(f32(i & 1u), f32(i >> 1u));
+    var corner = box;
+#ifdef USE_HOOK
+    vertex(&corner);
+#endif
+    let p = origin + edges.xy * corner.x + edges.zw * corner.y;
+    return brio_V(vec4f(p.x * brio_run.invSize.x - 1.0, 1.0 - p.y * brio_run.invSize.y, 0.0, 1.0), box, uvRect, look.x);
+}`;
+
+const CANVAS_FRAGMENT = `${CANVAS_COMMON}
+@group(1) @binding(0) var brio_image: texture_2d<f32>;
+@group(1) @binding(1) var brio_sampler: sampler;
+var<private> UV: vec2f;
+var<private> SCREEN_UV: vec2f;
+var<private> SPRITE_SIZE: vec2f;
+var<private> brio_rect: vec4f;
+var<private> brio_dx: vec2f;
+var<private> brio_dy: vec2f;
+fn sampleSprite(uv: vec2f) -> vec4f {
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return vec4f(0.0); }
+    // Like drawImage() with a source rectangle, filtering never reads texels outside it
+    let inner = min(0.5 / SPRITE_SIZE, vec2f(0.5));
+    let at = mix(brio_rect.xy, brio_rect.zw, clamp(uv, inner, 1.0 - inner));
+    // The hook may sample in a branch: the derivatives were taken before it
+    let texel = textureSampleGrad(brio_image, brio_sampler, at, brio_dx, brio_dy);
+    if (texel.a <= 0.0) { return vec4f(0.0); }
+    return vec4f(texel.rgb / texel.a, texel.a);
+}
+#ifdef HOOK_PARAMETERS
+@group(2) @binding(0) var<uniform> parameters: BrioParameters;
+#endif
+${SURFACE_HOOK_MARKER}
+@fragment fn fs(v: brio_V) -> @location(0) vec4f {
+    let span = v.rect.zw - v.rect.xy;
+    brio_dx = dpdx(v.box) * span;
+    brio_dy = dpdy(v.box) * span;
+    brio_rect = v.rect;
+    TIME = brio_run.invSize.z;
+    RESOLUTION = 2.0 / brio_run.invSize.xy;
+    // Samples of a covered edge pixel can lie outside the box, where the image does not continue
+    UV = clamp(v.box, vec2f(0.0), vec2f(1.0));
+    SCREEN_UV = v.p.xy * brio_run.invSize.xy * 0.5;
+    SPRITE_SIZE = span * vec2f(textureDimensions(brio_image));
+    var color = sampleSprite(UV);
+#ifdef USE_HOOK
+    fragment(&color);
+#endif
+    color = clamp(color, vec4f(0.0), vec4f(1.0));
+    return vec4f(color.rgb * color.a, color.a) * v.opacity;
+}`;
+
+/**
+ * WGSL of a sprite batch drawn with the hooks of a `BrioShader` whose domain is `"canvas"`, the twin of
+ * `buildCanvasShaderSources()`. Two modules, since both hooks may declare a `BrioParameters`.
+ *
+ * @internal
+ * @param hooks WGSL hooks
+ */
+export function buildCanvasWgsl(hooks: BrioShaderHooks): WgslSources {
+    const stage = (source: string, hook: string | undefined): string => {
+        const defines = new Set<string>();
+        if (hook) defines.add("USE_HOOK");
+        if (hook && PARAMETERS_STRUCT.test(hook)) defines.add("HOOK_PARAMETERS");
+        return preprocessWgsl(source, defines);
+    };
+    const vertex = stage(CANVAS_VERTEX, hooks.vertex);
+    const fragment = stage(CANVAS_FRAGMENT, hooks.fragment);
+    return {
+        vertex: vertex.replace(VERTEX_HOOK_MARKER, () => hooks.vertex ?? ""),
+        fragment: fragment.replace(SURFACE_HOOK_MARKER, () => hooks.fragment ?? ""),
+        vertexHookOffset: vertex.split("\n").indexOf(VERTEX_HOOK_MARKER),
+        fragmentHookOffset: fragment.split("\n").indexOf(SURFACE_HOOK_MARKER),
+    };
 }
 
 /**

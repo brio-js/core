@@ -80,7 +80,9 @@ describe("game.saves (C-05)", () => {
         hero(first.game).transform.position.y = -3;
         first.hud.set("lives", 1);
         first.game.destroy(must(first.game.gameObjects.get("obj_crate")));
-        first.game.addObject(new BrioObject2D("obj_coin", "spr_coin"));
+        const spawned = new BrioObject2D("obj_coin", "spr_coin");
+        spawned.material = "mat_coin";
+        first.game.addObject(spawned);
         await first.game.saves.save("auto");
         const bytes = await first.game.saves.readBytes("auto");
         first.game.end();
@@ -98,6 +100,7 @@ describe("game.saves (C-05)", () => {
         // Spawned at run time: recreated as a plain object with its sprite, and reported
         const coin = must(second.game.gameObjects.get("obj_coin"));
         expect(coin.sprite).toBe("spr_coin");
+        expect(coin.material).toBe("mat_coin");
         expect(must(loaded).warnings).toEqual([
             "Object 'obj_coin' no longer exists; recreated as a plain BrioObject2D.",
         ]);

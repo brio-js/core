@@ -56,6 +56,8 @@ function createDrawItem(): DrawItem {
     return {
         stateKey: 0,
         meshKey: 0,
+        lightsLow: -1,
+        lightsHigh: 0,
         depth: 0,
         mesh: unusedMesh,
         material: unusedMaterial,
@@ -131,6 +133,8 @@ export class DrawQueue {
                     shadows,
                     draw.instances,
                     draw.skin,
+                    draw.lightsLow,
+                    draw.lightsHigh,
                 );
             }
         }
@@ -148,6 +152,8 @@ export class DrawQueue {
         shadows: boolean,
         instances?: SubmittedInstances,
         skin?: SubmittedSkin,
+        lightsLow: number = -1,
+        lightsHigh: number = 0,
     ): void {
         if (mesh.indices.length === 0 || opacity <= 0) return;
         if (instances && instances.count === 0) return;
@@ -168,6 +174,10 @@ export class DrawQueue {
             vp[at + 7] * worldMatrix[13] +
             vp[at + 11] * worldMatrix[14] +
             vp[at + 15];
+        // Surfaces that take no light merge whatever lights are around them
+        const lit = (item.features & FEATURE_LIT) !== 0;
+        item.lightsLow = lit ? lightsLow : -1;
+        item.lightsHigh = lit ? lightsHigh : 0;
         item.opacity = opacity;
         item.castsShadow = (shadowFlags & SHADOW_CAST) !== 0;
         item.shadowOnly = false;
@@ -204,6 +214,8 @@ export class DrawQueue {
         item.features = 0;
         item.skinBase = this.#skinBase(mesh, skin);
         item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
+        item.lightsLow = -1;
+        item.lightsHigh = 0;
         item.depth = 0;
         item.opacity = 1;
         item.castsShadow = true;
@@ -236,6 +248,8 @@ export class DrawQueue {
                 next.mesh !== item.mesh ||
                 next.material !== item.material ||
                 next.opacity !== item.opacity ||
+                next.lightsLow !== item.lightsLow ||
+                next.lightsHigh !== item.lightsHigh ||
                 next.shader !== item.shader
             ) {
                 break;

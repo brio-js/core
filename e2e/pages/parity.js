@@ -364,6 +364,23 @@ const lamps = () => [
     }),
 ];
 
+/** Forty small colored lamps in a grid over the floor: more than a draw takes, so each object chooses its own. */
+const manyLamps = () =>
+    Array.from({ length: 40 }, (_, i) => {
+        const options = {
+            color: ["#ff4030", "#30ff60", "#4060ff", "#ffe040"][i % 4],
+            intensity: 2 + (i % 3),
+            position: { x: (i % 8) - 3.5, y: 0.6 + (i % 5) * 0.4, z: Math.floor(i / 8) - 2 },
+            range: 2.5,
+        };
+        return i % 6 === 5
+            ? new B.BrioLight(`lamp${i}`, "spot", {
+                  ...options,
+                  direction: { x: 0.2, y: -1, z: 0.1 },
+              })
+            : new B.BrioLight(`lamp${i}`, "point", options);
+    });
+
 /** One custom shader in both languages: every parameter type, both hooks, `TIME` and `CAMERA_POSITION`. */
 const stripes = () =>
     new B.BrioShader("shd_stripes", {
@@ -423,6 +440,7 @@ export const scenes = {
         shadowSize: 1.5,
     }),
     lamps: still({ material: { shading: "standard", roughness: 0.4 }, more: lamps }),
+    "many-lamps": still({ material: { shading: "standard", roughness: 0.4 }, more: manyLamps }),
     "translucent-clear": still({ view: { clearColor: "rgba(200, 40, 40, 0.4)" } }),
     "no-clear": still({ view: { clearColor: undefined } }),
     "custom-shader": still({

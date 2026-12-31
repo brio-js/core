@@ -131,7 +131,7 @@ describe("glTF extensions (R-11)", () => {
     it("runs a registered handler before reading, and checks what it produced against the limits", () => {
         const handler = vi.fn<BrioModelExtensionHandler>(decodeXorViews);
         BrioModel.registerExtension("EXT_test_xor", handler);
-        expect(BrioModel.extensions).toEqual(["KHR_mesh_quantization", "EXT_test_xor"]);
+        expect(BrioModel.extensions).toEqual(["KHR_mesh_quantization", "MSFT_lod", "EXT_test_xor"]);
 
         const { json, bin } = scrambled();
         const data = GLBLoader.parse(buildGLB(json, bin), "xor");

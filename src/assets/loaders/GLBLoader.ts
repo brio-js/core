@@ -6,6 +6,7 @@ import { ParsedModelData, ParsedModelNode, PendingTexture } from "./OBJLoader";
 import { CSSColor } from "../../tools/base_types";
 import { Mat4, Matrix4 } from "../../math/index";
 import { buildGLTFRig, normalizeInfluences, type GLTFRig } from "./gltfAnimation";
+import { readGLTFLevels, type GLTFNodeLevels } from "./gltfLevels";
 import { linearToSrgb } from "../../rendering/color";
 import {
     assertByteLimit,
@@ -904,6 +905,8 @@ interface SceneNodeRecord {
     source: number;
     /** glTF mesh drawn by the node, if any. */
     mesh?: number;
+    /** Coarser levels of the mesh (`MSFT_lod`). */
+    levels?: GLTFNodeLevels;
     /** Model-space matrix of the node (identity for a skinned mesh node), used by `bake: true`. */
     world: Mat4;
 }
@@ -961,6 +964,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
         for (let i = 0; i < nodes.length; i++) if (!isChild.has(i)) roots.push(i);
     }
 
+    const levels = readGLTFLevels(doc, nodeLocalMatrix, warnings);
     const records: SceneNodeRecord[] = [];
     const visited = new Set<number>();
     const visit = (
@@ -974,6 +978,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             warnings.push(`glTF node reference ${String(index)} does not name a node; ignored.`);
             return;
         }
+        if (levels.coarser.has(index)) return;
         if (visited.has(index)) {
             warnings.push(
                 `glTF node ${index} is reached more than once; node trees must be disjoint, so the extra reference is ignored.`,
@@ -1000,7 +1005,13 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             meshes: [],
             joint: joints.has(index),
         };
-        const record: SceneNodeRecord = { node, source: index, mesh, world: Matrix4.create() };
+        const record: SceneNodeRecord = {
+            node,
+            source: index,
+            mesh,
+            levels: levels.of.get(index),
+            world: Matrix4.create(),
+        };
         const self = records.length;
         records.push(record);
         const children = Array.isArray(source.children) ? source.children : [];
@@ -1480,6 +1491,19 @@ export class GLBLoader {
         const meshIndices = decoded.map((primitives) => primitives.map((p) => push(p)));
         const nodes = scene.map((r) => {
             if (r.mesh !== undefined) r.node.meshes = meshIndices[r.mesh] ?? [];
+            if (r.levels) {
+                const all = r.levels.meshes.map((mesh) => meshIndices[mesh] ?? []);
+                if (r.node.meshes.length === 1 && all.every((parts) => parts.length === 1)) {
+                    r.node.lod = {
+                        meshes: all.map((parts) => parts[0]),
+                        screenSizes: r.levels.coverage,
+                    };
+                } else {
+                    warnings.push(
+                        `Node '${r.node.name}': its levels of detail (MSFT_lod) are ignored, because a level is not a single triangle primitive.`,
+                    );
+                }
+            }
             return r.node;
         });
 

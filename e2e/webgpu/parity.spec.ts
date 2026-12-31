@@ -22,6 +22,7 @@ const SCENES = [
     "shadow",
     "shadow-edge",
     "lamps",
+    "many-lamps",
     "translucent-clear",
     "no-clear",
     "custom-shader",

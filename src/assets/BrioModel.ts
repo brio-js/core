@@ -380,7 +380,8 @@ export class BrioModel {
      * `animator.play()`.
      *
      * Sibling nodes named `<name>_LOD0`, `<name>_LOD1` and so on, each with one mesh, become one object with a
-     * `BrioLOD`; assign another to `object.lod` to change the sizes the levels switch at.
+     * `BrioLOD`, and so does a glTF node with the `MSFT_lod` extension, whose `MSFT_screencoverage` values become the
+     * `screenSize` of the levels. Assign another to `object.lod` to change the sizes the levels switch at.
      *
      * Models without a tree (OBJ, `fromData`, glTF with `bake: true`) give the root the mesh when there is one, or
      * one child per mesh (named `<objectName>_part_<index>`).
@@ -415,7 +416,7 @@ export class BrioModel {
         if (!drawn) return this.#instantiateFlat(objectName, meshesArr, meshesArr);
         if (kept === 1) {
             const only = nodes[keep.indexOf(true)];
-            const rigid = only.bone === undefined && !this.#skins[only.skin ?? -1];
+            const rigid = only.bone === undefined && !this.#skins[only.skin ?? -1] && !only.lod;
             if (only.parent < 0 && rigid && isIdentityTransform(only)) {
                 const parts = only.meshes.map((i) => meshesArr[i]).filter((m) => m !== undefined);
                 return this.#instantiateFlat(objectName, parts, meshesArr);
@@ -462,16 +463,19 @@ export class BrioModel {
             object.transform.scale = node.scale;
             (objects[node.parent] ?? root).addChild(object);
             objects[i] = object;
-            const coarser = levels.of.get(i);
+            const coarser = node.lod?.meshes ?? levels.of.get(i)?.map((n) => nodes[n].meshes[0]);
             if (coarser) {
+                const sizes = node.lod?.screenSizes;
                 object.lod = new BrioLOD(
-                    [i, ...coarser].map((index, level, all) => {
-                        const mesh = nodes[index].meshes[0];
+                    [node.meshes[0], ...coarser].map((mesh, level, all) => {
                         return {
                             mesh: meshesArr[mesh].name,
                             material: this.#materialFor(meshesArr[mesh], mesh),
-                            // A quarter of the view, then a third of it each time; the last level never goes away
-                            screenSize: level === all.length - 1 ? 0 : 0.25 / 3 ** level,
+                            // Without sizes in the file: a quarter of the view, then a third of it each time, and
+                            // the last level never goes away
+                            screenSize:
+                                sizes?.[level] ??
+                                (level === all.length - 1 ? 0 : 0.25 / 3 ** level),
                         };
                     }),
                 );
@@ -621,7 +625,7 @@ function findLevels(nodes: readonly ParsedModelNode[], keep: readonly boolean[])
     for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const match = /^(.*?)[_-]?LOD(\d)$/i.exec(node.name);
-        if (!match || !keep[i] || node.meshes.length !== 1 || parents.has(i)) continue;
+        if (!match || node.lod || !keep[i] || node.meshes.length !== 1 || parents.has(i)) continue;
         const level = Number(match[2]);
         if (level >= MAX_LOD_LEVELS) continue;
         const key = `${node.parent}/${match[1]}`;

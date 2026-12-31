@@ -1,6 +1,6 @@
 import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioMesh } from "../assets/BrioMesh";
-import type { BrioShader } from "../assets/BrioShader";
+import type { BrioShader, BrioShaderDomain } from "../assets/BrioShader";
 import type { BrioTexture } from "../assets/BrioTexture";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioLight } from "../objects/BrioLight";
@@ -18,7 +18,8 @@ import type {
     RasterPlaneDraw,
     SpriteDraw,
 } from "./contracts/RenderBackend";
-import { CanvasComposite, copyCanvasRect } from "./gpu/CanvasComposite";
+import { writeLightSet } from "./lightSelection";
+import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
 import {
@@ -43,15 +44,19 @@ import {
     type RenderSubmission,
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
+import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import {
     buildLightingEnvironment,
     createLightingEnvironment,
+    MAX_LIGHTS_PER_DRAW,
     type LightingEnvironment,
 } from "./lighting";
-import { GpuArena, UNIFORM_ALIGNMENT } from "./webgpu/GpuArena";
+import { CompilerWatch } from "./webgpu/CompilerWatch";
+import { GpuArena } from "./webgpu/GpuArena";
+import { pushShaderParameters } from "./webgpu/ShaderParameters";
 import {
     SHADOW_FORMAT,
     STATE_CULL,
@@ -70,7 +75,7 @@ import {
     type GpuImage,
     type GpuTarget,
 } from "./webgpu/WebGPUResources";
-import { FEATURE_TINT, MAX_PARAMETER_FLOATS, type ParameterField } from "./webgpu/WebGPUShaders";
+import { FEATURE_TINT, MAX_PARAMETER_FLOATS } from "./webgpu/WebGPUShaders";
 import { WebGPUSpriteBatcher } from "./webgpu/WebGPUSpriteBatcher";
 import { WebGPUTimer } from "./webgpu/WebGPUTimer";
 
@@ -83,7 +88,7 @@ const PASS_SHADOW_PARAMETERS = PASS_SHADOW_MATRIX + 16;
 /** Floats of the whole pass block. */
 const PASS_BLOCK_FLOATS = PASS_SHADOW_PARAMETERS + 8;
 /** Floats of the material block: color, emissive + alpha cutoff, roughness, metalness. */
-const MATERIAL_FLOATS = 12;
+const MATERIAL_FLOATS = 12 + MAX_LIGHTS_PER_DRAW;
 /** Bytes of a view-projection matrix. */
 const MATRIX_BYTES = 64;
 /** Bytes of the color of the fill pipeline. */
@@ -182,6 +187,7 @@ interface DeviceState {
     readonly resources: WebGPUResources;
     readonly pipelines: WebGPUPipelines;
     readonly sprites: WebGPUSpriteBatcher;
+    readonly compiler: CompilerWatch;
     readonly timer: WebGPUTimer | undefined;
     readonly uniforms: GpuArena;
     readonly instances: GpuArena;
@@ -247,13 +253,14 @@ export class WebGPUBackend implements RenderBackend {
     readonly #targets = new Map<string, PassTarget>();
 
     readonly #colors = new ColorCache();
+    readonly #linearColor = (color: string): Float32Array => this.#colors.linear(color);
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
     #lightsVersion: number = -1;
     readonly #passData = new Float32Array(PASS_BLOCK_FLOATS);
     readonly #shadow = new ShadowBox();
     readonly #queue = new DrawQueue({
         mapFeatures: (material) => this.#mapFeatures(material),
-        shaderOf: (material) => this.#shaderOf(material),
+        shaderOf: (material) => this.#shaderOf(material, "surface"),
         onSkinsFull: (joints) =>
             BrioConsole.report(
                 "warn",
@@ -283,6 +290,8 @@ export class WebGPUBackend implements RenderBackend {
     #lastMaterial: BrioMaterial | undefined;
     #lastFeatures: number = -1;
     #lastOpacity: number = 0;
+    #lastLightsLow: number = -1;
+    #lastLightsHigh: number = 0;
     #lastVariant: ShaderVariant | undefined;
     #lastImage: GpuImage | undefined;
     readonly #lastOffsets = new Uint32Array(3);
@@ -401,12 +410,20 @@ export class WebGPUBackend implements RenderBackend {
             format: SHADOW_FORMAT,
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
         });
+        const compiler = new CompilerWatch();
         const state: DeviceState = {
             device,
             report,
             resources,
-            pipelines: new WebGPUPipelines(device),
-            sprites: new WebGPUSpriteBatcher(device, resources, format, this.#sampleCount),
+            compiler,
+            pipelines: new WebGPUPipelines(device, compiler),
+            sprites: new WebGPUSpriteBatcher(device, resources, {
+                format,
+                samples: this.#sampleCount,
+                compiler,
+                shaderOf: (material) => this.#shaderOf(material, "canvas"),
+                colorOf: (color) => this.#colors.srgb(color),
+            }),
             timer: timer ? new WebGPUTimer(device) : undefined,
             uniforms: new GpuArena(device, GPUBufferUsage.UNIFORM, 1 << 14),
             instances: new GpuArena(device, GPUBufferUsage.VERTEX, 1 << 12),
@@ -640,13 +657,13 @@ export class WebGPUBackend implements RenderBackend {
         if (this.#queue.skins.used) this.#uploadBones(state);
         this.#refreshGroups(state);
         // Commands that use a shader the compiler has not accepted yet may turn out invalid
-        const unsure = state.pipelines.compiling;
+        const unsure = state.compiler.compiling;
         if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
         if (shadowPass) this.#encodeShadowPass(state, encoder, matrixOffset);
         this.#encodePass(state, encoder, passTarget, target, clearOffset);
         device.queue.submit([encoder.finish()]);
-        if (unsure) state.pipelines.explain(device.popErrorScope(), state.report);
+        if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
 
         this.#draws.reset();
         this.#shadowDraws.reset();
@@ -923,13 +940,17 @@ export class WebGPUBackend implements RenderBackend {
         if (
             this.#lastMaterial === material &&
             this.#lastFeatures === features &&
-            this.#lastOpacity === item.opacity
+            this.#lastOpacity === item.opacity &&
+            this.#lastLightsLow === item.lightsLow &&
+            this.#lastLightsHigh === item.lightsHigh
         ) {
             return this.#lastVariant;
         }
         this.#lastMaterial = material;
         this.#lastFeatures = features;
         this.#lastOpacity = item.opacity;
+        this.#lastLightsLow = item.lightsLow;
+        this.#lastLightsHigh = item.lightsHigh;
         const variant = state.pipelines.variant(features, item.shader);
         this.#lastVariant = variant;
         if (!variant) return undefined;
@@ -940,40 +961,27 @@ export class WebGPUBackend implements RenderBackend {
         block[7] = material.alphaCutoff;
         block[8] = material.roughness;
         block[9] = material.metalness;
+        writeLightSet(block, 12, item.lightsLow, item.lightsHigh);
         const offsets = this.#lastOffsets;
         offsets[0] = state.uniforms.push(block);
-        offsets[1] = this.#pushParameters(state.uniforms, variant.fragmentParameters, material);
-        offsets[2] = this.#pushParameters(state.uniforms, variant.vertexParameters, material);
+        offsets[1] = pushShaderParameters(
+            state.uniforms,
+            variant.fragmentParameters,
+            material.parameters,
+            this.#linearColor,
+        );
+        offsets[2] = pushShaderParameters(
+            state.uniforms,
+            variant.vertexParameters,
+            material.parameters,
+            this.#linearColor,
+        );
         const { resources } = state;
         this.#lastImage =
             (features & FEATURE_MAP) !== 0 && material.texture
                 ? (resources.image(material.texture) ?? resources.white)
                 : resources.white;
         return variant;
-    }
-
-    /** Writes `material.parameters` as a hook declares them; what the material does not set is zero, like in GLSL. */
-    #pushParameters(
-        uniforms: GpuArena,
-        fields: readonly ParameterField[],
-        material: BrioMaterial,
-    ): number {
-        if (fields.length === 0) return 0;
-        const at = uniforms.allocate(MAX_PARAMETER_FLOATS, UNIFORM_ALIGNMENT / 4);
-        const data = uniforms.data;
-        data.fill(0, at, at + MAX_PARAMETER_FLOATS);
-        for (let i = 0; i < fields.length; i++) {
-            const { name, size, offset } = fields[i];
-            const value = material.parameters[name];
-            if (value === undefined) continue;
-            if (typeof value === "number") {
-                data[at + offset] = value;
-                continue;
-            }
-            const values = typeof value === "string" ? this.#colors.linear(value) : value;
-            for (let k = 0; k < size && k < values.length; k++) data[at + offset + k] = values[k];
-        }
-        return at * 4;
     }
 
     /** Map bits of the material: `0` without a texture, or while it cannot be sampled. */
@@ -988,10 +996,10 @@ export class WebGPUBackend implements RenderBackend {
         return attachment ? FEATURE_MAP | FEATURE_PREMULTIPLIED_MAP : FEATURE_MAP;
     }
 
-    /** The custom shader of the material when it has a loaded WGSL variant. */
-    #shaderOf(material: BrioMaterial): BrioShader | undefined {
-        const shader = material.shader;
-        if (typeof shader !== "object" || !shader.isLoaded) return undefined;
+    /** The custom shader of the material when it is for this kind of draw and has a loaded WGSL variant. */
+    #shaderOf(material: BrioMaterial, domain: BrioShaderDomain): BrioShader | undefined {
+        const shader = loadedShaderOf(material, domain);
+        if (!shader) return undefined;
         if (shader.wgsl?.fragment || shader.wgsl?.vertex) return shader;
         if (!shader.hasGlsl || this.#reportedShaders.has(shader)) return undefined;
         if (this.onUnsupportedShader) {
@@ -1264,11 +1272,24 @@ export class WebGPUBackend implements RenderBackend {
     }
 
     /**
-     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels).
+     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels), over what the frame has drawn so far.
      *
+     * @param x Left edge
+     * @param y Top edge
+     * @param width Width
+     * @param height Height
+     * @param _smooth Unused: every sprite carries its filter
+     * @param time Game time in seconds, for custom shaders
      * @returns `false` without a device or outside the canvas (sprites then draw through the 2D canvas)
      */
-    public beginSprites(x: number, y: number, width: number, height: number): boolean {
+    public beginSprites(
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        _smooth?: boolean,
+        time: number = 0,
+    ): boolean {
         const state = this.#state;
         const surface = this.#surface;
         // A run never ended (an exception mid-frame): its sprites are dropped, not blended over newer 2D draws
@@ -1277,7 +1298,7 @@ export class WebGPUBackend implements RenderBackend {
         const w = Math.max(1, surface.width);
         const h = Math.max(1, surface.height);
         if (!this.#spriteRect.open(x, y, width, height, w, h)) return false;
-        state.sprites.begin(w, h);
+        state.sprites.begin(w, h, time);
         this.#spriteRunOpen = true;
         return true;
     }
@@ -1305,7 +1326,7 @@ export class WebGPUBackend implements RenderBackend {
         return true;
     }
 
-    /** Draws the sprites of the run and blends what they cover over the 2D canvas. */
+    /** Draws the sprites of the run over the frame so far; the next `present()` copies what they cover. */
     public endSprites(): void {
         if (!this.#spriteRunOpen) return;
         this.#spriteRunOpen = false;
@@ -1319,7 +1340,12 @@ export class WebGPUBackend implements RenderBackend {
         sprites.upload();
         const rect = this.#spriteRect;
         const view = this.#canvasView(state);
+        // First of the frame: later passes and runs draw over it, and present() copies the union of all of them
+        const first = this.#canvasStale;
+        this.#canvasStale = false;
         const multisampled = this.#sampleCount > 1 ? state.colorView : undefined;
+        const unsure = state.compiler.compiling;
+        if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({
             colorAttachments: [
@@ -1327,8 +1353,8 @@ export class WebGPUBackend implements RenderBackend {
                     view: multisampled ?? view,
                     resolveTarget: multisampled ? view : undefined,
                     clearValue: [0, 0, 0, 0],
-                    loadOp: "clear",
-                    storeOp: multisampled ? "discard" : "store",
+                    loadOp: first ? "clear" : "load",
+                    storeOp: "store",
                 },
             ],
             timestampWrites: state.timer?.next(),
@@ -1337,12 +1363,9 @@ export class WebGPUBackend implements RenderBackend {
         sprites.draw(pass);
         pass.end();
         device.queue.submit([encoder.finish()]);
+        if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
         sprites.discard();
-        // The sprites leave pixels on the canvas: the next 3D pass clears it whole
-        this.#canvasStale = true;
-        if (this.#ctx2d && this.#canvas && rect.close()) {
-            copyCanvasRect(this.#ctx2d, this.#canvas, rect.x, rect.y, rect.width, rect.height);
-        }
+        if (rect.close()) this.#passes.add(rect.x, rect.y, rect.width, rect.height, false);
     }
 
     /**
@@ -1352,7 +1375,7 @@ export class WebGPUBackend implements RenderBackend {
      * @internal
      */
     public async shadersSettled(): Promise<void> {
-        await this.#state?.pipelines.settled();
+        await this.#state?.compiler.settled();
     }
 
     /** Frees the device with every resource on it, and the internal canvas. */

@@ -205,6 +205,42 @@ describe("WebGPUBackend drawing", () => {
         expect(draw(9)).toEqual([8, 8, 2]);
     });
 
+    it("draws sprites with a canvas shader in batches of one material, plain once it fails", async () => {
+        const backend = await createBackend();
+        const shader = new BrioShader("shd_2d", {
+            domain: "canvas",
+            wgsl: {
+                fragment:
+                    "struct BrioParameters { uTint: vec3f };\nfn fragment(color: ptr<function, vec4f>) { BROKEN; }",
+            },
+        });
+        const one = new BrioMaterial("one", { shader, parameters: { uTint: "#ff0000" } });
+        const two = new BrioMaterial("two", { shader, parameters: { uTint: [0, 1, 0] } });
+        const images = [bitmap(8, 8), bitmap(8, 8)];
+        const draw = (): number[] => {
+            backend.beginSprites(0, 0, 320, 240, true, 2);
+            backend.drawSprite(spriteDraw(images[0], 0, 0, { material: one }));
+            backend.drawSprite(spriteDraw(images[0], 9, 0, { material: one }));
+            backend.drawSprite(spriteDraw(images[0], 18, 0, { material: two }));
+            backend.drawSprite(spriteDraw(images[1], 27, 0, { material: two }));
+            backend.drawSprite(spriteDraw(images[1], 36, 0));
+            backend.endSprites();
+            return must(gpu.devices[0].passes.at(-1)).draws.map((d) => d.instances);
+        };
+        expect(draw()).toEqual([2, 1, 1, 1]);
+        await backend.shadersSettled();
+        expect(reports).toEqual([]);
+
+        gpu.brokenCode = "BROKEN";
+        shader.wgsl = { fragment: `${must(shader.wgsl?.fragment)}\n` };
+        draw();
+        await backend.shadersSettled();
+        expect(draw()).toEqual([5]);
+        expect(reports).toHaveLength(1);
+        expect(reports[0]).toContain("BrioShader 'shd_2d' failed to compile");
+        expect(reports[0]).toContain("fragment hook, line 2: broken");
+    });
+
     it("keeps the pixels that queued sprites wait for when a canvas changes", async () => {
         const backend = await createBackend();
         const canvas = document.createElement("canvas");
@@ -323,6 +359,20 @@ describe("WebGPUBackend shaders", () => {
         expect(reports).toHaveLength(1);
         expect(reports[0]).toContain("count: i32");
         expect(pipelines()).toHaveLength(1);
+    });
+
+    it("draws without a shader of the other domain, and says so once", async () => {
+        const backend = await createBackend();
+        const shader = new BrioShader("shd_wrong", {
+            domain: "canvas",
+            wgsl: { fragment: "fn fragment(color: ptr<function, vec4f>) {}" },
+        });
+        const material = new BrioMaterial("a", { shader });
+        drawBox(backend, material);
+        drawBox(backend, material);
+        expect(pipelines().join()).not.toContain("fn fragment");
+        expect(reports).toHaveLength(1);
+        expect(reports[0]).toContain('needs "surface"');
     });
 
     it("hands a GLSL-only shader to onUnsupportedShader, or warns once without a handler", async () => {

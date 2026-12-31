@@ -6,6 +6,8 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - WebGPU backend (G-01 to G-04): the first tier of the cascade `WebGPU -> WebGL2 -> Canvas2D` (ADR 0001). It draws
@@ -32,18 +34,30 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Layer scaling** (part of T-02): `layer.scale` with `scaleOrigin`, `layer.zoomFactor` (how much the layer follows the
   camera zoom) and `layer.filter` (`"smooth"` or `"pixelated"`). `CameraScreenSpace2D.layer` converts coordinates of a
   scaled layer.
+- **Custom shaders on 2D objects** (T-01, third slice). `BrioShader` takes `domain: "canvas"`, with hooks for sprites:
+  `fragment(inout vec4 color)` and `vertex(inout vec2 position)`, and the built-ins `TIME`, `RESOLUTION`, `UV`,
+  `SCREEN_UV`, `SPRITE_SIZE` and `sampleSprite()`. `BrioObject2D.material` names the material, for sprites and texts, and
+  is part of copies, checkpoints and saves. Runs on WebGPU and WebGL2 (one GLSL and one WGSL variant); the 2D canvas
+  draws the plain sprite and warns once. For custom backends, `SpriteDraw.material` and the `time` argument of
+  `beginSprites()` are optional.
 - **Level of detail** (R-09): `BrioLOD` picks simpler meshes by size on screen, with hysteresis, for each object, for
   each group of instances of a `BrioInstancedMesh`, and for each camera. glTF nodes named `<name>_LOD0`, `<name>_LOD1`,
   ... load as one object with levels. `game.rendering.lod` has `enabled`, `bias` and `maxLevel`.
 - **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`, and
   `game.rendering.layerCullDistances`, a default cull distance per render layer. `renderStats` gains `objects3DTooFar`,
   `objects3DMasked` and `lodLevels`.
+- glTF files with `MSFT_lod` on their nodes (R-09): the levels become a `BrioLOD`, with `MSFT_screencoverage` as the
+  sizes they switch at. The extension is built in, so `BrioModel.registerExtension()` refuses that name.
 - **Sectors** (part of R-10): `game.sectors` and `scene.sectors` (`BrioSectors`) say which rooms can be seen from which;
   a camera skips the objects of the others (`object.sector`). The camera's sector comes from box and sphere volumes or
   from `camera.sector`, and `connect` / `disconnect` follow doors. `renderStats.objects3DHiddenBySector` counts what was
   skipped.
 - glTF materials load their `emissiveFactor` and `KHR_materials_emissive_strength` (part of R-03). A material with an
   emissive texture stays dark, as textures of that kind are not read yet. Canvas2D does not draw emissive light.
+- **Lights at scale** (part of R-12): up to 64 point and spot lights per view, up from 8. Each object is lit by the 8
+  strongest that reach it, and a scene with more than 64 gives each camera those that reach its view, with one warning
+  when it has to leave some out. For custom backends: `LightingEnvironment` holds up to 64 punctual lights, and
+  `SubmittedDraw` has the lights of the draw in `lightsLow` and `lightsHigh`.
 - Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade`, `3d-lod-forest` and `3d-sector-museum`, and a
   page that lists every example.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.
@@ -56,10 +70,14 @@ While the major version is `0`, minor releases may include breaking changes.
   for `renderBackend: "webgl2"`.
 - 2D games follow the same cascade and `renderBackend`: before, they always asked for WebGL2, so
   `renderBackend: "canvas2d"` had no effect on their sprites. Now it draws them on the 2D canvas.
-
 - **2D on the GPU** (T-01, second slice): one batch mixes up to 8 textures; tile map chunks, upright text and
   `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
   its camera moves instead of being cached again each frame.
+- **One GPU frame for 2D and 3D** (T-01, fourth slice): sprite runs, 3D passes and the `"ui"` layers of a frame share
+  one picture, which reaches the 2D canvas in a single copy. Before, each viewport and each scene had its own. Another
+  copy is needed only when something draws on the 2D canvas above them, such as a turned text or a debug outline.
+  `renderStats.composites` counts the copies. For custom backends: `endSprites()` no longer has to blend the run,
+  `present()` brings it to the canvas with the passes, in the order they were drawn.
 - Objects outside the view are culled on layers with a `scrollFactor` too.
 - `BrioInstancedMesh` keeps packed instances per camera. Two cameras over one set (a minimap, a split screen) used to
   pack and upload it again on every frame, even at rest. It costs one more copy of the instance data per camera.
@@ -727,7 +745,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/brio-js/core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/brio-js/core/releases/tag/v0.3.0

@@ -102,6 +102,28 @@ describe("asset ids and flags in the visual buffer (WP-07)", () => {
         expect(obj.spriteId).toBe(ids.idOf("spr_wp07_run"));
     });
 
+    it("2D objects keep their material in the slot, in copies and in their state", () => {
+        const world = new ECSWorld(4);
+        const obj = new BrioObject2D("obj", "spr_wp07");
+        obj.material = "mat_2d_a";
+        const v = bind2D(world, obj);
+        const visual = world.storage.visual;
+        expect(visual[v + VISUAL_MATERIAL_OFFSET]).toBe(ids.idOf("mat_2d_a"));
+        const state = obj.captureState();
+        world.clearAllDirty();
+        obj.material = "mat_2d_b";
+        expect(visual[v + VISUAL_MATERIAL_OFFSET]).toBe(ids.idOf("mat_2d_b"));
+        expect(world.storage.dirtyFlags[obj.entityId] & DirtyFlag.RENDER).not.toBe(0);
+        expect(BrioObject2D.clone(obj, "copy").material).toBe("mat_2d_b");
+        obj.restoreState(state);
+        expect(obj.material).toBe("mat_2d_a");
+        // States saved before materials existed on 2D objects
+        const { material: _material, ...old } = state;
+        obj.restoreState(old);
+        expect(obj.materialId).toBe(0);
+        expect(visual[v + VISUAL_MATERIAL_OFFSET]).toBe(0);
+    });
+
     it("a direct write to flip reaches the buffer and marks the transform dirty", () => {
         const world = new ECSWorld(4);
         const obj = new BrioObject2D("obj", "");

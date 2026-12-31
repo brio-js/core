@@ -382,6 +382,67 @@ export const SCENES = {
         },
     },
 
+    "hybrid-split4": {
+        description:
+            "2D and 3D split screen: 1,000 sprites in 2 quarter viewports, 200 cubes in the other 2, and a HUD over all (T-01)",
+        objects: 1_240,
+        async build(B) {
+            const game = createGame(B, "hybrid", this.objects + 16);
+            game.preload(() => [
+                new B.BrioSprite("spr_dot", square(16, "#f6c343")),
+                B.BrioMesh.createBox("mesh_box", 0.6, 0.6, 0.6),
+                new B.BrioMaterial("mat_box", { color: "#7aa2c8" }),
+            ]);
+            const moving = [];
+            game.load(() => {
+                const world = new B.BrioLayer({ name: "world", order: 1, policy: "dynamic" });
+                const hud = new B.BrioLayer({ name: "hud", order: 10, policy: "ui" });
+                const out = [world, hud, new B.BrioLight("sun", "directional")];
+                for (let c = 0; c < 2; c++) {
+                    const top = new B.BrioViewport(c * 0.5, 0, 0.5, 0.5);
+                    const bottom = new B.BrioViewport(c * 0.5, 0.5, 0.5, 0.5);
+                    const size = { x: WIDTH / 2, y: HEIGHT / 2 };
+                    out.push(new B.BrioCamera2D(`cam2d_${c}`, { x: c * 200, y: 0 }, size, top));
+                    out.push(
+                        new B.BrioCamera3D(`cam3d_${c}`, {
+                            position: { x: c ? 14 : -14, y: 10, z: 14 },
+                            target: { x: 0, y: 0, z: 0 },
+                            viewport: bottom,
+                            clearColor: "#101820",
+                        }),
+                    );
+                }
+                for (let i = 0; i < 1_000; i++) {
+                    const sprite = new B.BrioObject2D(`spr_${i}`, "spr_dot");
+                    sprite.transform.position = { x: (i * 37) % 840, y: (i * 53) % 360 };
+                    world.addObject(sprite);
+                    out.push(sprite);
+                    moving.push(sprite.transform.position);
+                }
+                for (let i = 0; i < 40; i++) {
+                    const icon = new B.BrioObject2D(`hud_${i}`, "spr_dot");
+                    icon.transform.position = { x: 8 + i * 31, y: 8 + (i % 2) * (HEIGHT - 32) };
+                    hud.addObject(icon);
+                    out.push(icon);
+                }
+                for (let i = 0; i < 200; i++) {
+                    const box = new B.BrioObject3D(`box_${i}`, "mesh_box", "mat_box");
+                    box.transform.position.x = (i % 15) - 7;
+                    box.transform.position.z = Math.floor(i / 15) - 7;
+                    out.push(box);
+                }
+                return out;
+            });
+            await game.ready();
+            return {
+                game,
+                tick() {
+                    for (const p of moving) p.x = (p.x + 1) % 840;
+                },
+            };
+        },
+    },
+
     "meshes-1k-split4": {
         description:
             "1,000 static lit cubes seen by 4 cameras in quarter viewports (one composite per frame instead of 4, R-01)",

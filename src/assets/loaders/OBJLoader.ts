@@ -48,6 +48,17 @@ export interface ParsedModelData {
     clips?: BrioAnimationClip[];
 }
 
+/** Coarser levels of detail of a `ParsedModelNode`. */
+export interface ParsedModelLevels {
+    /** Indices into `ParsedModelData.meshes`, one per level after the node's own mesh. */
+    meshes: number[];
+    /**
+     * Smallest size on screen of every level, the node's own first (`BrioLODLevel.screenSize`), when the file gives
+     * them.
+     */
+    screenSizes?: readonly number[];
+}
+
 /**
  * One node of a model's scene tree. Its local transform is `T * R * S`; a node with a `matrix` in the source
  * file is decomposed into that form (a mirroring matrix gets a negative x scale).
@@ -70,6 +81,8 @@ export interface ParsedModelNode {
      * identity transform, and its children hang from its source parent instead.
      */
     skin?: number;
+    /** Coarser levels of detail of a node that draws one mesh (glTF `MSFT_lod`). */
+    lod?: ParsedModelLevels;
     /** Whether the node is a joint of a skin. */
     joint: boolean;
     /** Index of the node in `ParsedModelData.skeleton`, when it is one of its bones. */

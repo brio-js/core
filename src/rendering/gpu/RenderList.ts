@@ -14,6 +14,9 @@ export interface RenderItem {
      * grouped by it, so a backend can merge consecutive items of one mesh into an instanced draw.
      */
     meshKey: number;
+    /** Lights of the item (`SubmittedDraw.lightsLow` and `lightsHigh`): they are the same within a merged run. */
+    lightsLow: number;
+    lightsHigh: number;
     /** View depth of the item (clip-space `w` of its origin): front-to-back for opaque, back-to-front otherwise. */
     depth: number;
 }
@@ -41,11 +44,17 @@ export function packStateKey(program: number, material: number): number {
 
 /**
  * Opaque: by state key (fewer program and material changes), then mesh (instancing, fewer vertex array changes),
- * then front-to-back (early depth rejection).
+ * then lights, then front-to-back (early depth rejection).
  */
 function compareOpaque(a: RenderItem, b: RenderItem): number {
     if (a.stateKey !== b.stateKey) return a.stateKey - b.stateKey;
-    return a.meshKey !== b.meshKey ? a.meshKey - b.meshKey : a.depth - b.depth;
+    if (a.meshKey !== b.meshKey) return a.meshKey - b.meshKey;
+    // Items without a mesh key do not merge, so their lights do not matter to the order
+    if (a.meshKey !== 0) {
+        if (a.lightsLow !== b.lightsLow) return a.lightsLow - b.lightsLow;
+        if (a.lightsHigh !== b.lightsHigh) return a.lightsHigh - b.lightsHigh;
+    }
+    return a.depth - b.depth;
 }
 
 /** Transparent: back-to-front, so blending composes correctly. */
@@ -63,7 +72,9 @@ function compareTransparent(a: RenderItem, b: RenderItem): number {
  * @internal
  * @example
  * ```ts
- * const list = new RenderList(() => ({ stateKey: 0, meshKey: 0, depth: 0, mesh: undefined }));
+ * const list = new RenderList(() => ({
+ *     stateKey: 0, meshKey: 0, lightsLow: -1, lightsHigh: 0, depth: 0, mesh: undefined,
+ * }));
  * list.reset();
  * const item = list.next();
  * item.mesh = mesh;
@@ -153,7 +164,7 @@ export class RenderList<T extends RenderItem> {
         else this.#opaque[this.#opaqueCount++] = item;
     }
 
-    /** Sorts both lists: opaque by state key, mesh, then front-to-back; transparent back-to-front. */
+    /** Sorts both lists: opaque by state key, mesh, lights, then front-to-back; transparent back-to-front. */
     public sort(): void {
         sortInPlace(this.#opaque, this.#opaqueCount, compareOpaque, this.#scratch);
         sortInPlace(this.#transparent, this.#transparentCount, compareTransparent, this.#scratch);

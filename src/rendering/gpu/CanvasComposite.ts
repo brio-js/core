@@ -1,23 +1,5 @@
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
-/**
- * Copies `source` over `ctx` pixel by pixel in one rectangle, ignoring the transform and styles of the context.
- *
- * @internal
- */
-export function copyCanvasRect(
-    ctx: Context2D,
-    source: CanvasImageSource,
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-): void {
-    beginCopy(ctx);
-    ctx.drawImage(source, x, y, width, height, x, y, width, height);
-    ctx.restore();
-}
-
 function beginCopy(ctx: Context2D): void {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -27,9 +9,9 @@ function beginCopy(ctx: Context2D): void {
 }
 
 /**
- * The passes a GPU backend drew into its private canvas since the last `present()`: the union of their rectangles,
- * copied onto the 2D canvas in one `drawImage()`, and the rectangles whose 2D content is erased first (passes without
- * an opaque clear color). The space between viewports must be transparent on the private canvas, so the single copy
+ * The 3D passes and sprite runs a GPU backend drew into its private canvas since the last `present()`: the union of
+ * their rectangles, copied onto the 2D canvas in one `drawImage()`, and the rectangles whose 2D content is erased first
+ * (passes without an opaque clear color). The space between viewports must be transparent on the private canvas, so the single copy
  * leaves the 2D content there as it was.
  *
  * @internal
@@ -43,6 +25,13 @@ export class CanvasComposite {
     /** Rectangles to erase, four numbers each. */
     readonly #erase: number[] = [];
     #eraseCount: number = 0;
+
+    /** Forgets the added passes without copying them. */
+    public discard(): void {
+        this.#right = -1;
+        this.#bottom = -1;
+        this.#eraseCount = 0;
+    }
 
     /** Adds the rectangle of an ended pass, and to the erased ones when `erase` is set. */
     public add(x: number, y: number, width: number, height: number, erase: boolean): void {
@@ -91,9 +80,7 @@ export class CanvasComposite {
             ctx.drawImage(source, x, y, w, h, x, y, w, h);
             ctx.restore();
         }
-        this.#right = -1;
-        this.#bottom = -1;
-        this.#eraseCount = 0;
+        this.discard();
         return any;
     }
 }

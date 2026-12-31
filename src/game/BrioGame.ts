@@ -833,6 +833,7 @@ export class BrioGame {
             this.#gameLastFPS,
         );
         this.#compositor = new BrioCompositor(this.#renderer);
+        this.#compositor.configure2D(undefined, this.#assets.materials);
         this.#updater = new BrioUpdater(this.#assets, this.#renderer, this.#console);
 
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));

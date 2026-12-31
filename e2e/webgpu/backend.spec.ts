@@ -401,6 +401,7 @@ test.describe("passes and render targets", () => {
                 });
                 h.backend.endSprites();
             }
+            h.backend.present();
             for (let i = 0; i < 16; i++) out.push(h.pixel(i * 4 + 1, 4));
             h.pass({ clearColor: "#0000ff", viewport: { x: 0.5, y: 0.5, width: 0.5, height: 0.5 } });
             h.backend.present();

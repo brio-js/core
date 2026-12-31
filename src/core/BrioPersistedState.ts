@@ -44,6 +44,8 @@ export interface PersistedObject2D {
     entityId: number;
     layer?: string;
     sprite: string;
+    /** Name of the material, when the object has one. */
+    material?: string;
     flipX: boolean;
     flipY: boolean;
     /** Name of the parent object, if any. */
@@ -173,6 +175,7 @@ export function persistWorld(world: CapturedWorld, sections: Uint8Array[]): Pers
                 entityId,
                 ...(layer ? { layer: layer.name } : {}),
                 sprite: state.sprite,
+                ...(state.material ? { material: state.material } : {}),
                 flipX: state.flipX,
                 flipY: state.flipY,
                 ...(parent !== undefined ? { parent } : {}),
@@ -326,6 +329,10 @@ export function resolveWorld(
                 layer,
                 state: {
                     sprite: text(entry.sprite, `the sprite of '${object.name}'`),
+                    material:
+                        entry.material === undefined
+                            ? ""
+                            : text(entry.material, `the material of '${object.name}'`),
                     flipX: entry.flipX === true,
                     flipY: entry.flipY === true,
                     parent,
