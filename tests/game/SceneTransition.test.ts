@@ -52,6 +52,8 @@ async function frames(game: BrioGame, count: number): Promise<void> {
 beforeEach(() => {
     stubCanvasContext(() => createRecordingContext().ctx);
     vi.spyOn(BrioConsole.prototype, "out").mockImplementation(() => undefined);
+    // Only `game.step()` runs frames: one of the browser in between would move a transition further
+    vi.stubGlobal("requestAnimationFrame", () => 0);
     vi.stubGlobal(
         "fetch",
         () =>
