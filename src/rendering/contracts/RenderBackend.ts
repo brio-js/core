@@ -214,6 +214,16 @@ export interface RenderBackendStats {
     readonly instancedDraws?: number;
 }
 
+/** GPU copies a backend holds (`RenderBackend.memory`, `game.renderStats.memory`). */
+export interface RenderMemory {
+    /** Meshes with buffers on the GPU. */
+    readonly geometries: number;
+    /** Textures on the GPU: images of materials and sprites, and the attachments of render targets. */
+    readonly textures: number;
+    /** Estimated size of all of them, in bytes. */
+    readonly bytes: number;
+}
+
 /**
  * One 3D pass: where it draws, how it clears, the camera matrix shared by every draw of the pass, and the camera
  * values of the pass (`RenderBackend.beginPass()`). The object is reused by the caller; copy what you keep.
@@ -313,6 +323,9 @@ export interface RenderBackend {
     /** Counters of the last ended pass. */
     readonly stats: RenderBackendStats;
 
+    /** Optional: what the backend holds on the GPU now. Canvases and buffers of its own are not counted. */
+    readonly memory?: RenderMemory;
+
     /**
      * Optional: whether the backend merges consecutive opaque draws that share mesh, material and program into
      * instanced draws (R-08). It changes the number of draw calls, never the image. Set by `BrioGame` from
@@ -334,6 +347,14 @@ export interface RenderBackend {
      * @param resource Mesh, texture, render target or instance data whose GPU copy is released
      */
     release?(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void;
+
+    /**
+     * Optional (`capabilities.sprites2D`): frees the GPU copy of an image drawn by `drawSprite()`, uploaded
+     * again if drawn later. Without it, the copy goes when the image is garbage-collected.
+     *
+     * @param image Image whose GPU copy is released
+     */
+    releaseImage?(image: SpriteImage): void;
 
     /**
      * Optional (`capabilities.sprites2D`): starts a run of 2D sprites inside a rectangle of the canvas, in canvas

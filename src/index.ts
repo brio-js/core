@@ -71,6 +71,7 @@ import {
 } from "./ui/BrioVirtualControls";
 import { BrioVirtualInput as VirtualInput } from "./input/BrioVirtualInput";
 import { BrioDialogue as Dialogue } from "./ui/BrioDialogue";
+import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
 import { BrioTextReveal as TextReveal } from "./ui/BrioTextReveal";
 import { parseTextMarkup } from "./ui/BrioTextMarkup";
 import { BrioRandom as Random } from "./math/BrioRandom";
@@ -436,8 +437,20 @@ export type {
     SpriteDraw,
     SpriteImage,
     UpscaleFilter,
+    RenderMemory,
 } from "./rendering/contracts/RenderBackend";
 export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
+export type {
+    BrioAssetCacheMode,
+    BrioAssetErrorPolicy,
+    BrioAssetKind,
+    BrioLoadingEvent,
+    BrioLoadingItem,
+    BrioLoadingListener,
+    BrioLoadingStatus,
+    BrioLoadOptions,
+} from "./game/BrioLoadingTracker";
+export type { AssetFetch, AssetFiles } from "./assets/assetFetch";
 export type { SubmittedDraw, SubmittedInstances } from "./rendering/gpu/RenderSubmission";
 export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBatch";
 export type {
@@ -543,6 +556,7 @@ export {
     VirtualStick as BrioVirtualStick,
     VirtualButton as BrioVirtualButton,
     VirtualInput as BrioVirtualInput,
+    LoadingTracker as BrioLoadingTracker,
     Dialogue as BrioDialogue,
     TextReveal as BrioTextReveal,
     parseTextMarkup,
@@ -662,6 +676,7 @@ const Brio = {
     VirtualStick,
     VirtualButton,
     VirtualInput,
+    LoadingTracker,
     Dialogue,
     TextReveal,
     parseTextMarkup,

@@ -1,5 +1,11 @@
 import { Vec2 } from "../math/index";
 import { create } from "../math/vec2";
+import { BrioTexture, TextureRegistry } from "./BrioTexture";
+
+/** The shared image of `src`; a sprite without one gets its own, which stays empty. */
+function textureOf(src: string): BrioTexture {
+    return src ? TextureRegistry.acquire(src) : new BrioTexture("");
+}
 
 /**
  * Supported image asset formats for `BrioSprite`.
@@ -60,8 +66,8 @@ export interface SpriteSourceRect {
 export class BrioSprite {
     /** Unique identifier of the sprite asset. */
     #name: string;
-    /** Underlying `HTMLImageElement` holding the decoded image data. */
-    #element: HTMLImageElement;
+    /** Image, shared with every sprite, sheet and atlas of the same `src`. */
+    #texture: BrioTexture;
     /** Source URI of the sprite image. */
     #src: string;
     /** Indicates whether this instance was cloned from another `BrioSprite`. */
@@ -94,8 +100,7 @@ export class BrioSprite {
         this.#src = src;
         if (sourceRect) this.sourceRect = sourceRect;
 
-        this.#element = new Image();
-        this.#element.src = this.#src;
+        this.#texture = textureOf(src);
     }
 
     /**
@@ -103,7 +108,7 @@ export class BrioSprite {
      */
 
     /**
-     * Returns the underlying `HTMLImageElement` of this `BrioSprite`.
+     * Returns the underlying `HTMLImageElement` of this `BrioSprite`, shared by every sprite of the same `src`.
      *
      * @example
      * ```ts
@@ -112,7 +117,35 @@ export class BrioSprite {
      * ```
      */
     public get element(): HTMLImageElement {
-        return this.#element;
+        return this.#texture.element;
+    }
+
+    /**
+     * Image of the sprite, shared through `TextureRegistry`.
+     *
+     * @internal
+     */
+    public get texture(): BrioTexture {
+        return this.#texture;
+    }
+
+    /**
+     * Reads the size of the loaded image.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public measure(): void {
+        this.#size = create(this.element.width, this.element.height);
+    }
+
+    /**
+     * Takes the image of `other`, already loaded from the same file.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public shareFrom(other: BrioSprite): void {
+        this.#texture = other.#texture;
+        this.measure();
     }
 
     /**
@@ -130,7 +163,7 @@ export class BrioSprite {
 
     /**
      * Source URI of this `BrioSprite`.
-     * Updating `src` also updates the underlying `HTMLImageElement.src`.
+     * Updating `src` also changes `element` to the image of the new URL.
      *
      * @example
      * ```ts
@@ -144,7 +177,7 @@ export class BrioSprite {
 
     public set src(value: string) {
         this.#src = value;
-        this.#element.src = value;
+        this.#texture = textureOf(value);
     }
 
     /**

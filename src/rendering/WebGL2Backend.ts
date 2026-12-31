@@ -18,6 +18,8 @@ import {
     type RasterPlaneDraw,
     type SpriteDraw,
     type UpscaleFilter,
+    type RenderMemory,
+    type SpriteImage,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -57,6 +59,7 @@ import {
     type RenderSubmission,
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
+import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
@@ -1034,7 +1037,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #colorScratch = new Float32Array(4);
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
-    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color));
+    readonly #memory = new GpuMemory();
+    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
     readonly #planes = new WebGL2PlaneRenderer();
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
@@ -1501,6 +1505,20 @@ export class WebGL2Backend implements RenderBackend {
         else this.releaseTexture(resource);
     }
 
+    /**
+     * Frees the GPU copy of the image of a 2D sprite (it is uploaded again if drawn later).
+     *
+     * @param image Image whose texture is released
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#sprites.release(image);
+    }
+
+    /** What the backend holds on the GPU now. */
+    public get memory(): RenderMemory {
+        return this.#memory;
+    }
+
     /** Frees the framebuffer and attachments allocated for `target`. */
     #releaseRenderTarget(target: BrioRenderTarget): void {
         const gpu = this.#renderTargets.get(target);
@@ -1521,6 +1539,7 @@ export class WebGL2Backend implements RenderBackend {
         const textures = gpu.depth ? [...gpu.colors, gpu.depth] : gpu.colors;
         for (const texture of textures) {
             removeItem(this.#ownedTextures, texture);
+            this.#memory.remove("textures", texture);
             if (live) gl.deleteTexture(texture);
             if (this.#boundTexture0 === texture) this.#boundTexture0 = undefined;
             if (this.#boundTexture1 === texture) this.#boundTexture1 = undefined;
@@ -1582,6 +1601,11 @@ export class WebGL2Backend implements RenderBackend {
                 texture,
                 0,
             );
+            this.#memory.set(
+                "textures",
+                texture,
+                textureBytes(width, height, false, target.colors[i] === "rgba16f" ? 8 : 4),
+            );
             colors.push(texture);
             drawBuffers.push(gl.COLOR_ATTACHMENT0 + i);
         }
@@ -1591,6 +1615,7 @@ export class WebGL2Backend implements RenderBackend {
             this.#ownedTextures.push(depth);
             this.#bindTexture(gl, 0, depth);
             gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+            this.#memory.set("textures", depth, textureBytes(width, height, false));
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1981,6 +2006,7 @@ export class WebGL2Backend implements RenderBackend {
         const geometry = this.#geometries.get(mesh);
         if (!geometry) return;
         this.#geometries.delete(mesh);
+        this.#memory.remove("geometries", geometry);
         const gl = this.#gl;
         const buffers = geometry.wireBuffer
             ? [...geometry.buffers, geometry.wireBuffer]
@@ -2008,6 +2034,7 @@ export class WebGL2Backend implements RenderBackend {
         if (!handle) return;
         this.#textures.delete(texture);
         removeItem(this.#ownedTextures, handle);
+        this.#memory.remove("textures", handle);
         if (this.#gl && !this.#contextLost) this.#gl.deleteTexture(handle);
         // A deleted texture no longer counts as bound: the next draw binds again
         if (this.#boundTexture0 === handle) this.#boundTexture0 = undefined;
@@ -2108,6 +2135,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#gpuTime = undefined;
         this.#geometries = new WeakMap();
         this.#textures = new WeakMap();
+        this.#memory.clear();
         this.#ownedBuffers = [];
         this.#ownedVaos = [];
         this.#ownedTextures = [];
@@ -2699,6 +2727,7 @@ export class WebGL2Backend implements RenderBackend {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
 
@@ -2770,6 +2799,7 @@ export class WebGL2Backend implements RenderBackend {
         geometry.wireVao = vao;
         geometry.wireBuffer = lineBuffer;
         geometry.wireCount = lines.length;
+        this.#memory.set("geometries", geometry, geometryBytes(mesh) + lines.byteLength);
         return vao;
     }
 
@@ -2821,6 +2851,7 @@ export class WebGL2Backend implements RenderBackend {
             );
         }
         this.#textures.set(texture, handle);
+        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, !nearest));
         return handle;
     }
 

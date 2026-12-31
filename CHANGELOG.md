@@ -27,6 +27,14 @@ While the major version is `0`, minor releases may include breaking changes.
   pixels, and `camera2D.pixelSnap` draws the view and its objects at whole canvas pixels.
 - `game.useFullScreen(mode, element)` follows the size of an element instead of the window.
 - `renderStats.renderScale3D`.
+- **Loading that can be followed and survives errors** (C-01): `game.loading` lists what is loading with its bytes, tries and
+  errors, `ratio` and `on("start" | "progress" | "end" | "error")`. `retries` and `retryDelay` try again after a network
+  failure, `onError = "placeholder"` goes on with a magenta image or box, or with silence, and `urlModifier` changes the
+  URL of every file. `game.preload()` and `scene.preload()` take `cache`, `onError` and `retries` for one load.
+- `game.loadAssets(assets, { owner })` loads assets while the game runs, and `game.releaseAssets(owner)` frees those that
+  nobody else asked for.
+- `renderStats.memory`: geometries, textures and estimated bytes on the GPU. Backends report it in `memory` and free the
+  images of 2D sprites with `releaseImage()`.
 - **Models written as glTF** (A-10): `await model.toGLB()` gives the bytes of a `.glb` file with the nodes, meshes, materials
   and textures, skins, clips, lights and levels of detail of a model. Loading it gives the same data, with the events,
   `loop` and `duration` of clips too.
@@ -39,8 +47,19 @@ While the major version is `0`, minor releases may include breaking changes.
 - `animator.postPose()` functions also receive the seconds since their last call.
 - Example `3d-uneven-steps`: a robot whose feet land on blocks of different heights and slopes.
 
+### Changed
+
+- An asset preloaded again under the same name from the same file is not loaded again: the loaded one is used (`cache:
+  "reuse"`). Pass `cache: "ignore"` for the behavior of 0.6.
+- `BrioSprite`s of one `src` share their image, with sprite sheets and atlases too, so the GPU keeps one copy. Setting
+  `sprite.src` now gives the sprite another `element` instead of changing the shared one.
+
 ### Fixed
 
+- Unloading a sprite, sheet or atlas left the GPU copy that 2D sprites draw with until the browser collected the image.
+- Removing a scene left on the GPU an asset hidden by another one of the same name, and removing the scene of the visible one
+  took the name from the scene that still used it.
+- A preload with two broken assets reported an unhandled rejection for the second one.
 - A character body with a sphere or circle collider climbs ledges within `stepHeight`. Its round foot met the edge at a slant
   and took it for a wall.
 - Sorting 3D objects by depth made garbage for every comparison.

@@ -1,3 +1,4 @@
+import type { AssetFetch } from "../assetFetch";
 import { BrioMesh } from "../BrioMesh";
 import { applyModelExtensions, applyModelExtensionsSync } from "./extensions";
 import { BrioMaterial } from "../BrioMaterial";
@@ -191,6 +192,8 @@ export interface GLTFLoadOptions {
      * baked copy per node; copies after the first are named `<mesh>#<n>`.
      */
     bake?: boolean;
+    /** How the files of the model are fetched by `load()` (defaults to `fetch()`). */
+    fetch?: AssetFetch;
 }
 
 /**
@@ -276,6 +279,7 @@ export function resolveGLTFBuffers(
  *
  * @param json Decoded glTF JSON root
  * @param baseUrl Directory of the model file, prefixed to relative buffer URIs
+ * @param fetchFile How the files are fetched (defaults to `fetch()`)
  * @returns Fetched buffers indexed like `json.buffers` (`undefined` for embedded or URI-less buffers)
  * @example
  * ```ts
@@ -285,12 +289,13 @@ export function resolveGLTFBuffers(
 export async function fetchGLTFExternalBuffers(
     json: unknown,
     baseUrl: string,
+    fetchFile?: AssetFetch,
 ): Promise<(ArrayBuffer | undefined)[]> {
     const declared = declaredBuffers(json);
     return Promise.all(
         declared.map((buf) =>
             typeof buf?.uri === "string" && !buf.uri.startsWith("data:")
-                ? fetchLimited(`${baseUrl}${buf.uri}`, "glTF buffer")
+                ? fetchLimited(`${baseUrl}${buf.uri}`, "glTF buffer", fetchFile)
                 : undefined,
         ),
     );
@@ -1607,6 +1612,7 @@ export class GLBLoader {
     public static async decodeTextures(
         data: ParsedModelData,
         baseUrl: string = "",
+        fetchFile?: AssetFetch,
     ): Promise<string[]> {
         const pending = data.pendingTextures ?? [];
         if (
@@ -1623,7 +1629,9 @@ export class GLBLoader {
             try {
                 const bytes =
                     item.bytes ??
-                    new Uint8Array(await fetchLimited(`${baseUrl}${item.uri}`, "texture"));
+                    new Uint8Array(
+                        await fetchLimited(`${baseUrl}${item.uri}`, "texture", fetchFile),
+                    );
                 // A tiny compressed image can declare a huge size: check the header before decoding
                 const size = readImageDimensions(bytes);
                 const maxSize = getModelLoaderLimits().maxImageDimension;
@@ -1671,7 +1679,7 @@ export class GLBLoader {
         modelName?: string,
         options: GLTFLoadOptions = {},
     ): Promise<ParsedModelData> {
-        const buffer = await fetchLimited(url, "GLB asset");
+        const buffer = await fetchLimited(url, "GLB asset", options.fetch);
         const resolvedName =
             modelName ??
             url
@@ -1681,11 +1689,11 @@ export class GLBLoader {
             "model";
         const baseUrl = url.substring(0, url.lastIndexOf("/") + 1);
         const { json, bin } = GLBLoader.#readContainer(buffer);
-        const external = await fetchGLTFExternalBuffers(json, baseUrl);
+        const external = await fetchGLTFExternalBuffers(json, baseUrl, options.fetch);
         const buffers = GLBLoader.#buffersFor(json, bin, external);
         await applyModelExtensions(json, buffers);
         const data = GLBLoader.extractModelData(json, buffers, resolvedName, options);
-        const failures = await GLBLoader.decodeTextures(data, baseUrl);
+        const failures = await GLBLoader.decodeTextures(data, baseUrl, options.fetch);
         data.warnings = [...(data.warnings ?? []), ...failures];
         return data;
     }

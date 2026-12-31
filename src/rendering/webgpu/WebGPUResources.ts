@@ -7,6 +7,7 @@ import {
     type BrioRenderTarget,
     type RenderTargetColorFormat,
 } from "../BrioRenderTarget";
+import { geometryBytes, GpuMemory, textureBytes } from "../gpu/GpuMemory";
 import { wireframeIndices } from "../gpu/InstancePacking";
 import { INSTANCE_FLOATS, type SubmittedInstances } from "../gpu/RenderSubmission";
 import { MIPMAP_WGSL } from "./WebGPUShaders";
@@ -74,6 +75,8 @@ export class WebGPUResources {
     /** A 1x1 white image, for materials without a texture. */
     public readonly white: GpuImage;
     readonly #device: GPUDevice;
+    /** What is on the GPU, for `RenderBackend.memory`. */
+    public readonly memory = new GpuMemory();
     readonly #geometries = new WeakMap<BrioMesh, GpuGeometry>();
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
     readonly #instances = new WeakMap<SubmittedInstances, GpuInstances>();
@@ -161,6 +164,7 @@ export class WebGPUResources {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
 
@@ -170,6 +174,7 @@ export class WebGPUResources {
         const lines = wireframeIndices(mesh.indices);
         geometry.wire = this.#buffer(lines, GPUBufferUsage.INDEX);
         geometry.wireCount = lines.length;
+        this.memory.set("geometries", geometry, geometryBytes(mesh) + lines.byteLength);
     }
 
     #buffer(data: Float32Array | Uint16Array | Uint32Array, usage: GPUBufferUsageFlags): GPUBuffer {
@@ -258,6 +263,7 @@ export class WebGPUResources {
             ),
         );
         this.#textures.set(texture, image);
+        this.memory.set("textures", copy, textureBytes(width, height, smooth));
         return image;
     }
 
@@ -392,6 +398,15 @@ export class WebGPUResources {
             ? this.#device.createTexture({ size: [width, height], format: DEPTH_FORMAT, usage })
             : undefined;
         const copy = { version, colors, depth, depthView: depth?.createView() };
+        colors.forEach((image, i) => {
+            const pixelBytes = target.colors[i] === "rgba16f" ? 8 : 4;
+            this.memory.set(
+                "textures",
+                image.texture,
+                textureBytes(width, height, false, pixelBytes),
+            );
+        });
+        if (depth) this.memory.set("textures", depth, textureBytes(width, height, false));
         this.#targets.set(target, copy);
         return copy;
     }
@@ -401,8 +416,8 @@ export class WebGPUResources {
         // Duck-typed, so resources from another copy of the module are still recognized: only meshes have indices
         if (isRenderTarget(resource)) {
             const target = this.#targets.get(resource);
-            for (const image of target?.colors ?? []) image.texture.destroy();
-            target?.depth?.destroy();
+            for (const image of target?.colors ?? []) this.#destroy(image.texture);
+            if (target?.depth) this.#destroy(target.depth);
             this.#targets.delete(resource);
         } else if ("mirroredStart" in resource) {
             const copy = this.#instances.get(resource);
@@ -418,10 +433,17 @@ export class WebGPUResources {
             geometry?.weights?.destroy();
             geometry?.index.destroy();
             geometry?.wire?.destroy();
+            if (geometry) this.memory.remove("geometries", geometry);
             this.#geometries.delete(resource);
         } else {
-            this.#textures.get(resource)?.texture.destroy();
+            const image = this.#textures.get(resource);
+            if (image) this.#destroy(image.texture);
             this.#textures.delete(resource);
         }
+    }
+
+    #destroy(texture: GPUTexture): void {
+        texture.destroy();
+        this.memory.remove("textures", texture);
     }
 }

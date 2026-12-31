@@ -60,6 +60,14 @@ _Avoid_: Coordinates3D, Placement3D
 The loop that computes the world matrix of every 3D transform bound to a storage, parents before children, into `storage.worldMatrix3D`. It runs once per drawn frame, before the 3D passes; between passes, `transform.worldMatrix` stays exact on its own.
 _Avoid_: Scene Graph Update, Transform Sync
 
+**Asset Owner**:
+Whoever asked for an asset: the game, a scene, or an object given to `game.loadAssets()`. An asset is freed when its last owner releases it.
+_Avoid_: Asset User, Reference Holder
+
+**Placeholder**:
+What an asset shows or plays when its file cannot be loaded and the error policy is `"placeholder"`: magenta squares, a magenta box or silence.
+_Avoid_: Fallback Asset, Dummy
+
 **Asset Id**:
 The small integer that `BrioAssetIdTable.shared` assigns to an asset name (sprite, mesh, material), stored in an entity's `visual` slot and used by the render path to find the asset without a string lookup. `0` means none.
 _Avoid_: Asset Handle, Asset Index

@@ -18,6 +18,8 @@ import type {
     RasterPlaneDraw,
     SpriteDraw,
     UpscaleFilter,
+    RenderMemory,
+    SpriteImage,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -114,6 +116,8 @@ const WEBGPU_CAPABILITIES: RenderCapabilities = Object.freeze({
 
 /** Uncaptured GPU errors reported per device: an error that repeats every frame must not flood the console. */
 const MAX_REPORTED_ERRORS = 8;
+/** `memory` before the device exists and after it is gone. */
+const NO_MEMORY: RenderMemory = Object.freeze({ geometries: 0, textures: 0, bytes: 0 });
 /** Presented frames after which a device counts as healthy again. */
 const HEALTHY_FRAMES = 120;
 /** Losses in a row, without `HEALTHY_FRAMES` between them, after which the backend gives up. */
@@ -1349,6 +1353,20 @@ export class WebGPUBackend implements RenderBackend {
      */
     public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
         this.#state?.resources.release(resource);
+    }
+
+    /**
+     * Frees the GPU copy of the image of a 2D sprite (it is uploaded again if drawn later).
+     *
+     * @param image Image whose texture is released
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#state?.sprites.release(image);
+    }
+
+    /** What the backend holds on the GPU now. */
+    public get memory(): RenderMemory {
+        return this.#state?.resources.memory ?? NO_MEMORY;
     }
 
     /** Starts measuring the GPU time of the following passes. */

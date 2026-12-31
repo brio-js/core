@@ -217,7 +217,7 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | **Lifecycle** | `preload()` loads assets asynchronously, `load()` creates the initial content, and `update()` runs every frame. `fixedUpdate()` runs simulation at a fixed rate (`fixedTimestep`, with optional render `interpolate`). |
 | **Presets** | `dimension: "2d"` (no 3D memory), `"3d"`, or `"hybrid"` (2D layers and 3D passes in one frame; `camera.layerOrder` sets who is above). |
 | **Scenes** | `new BrioScene(name).preload(...).load(...)`, then `game.addScene()` / `game.setScene()`. `scene.restart()` returns to the state right after `load()`. |
-| **Assets** | `game.onLoadProgress()` drives loading bars; `game.unloadAsset()` and `game.removeScene()` free memory, scenes keep only what another owner still uses. |
+| **Assets** | `game.onLoadProgress()` drives loading bars; `game.unloadAsset()` and `game.removeScene()` free memory, scenes keep only what another owner still uses. In the next release, `game.loading` follows every file with retries, placeholders and URL changes, and `game.loadAssets()` / `game.releaseAssets(owner)` load and free assets while the game runs. |
 
 </details>
 

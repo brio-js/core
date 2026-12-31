@@ -30,6 +30,7 @@ import {
     SHADOW_CAST,
     SHADOW_RECEIVE,
     type SpriteDraw,
+    type SpriteImage,
     type UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
@@ -191,6 +192,8 @@ export interface CompositorStats {
     rasterPlanes: number;
     /** Lowest render scale of the 3D passes of the last frame (`1` for full resolution). */
     renderScale3D: number;
+    /** What the renderers held on the GPU at the end of the last frame (zeros on the 2D canvas). */
+    readonly memory: { geometries: number; textures: number; bytes: number };
 }
 
 /**
@@ -382,6 +385,7 @@ export class BrioCompositor {
         rasterPlanes: 0,
         renderScale3D: 1,
         composites: 0,
+        memory: { geometries: 0, textures: 0, bytes: 0 },
     };
     /** Material drawn in place of every 3D material by the `wireframe3D` debug view. */
     #wireframeMaterial: BrioMaterial | undefined;
@@ -582,6 +586,16 @@ export class BrioCompositor {
         );
     }
 
+    /**
+     * Frees the GPU copy of the image of 2D sprites.
+     *
+     * @internal
+     * @param image Image nothing loaded shows any more
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#backend2D?.releaseImage?.(image);
+    }
+
     /** Whether sprites draw through the GPU 2D renderer (`configure2D()` got a backend with `sprites2D`). */
     public get gpuSprites(): boolean {
         return this.#backend2D !== undefined;
@@ -647,6 +661,7 @@ export class BrioCompositor {
             if (!done) this.#abandonFrame(ctx);
             this.#present();
         }
+        this.#readMemory();
 
         for (let s = 0; s < sources.length; s++) {
             const layers = sources[s].layers.list;
@@ -655,6 +670,16 @@ export class BrioCompositor {
             }
             sources[s].world.clearAllDirty();
         }
+    }
+
+    #readMemory(): void {
+        const total = this.#stats.memory;
+        const in3D = this.#backend3D?.memory;
+        // One backend usually draws both
+        const in2D = this.#backend2D === this.#backend3D ? undefined : this.#backend2D?.memory;
+        total.geometries = (in3D?.geometries ?? 0) + (in2D?.geometries ?? 0);
+        total.textures = (in3D?.textures ?? 0) + (in2D?.textures ?? 0);
+        total.bytes = (in3D?.bytes ?? 0) + (in2D?.bytes ?? 0);
     }
 
     /** Draws every source back to front, then the `ui` layers of all of them. */

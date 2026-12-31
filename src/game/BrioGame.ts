@@ -42,8 +42,10 @@ import { BrioDebugger } from "../debugging/BrioDebugger";
 import { drawStatsOverlay, statsOverlayLines } from "../debugging/BrioStatsOverlay";
 import { BrioCanvasBackground, CanvasBackground } from "./BrioCanvasBackground";
 import { BrioUpdater } from "./BrioUpdater";
+import { AssetLibrary } from "./AssetLibrary";
 import { BrioAssetManager } from "./BrioAssetManager";
-import { BrioVec2, create } from "../math/vec2";
+import { BrioLoadingTracker, type BrioLoadOptions } from "./BrioLoadingTracker";
+import { BrioVec2 } from "../math/vec2";
 import { BrioRandom, BrioRandomSeed } from "../math/BrioRandom";
 import { BrioAtlas } from "../assets/BrioAtlas";
 import { BrioSpriteSheet } from "../assets/BrioSpriteSheet";
@@ -612,8 +614,22 @@ export class BrioGame {
     #updater: BrioUpdater;
     #assets: BrioAssetManager = new BrioAssetManager();
     #assetAccess?: AssetLoaderParam;
-    /** Who requested each preloaded asset (the game itself or scenes); assets nobody owns any more are unloaded. */
-    readonly #assetOwners = new Map<PreloadAsset, Set<BrioGame | BrioScene>>();
+    /**
+     * What the game is loading, with progress and errors, and the defaults of every load: retries, placeholders, URL
+     * changes and what to do with an asset already loaded.
+     */
+    public readonly loading: BrioLoadingTracker = new BrioLoadingTracker();
+    /** Loads assets, remembers who asked for each one and frees those nobody needs. */
+    readonly #library = new AssetLibrary(this.#assets, this.loading, {
+        releaseMesh: (mesh) => {
+            const backend = this.#backend3D;
+            if (backend?.release) backend.release(mesh);
+            else backend?.releaseMesh?.(mesh);
+        },
+        releaseTexture: (texture) => this.#releaseTexture(texture),
+        releaseSprite: (sprite, imageInUse) => this.#compositor.releaseSprite(sprite, imageInUse),
+        log: (level, message) => this.#console.out(level, message),
+    });
     readonly #progressListeners: Array<(progress: LoadProgress) => void> = [];
     /** Lights of the game-level 3D passes. */
     #lights = new BrioRegistry<BrioLight>();
@@ -1692,6 +1708,7 @@ export class BrioGame {
      * to load, the lifecycle enters `GameState.ERROR` with an `Error` naming the asset; `ready()` rejects with it.
      *
      * @param callbackFn Function returning the assets to preload (may be empty)
+     * @param options How to load them, over the defaults of `game.loading`
      * @returns This `BrioGame` instance for method chaining
      * @example
      * ```ts
@@ -1702,12 +1719,12 @@ export class BrioGame {
      * });
      * ```
      */
-    public preload(callbackFn: () => Array<PreloadAsset>): this {
+    public preload(callbackFn: () => Array<PreloadAsset>, options: BrioLoadOptions = {}): this {
         this.#chainLifecycle(async () => {
             this.#currentState = GameState.PRELOAD;
 
             const assets = callbackFn() ?? [];
-            if (assets.length > 0) await this.#preloadAssets(assets, this);
+            if (assets.length > 0) await this.#preloadAssets(assets, this, options);
 
             this.#console.out("info", "Preload step complete!");
         });
@@ -1716,148 +1733,68 @@ export class BrioGame {
     }
 
     /**
-     * Loads `assets` into the shared registries (used by `preload()` and by `BrioScene.preload()`), recording
-     * `owner` so `removeScene()` can unload what no other owner still uses.
+     * Loads assets while the game runs, for a boss room or a menu that few players open. They stay until
+     * `releaseAssets(owner)`.
+     *
+     * @param assets Assets to load
+     * @param options Who asks for them (the game itself unless given) and how to load them
+     * @returns Resolves once every asset is registered
+     * @throws {Error} When an asset cannot be loaded and the policy is `"fail"`
+     * @example
+     * ```ts
+     * const bossRoom = {};
+     * await game.loadAssets([new BrioModel("mod_boss", "./boss.glb")], { owner: bossRoom });
+     * // ...after the fight
+     * game.releaseAssets(bossRoom);
+     * ```
      */
-    async #preloadAssets(assets: PreloadAsset[], owner: BrioGame | BrioScene): Promise<void> {
-        for (const asset of assets) {
-            let owners = this.#assetOwners.get(asset);
-            if (!owners) {
-                owners = new Set();
-                this.#assetOwners.set(asset, owners);
-            }
-            owners.add(owner);
-        }
-        const sceneName = owner instanceof BrioScene ? owner.name : undefined;
+    public async loadAssets(
+        assets: readonly PreloadAsset[],
+        options: BrioLoadOptions & { readonly owner?: object } = {},
+    ): Promise<void> {
+        await this.#preloadAssets(assets, options.owner ?? this, options);
+    }
+
+    /**
+     * Frees the assets that only `owner` asked for (reference counting by owner). `removeScene()` does it for a scene.
+     *
+     * @param owner Object given to `loadAssets()`, a scene, or the game for its own `preload()`
+     * @returns How many assets were freed
+     * @example
+     * ```ts
+     * game.releaseAssets(bossRoom);
+     * ```
+     */
+    public releaseAssets(owner: object): number {
+        return this.#library.release(owner);
+    }
+
+    /** Loads `assets` into the shared registries for `owner`, telling `onLoadProgress()` about each one. */
+    async #preloadAssets(
+        assets: readonly PreloadAsset[],
+        owner: object,
+        options: BrioLoadOptions = {},
+    ): Promise<void> {
+        const scene = owner instanceof BrioScene ? owner.name : undefined;
         const total = assets.length;
         let loaded = 0;
-        const progress = (name: string): void => {
-            loaded++;
-            if (this.#progressListeners.length === 0) return;
-            const event: LoadProgress = {
-                loaded,
-                total,
-                ratio: total > 0 ? loaded / total : 1,
-                asset: name,
-                scene: sceneName,
-            };
-            for (const listener of this.#progressListeners.slice()) listener(event);
-        };
-
-        const sprites = assets.filter((asset): asset is BrioSprite => asset instanceof BrioSprite);
-        const audios = assets.filter((asset): asset is BrioAudio => asset instanceof BrioAudio);
-        const spriteAtlases = assets.filter(
-            (asset): asset is BrioAtlas => asset instanceof BrioAtlas,
-        );
-        const models = assets.filter((asset): asset is BrioModel => asset instanceof BrioModel);
-        const sheets = assets.filter(
-            (asset): asset is BrioSpriteSheet => asset instanceof BrioSpriteSheet,
-        );
-        const shaders = assets.filter((asset): asset is BrioShader => asset instanceof BrioShader);
-        const shaderPromises = shaders.map(async (shader) => {
-            await shader.load();
-            this.#assets.shaders.set(shader.name, shader);
-            progress(shader.name);
-        });
-
-        for (const asset of assets) {
-            if (asset instanceof BrioMesh) {
-                this.#assets.meshes.set(asset.name, asset);
-                progress(asset.name);
-            } else if (asset instanceof BrioMaterial) {
-                this.#assets.materials.set(asset.name, asset);
-                progress(asset.name);
-            }
-        }
-
-        const spriteLoadPromises = sprites.map((sprite) => {
-            return new Promise<void>((resolve, reject) => {
-                const onLoaded = () => {
-                    sprite.size = create(sprite.element.width, sprite.element.height);
-                    this.#assets.sprites.set(sprite.name, sprite);
-                    this.#console.out("log", `Sprite: ${sprite.name} sucessfully preloaded.`);
-                    progress(sprite.name);
-                    resolve();
+        await this.#library.load(assets, {
+            ...options,
+            owner,
+            scene,
+            onAsset: (item) => {
+                loaded++;
+                if (this.#progressListeners.length === 0) return;
+                const event: LoadProgress = {
+                    loaded,
+                    total,
+                    ratio: loaded / total,
+                    asset: item.name,
+                    scene,
                 };
-                // Data URLs and cached images may already be decoded before the handler is attached
-                if (sprite.element.complete && sprite.element.naturalWidth > 0) {
-                    onLoaded();
-                    return;
-                }
-                sprite.element.onload = onLoaded;
-                sprite.element.onerror = () => {
-                    reject(
-                        new Error(
-                            `Failed to load the sprite '${sprite.name}' from '${sprite.element.src}'.`,
-                        ),
-                    );
-                };
-            });
+                for (const listener of this.#progressListeners.slice()) listener(event);
+            },
         });
-
-        const spriteAtlasPromises = spriteAtlases.map(async (atlas) => {
-            await atlas.mount();
-            this.#assets.atlases.set(atlas.name, atlas);
-            this.#console.out("log", `Atlas: ${atlas.name} sucessfully preloaded.`);
-            progress(atlas.name);
-        });
-
-        const audioLoadPromises = audios.map(async (audio) => {
-            await audio.load();
-            this.#assets.audios.set(audio.name, audio);
-            progress(audio.name);
-            this.#console.out(
-                "log",
-                `Audio: ${audio.name} sucessfully preloaded (${audio.usesWebAudio ? "Web Audio" : "HTMLAudioElement"}).`,
-            );
-        });
-
-        const modelLoadPromises = models.map(async (model) => {
-            await model.load();
-            this.#assets.models.set(model.name, model);
-            model.meshes.forEach((mesh) => this.#assets.meshes.set(mesh.name, mesh));
-            model.materials.forEach((mat) => this.#assets.materials.set(mat.name, mat));
-            for (const warning of model.warnings) {
-                this.#console.out("warn", `Model '${model.name}': ${warning}`);
-            }
-            this.#console.out("log", `Model: ${model.name} sucessfully preloaded.`);
-            progress(model.name);
-        });
-
-        const sheetPromises = sheets.map(async (sheet) => {
-            try {
-                await sheet.texture.decode();
-            } catch (err) {
-                throw new Error(
-                    `Failed to load the sprite sheet '${sheet.name}' from '${sheet.texture.src}'.`,
-                    { cause: err },
-                );
-            }
-            this.#assets.spriteSheets.set(sheet.name, sheet);
-            progress(sheet.name);
-        });
-
-        await Promise.all(shaderPromises);
-        await Promise.all(sheetPromises);
-        await Promise.all(spriteLoadPromises);
-        await Promise.all(spriteAtlasPromises);
-        await Promise.all(audioLoadPromises);
-        await Promise.all(modelLoadPromises);
-
-        // Materials may name their shader: resolve the names against every shader loaded so far
-        for (const asset of assets) {
-            if (asset instanceof BrioMaterial && typeof asset.shader === "string") {
-                const shader = this.#assets.shaders.get(asset.shader);
-                if (shader) {
-                    asset.shader = shader;
-                } else {
-                    this.#console.out(
-                        "warn",
-                        `Material '${asset.name}' names the shader '${asset.shader}', which was not preloaded.`,
-                    );
-                }
-            }
-        }
 
         // Before the first frame that uses it, so the game does not start with the built-in shader and then change
         if (this.#backend3D?.backendType === "webgpu") {
@@ -3060,91 +2997,15 @@ export class BrioGame {
      * ```
      */
     public unloadAsset(target: PreloadAsset | string): boolean {
-        const asset = typeof target === "string" ? this.#findAsset(target) : target;
-        if (!asset) return false;
-        this.#assetOwners.delete(asset);
-        const a = this.#assets;
-        if (asset instanceof BrioSprite) {
-            if (a.sprites.get(asset.name) !== asset) return false;
-            a.sprites.delete(asset.name);
-            this.#compositor.releaseSprite(asset, this.#showsImage(asset.src));
-        } else if (asset instanceof BrioShader) {
-            if (a.shaders.get(asset.name) !== asset) return false;
-            a.shaders.delete(asset.name);
-        } else if (asset instanceof BrioSpriteSheet) {
-            if (a.spriteSheets.get(asset.name) !== asset) return false;
-            a.spriteSheets.delete(asset.name);
-            this.#releaseTextureIfUnused(asset.texture);
-        } else if (asset instanceof BrioAtlas) {
-            if (a.atlases.get(asset.name) !== asset) return false;
-            a.atlases.delete(asset.name);
-            this.#releaseTextureIfUnused(asset.texture);
-        } else if (asset instanceof BrioAudio) {
-            if (a.audios.get(asset.name) !== asset) return false;
-            a.audios.delete(asset.name);
-            asset.stop();
-            asset.dispose();
-        } else if (asset instanceof BrioModel) {
-            if (a.models.get(asset.name) !== asset) return false;
-            a.models.delete(asset.name);
-            asset.meshes.forEach((mesh) => this.#unloadMesh(mesh));
-            asset.materials.forEach((material) => this.#unloadMaterial(material));
-        } else if (asset instanceof BrioMesh) {
-            return this.#unloadMesh(asset);
-        } else if (asset instanceof BrioMaterial) {
-            return this.#unloadMaterial(asset);
-        }
-        return true;
+        return this.#library.unload(target);
     }
 
-    /** Whether a registered sprite shows the image at `src`. */
-    #showsImage(src: string): boolean {
-        for (const sprite of this.#assets.sprites.values()) if (sprite.src === src) return true;
-        return false;
-    }
-
-    #findAsset(name: string): PreloadAsset | undefined {
-        const a = this.#assets;
-        return (
-            a.sprites.get(name) ??
-            a.shaders.get(name) ??
-            a.spriteSheets.get(name) ??
-            a.atlases.get(name) ??
-            a.audios.get(name) ??
-            a.models.get(name) ??
-            a.meshes.get(name) ??
-            a.materials.get(name)
-        );
-    }
-
-    #unloadMesh(mesh: BrioMesh): boolean {
-        if (this.#assets.meshes.get(mesh.name) !== mesh) return false;
-        this.#assets.meshes.delete(mesh.name);
-        const backend = this.#backend3D;
-        if (backend?.release) backend.release(mesh);
-        else backend?.releaseMesh?.(mesh);
-        return true;
-    }
-
-    #unloadMaterial(material: BrioMaterial): boolean {
-        if (this.#assets.materials.get(material.name) !== material) return false;
-        this.#assets.materials.delete(material.name);
-        if (material.texture) this.#releaseTextureIfUnused(material.texture);
-        return true;
-    }
-
-    /** Frees `texture` (GPU copy and decoded bitmap) unless a registered sheet, atlas or material still uses it. */
-    #releaseTextureIfUnused(texture: BrioTexture): void {
-        for (const sheet of this.#assets.spriteSheets.values())
-            if (sheet.texture === texture) return;
-        for (const atlas of this.#assets.atlases.values()) if (atlas.texture === texture) return;
-        for (const material of this.#assets.materials.values()) {
-            if (material.texture === texture) return;
-        }
+    /** Frees the GPU copies of `texture`: for materials, and for the sprites that draw its image. */
+    #releaseTexture(texture: BrioTexture): void {
         const backend = this.#backend3D;
         if (backend?.release) backend.release(texture);
         else backend?.releaseTexture?.(texture);
-        texture.dispose();
+        this.#compositor.releaseImage(texture.element);
     }
 
     /**
@@ -3172,11 +3033,7 @@ export class BrioGame {
         if (this.#pendingScene === scene) this.#pendingScene = undefined;
         this.#scenes.delete(name);
         scene.destroy();
-        const released: PreloadAsset[] = [];
-        this.#assetOwners.forEach((owners, asset) => {
-            if (owners.delete(scene) && owners.size === 0) released.push(asset);
-        });
-        for (const asset of released) this.unloadAsset(asset);
+        this.#library.release(scene);
         return true;
     }
 
@@ -3235,7 +3092,9 @@ export class BrioGame {
         this.#pendingScene = nextScene;
         this.#chainLifecycle(async () => {
             const assets = nextScene.collectPreloadAssets();
-            if (assets.length > 0) await this.#preloadAssets(assets, nextScene);
+            if (assets.length > 0) {
+                await this.#preloadAssets(assets, nextScene, nextScene.loadOptions);
+            }
             nextScene.mount(this.#assetLoaderParam());
             this.#console.out("info", `Scene '${nextScene.name}' loaded.`);
             // A later setScene() call wins over this one
@@ -3848,7 +3707,7 @@ export class BrioGame {
         this.#assets.atlases.clear();
         this.#assets.spriteSheets.clear();
         this.#assets.shaders.clear();
-        this.#assetOwners.clear();
+        this.#library.clear();
         this.#layers.clear();
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));
         this.#lights.clear();

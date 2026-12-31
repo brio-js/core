@@ -10,6 +10,7 @@ import { bendVertices } from "../animation/skinning";
 import { BrioLight } from "../objects/BrioLight";
 import { BrioObject3D } from "../objects/BrioObject3D";
 import { BrioSkinnedMesh } from "../objects/BrioSkinnedMesh";
+import { BROWSER_FILES, type AssetFiles } from "./assetFetch";
 import type { ParsedModelData, ParsedModelNode } from "./loaders/OBJLoader";
 import {
     registerModelExtension,
@@ -213,6 +214,16 @@ export class BrioModel {
         return this.#skins;
     }
 
+    /**
+     * Equal for two models that load the same content.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public get sourceKey(): string {
+        const { bake, mtlSource, format } = this.#options;
+        return `${this.#url}|${format ?? "auto"}|${bake ?? false}|${mtlSource ?? ""}`;
+    }
+
     /** Non-fatal problems reported by the last `load()` (e.g. textures that failed to decode). */
     public get warnings(): readonly string[] {
         return this.#warnings;
@@ -227,9 +238,10 @@ export class BrioModel {
      * Asynchronously loads and decodes the 3D model asset.
      * Called automatically during `game.preload()`.
      *
+     * @param files How the files are read; `game.preload()` passes its own
      * @returns This `BrioModel` instance once loading finishes
      */
-    public async load(): Promise<this> {
+    public async load(files: AssetFiles = BROWSER_FILES): Promise<this> {
         let detectedFormat = this.#format;
         if (detectedFormat === "auto") {
             const cleanUrl = this.#url.split("?")[0].toLowerCase();
@@ -250,17 +262,22 @@ export class BrioModel {
         // Loaders are imported on demand, so games that never load a model do not bundle them eagerly
         if (detectedFormat === "glb") {
             const { GLBLoader } = await import("./loaders/GLBLoader");
-            parsedData = await GLBLoader.load(this.#url, this.#name, { bake: this.#options.bake });
+            parsedData = await GLBLoader.load(this.#url, this.#name, {
+                bake: this.#options.bake,
+                fetch: files.fetch,
+            });
         } else if (detectedFormat === "gltf") {
             const { GLTFLoader } = await import("./loaders/GLTFLoader");
             parsedData = await GLTFLoader.load(this.#url, this.#name, {
                 bake: this.#options.bake,
+                fetch: files.fetch,
             });
         } else if (detectedFormat === "obj") {
             const { OBJLoader } = await import("./loaders/OBJLoader");
             parsedData = await OBJLoader.load(this.#url, {
                 mtlSource: this.#options.mtlSource,
                 modelName: this.#name,
+                fetch: files.fetch,
             });
         } else {
             throw new Error(
@@ -268,6 +285,48 @@ export class BrioModel {
             );
         }
 
+        return this.#take(parsedData);
+    }
+
+    /**
+     * Takes the content of `other`, already loaded from the same file, instead of loading it again: both share meshes,
+     * materials and clips.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public shareFrom(other: BrioModel): this {
+        return this.#take({
+            meshes: [...other.#meshes.values()],
+            materials: [...other.#materials.values()],
+            meshMaterials: [...other.#meshes.keys()].map(
+                (name) => other.#meshMaterials.get(name) ?? "",
+            ),
+            nodes: [...other.#nodes],
+            warnings: [...other.#warnings],
+            skeleton: other.#skeleton,
+            skins: [...other.#skins],
+            clips: [...other.#clips.values()],
+        });
+    }
+
+    /**
+     * Shows a magenta box, for a file that failed to load.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public usePlaceholder(): this {
+        const material = new BrioMaterial(`${this.#name}_placeholder`, {
+            color: "#ff00ff",
+            shading: "unlit",
+        });
+        return this.#take({
+            meshes: [BrioMesh.createBox(`${this.#name}_placeholder`)],
+            materials: [material],
+            meshMaterials: [material.name],
+        });
+    }
+
+    #take(parsedData: ParsedModelData): this {
         this.#meshes.clear();
         for (const mesh of parsedData.meshes) {
             this.#meshes.set(mesh.name, mesh);

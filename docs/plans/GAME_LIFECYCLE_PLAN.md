@@ -76,7 +76,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-23 canvas domain, shader lab | Open | T-01, X-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
-| WP-30 asset manager | `unloadAsset`, progress and reference counting on scene removal exist | C-01 |
+| WP-30 asset manager | Done in C-01 | C-01 |
 | WP-31 to WP-34 scenes, storage, saves | Storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; scenes open | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` done; `FontFace` loading and bitmap fonts open | T-02 |
@@ -1408,9 +1408,18 @@ Slice 2 (open): render-target cameras for minimaps, after render targets (R-01 s
 
 ### Track C: content flow
 
-#### C-01 Asset manager v2 `[ ]`
+#### C-01 Asset manager v2 `[x]`
 
 P1, M. Depends on R-01. Design: WP-30. Fixes D-05 fully. Accept: as in WP-30.
+
+Done on 2026-12-31: `game.loading` (`src/game/BrioLoadingTracker.ts`), `src/game/AssetLibrary.ts`, `game.loadAssets()`, `game.releaseAssets()` and `renderStats.memory`. Acceptance: `e2e/assets.spec.ts` and `e2e/webgpu/assets.spec.ts` visit a level with models, sprites, a sheet and a textured material 20 times; the GPU goes back to 0 geometries, 0 textures and 0 bytes after each visit, and the JavaScript heap stays flat after a warm-up. Unit tests: `tests/game/AssetLoading.test.ts`. Decisions taken while building it:
+
+- The cache modes `"reuse"`, `"replace"` and `"ignore"` work on an asset with its name, because objects refer to assets by name. `"reuse"` compares the source (URL and options) and gives the new instance the content of the loaded one, so a variable that holds it works. Meshes, materials, shaders and atlases have no source to compare and are always registered.
+- Two assets that ask for the same URL at the same time share one download. Later ones rely on the HTTP cache of the browser.
+- Owners are any object, so `release(owner)` is `game.releaseAssets(owner)`: the registries are not public as `game.assets`. When two owners load different assets under one name, the last one is visible and the other comes back when it is released.
+- `BrioSprite` shares its image through `TextureRegistry`, which now holds textures weakly.
+- Images and `<audio>` elements load by themselves, so they count as assets but report no bytes.
+- A shader has no placeholder; its materials draw with the built-in shader. The visible error material belongs to R-04.
 
 #### C-02 Scene manager `[ ]`
 
