@@ -33,6 +33,16 @@ While the major version is `0`, minor releases may include breaking changes.
   requests come first; `push(name)` opens a pause menu over the scenes, which stop, and `pop()` closes it. `scene.order`,
   `scene.visible` and `scene.view` say how the open scenes are drawn: with `view = "active"`, a scene is drawn through the
   cameras of the active one, in the same 3D passes and with the lights of both.
+- **2D visuals** (T-02):
+  - `BrioNineSlice` gives a panel or a button any size with borders that do not stretch (`insets`, `fill: "repeat"`,
+    `center`, `borderScale`).
+  - `BrioRepeatedSprite` fills an area with copies of a sprite and scrolls them (`scroll()`, `offset`, `tileScale`). Only the
+    copies on screen are drawn.
+  - `BrioShape2D` draws rectangles, with round corners too, circles, ellipses, lines and polygons with `fill` and `stroke`.
+  - `BrioFont` loads a font file in `preload()`, so texts are measured and drawn with it from the first frame.
+- **Tile maps** (T-02): turned tiles (`setTile(col, row, id, { x, y, diagonal })`, `getTileFlip()`), several sheets
+  (`addTileset(sheet, firstId)`) and animated tiles (`animateTile(id, frames)`). `BrioTileMap.fromTiled()` reads all three;
+  `tilesets` gives it the sheets in the order of the file.
 - Checkpoints, saves and `game.restart()` cover every open scene, and leave out those opened with `push()`.
 - **Loading that can be followed and survives errors** (C-01): `game.loading` lists what is loading with its bytes, tries and
   errors, `ratio` and `on("start" | "progress" | "end" | "error")`. `retries` and `retryDelay` try again after a network
@@ -56,6 +66,8 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Changed
 
+- `BrioTileMap.fromTiled()` draws flipped and rotated tiles as the map says, and plays its animated tiles; the flags were
+  dropped before. `captureTiles()` returns twice as many numbers for a map with turned tiles.
 - `game.scenes` reads like the `Map` it was (`get`, `has`, `size`, `keys`, `values`, `entries`, `forEach`, iteration), but has
   no `set`, `delete` or `clear`: use `game.addScene()` and `game.removeScene()`.
 - `game.setScene()` called during a frame, for a scene that is already loaded, takes effect when the frame ends.

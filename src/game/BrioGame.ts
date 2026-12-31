@@ -6,7 +6,7 @@ import { BrioSprite } from "../assets/BrioSprite";
 import { BrioModel } from "../assets/BrioModel";
 import { BrioMesh } from "../assets/BrioMesh";
 import { BrioMaterial } from "../assets/BrioMaterial";
-import { BrioTileMap } from "../assets/BrioTileMap";
+import { animatedTileMaps, BrioTileMap } from "../assets/BrioTileMap";
 import { BrioObject2D, BrioObject2DState } from "../objects/BrioObject2D";
 import { selfDrawnObjects } from "../objects/SelfDrawn2D";
 import { BrioObject3D, BrioObject3DState } from "../objects/BrioObject3D";
@@ -35,6 +35,7 @@ import {
 import { BrioRenderer } from "../rendering/BrioRenderer";
 import { RenderBackend, RenderBackendType } from "../rendering/contracts/RenderBackend";
 import { BrioAudio } from "../assets/BrioAudio";
+import type { BrioFont } from "../assets/BrioFont";
 import { BrioAudioMixer } from "../audio/BrioAudioMixer";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioSpriteRenderer } from "./BrioSpriteRenderer";
@@ -233,6 +234,7 @@ export type PreloadAsset =
     | BrioShader
     | BrioSpriteSheet
     | BrioAudio
+    | BrioFont
     | BrioAtlas
     | BrioModel
     | BrioMesh
@@ -747,6 +749,8 @@ export class BrioGame {
     );
     /** Seconds the particles advance in this frame, in an array: see `SelfDrawn2D.advance()`. */
     readonly #particleStep = new Float64Array(1);
+    readonly #tileStep = new Float64Array(1);
+    readonly #advanceTileMapVisitor = (map: BrioTileMap): void => map.advance(this.#tileStep);
     readonly #advanceParticlesVisitor = (object: BrioObject2D): void => {
         object.selfDrawn?.advance(this.#particleStep, this.#random);
     };
@@ -2316,6 +2320,7 @@ export class BrioGame {
         for (let i = 0; i < open.length; i++) open[i].step(deltaTime);
         this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         if (selfDrawnObjects.any) this.#advanceParticles(deltaTime);
+        if (animatedTileMaps.any) this.#advanceTileMaps(deltaTime);
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
         this.#dispatchCollisionEvents();
@@ -2391,6 +2396,16 @@ export class BrioGame {
         const open = this.#scenes.open;
         for (let i = 0; i < open.length; i++) {
             if (!open[i].isPaused) open[i].objects2D.forEach(this.#advanceParticlesVisitor);
+        }
+    }
+
+    /** Advances the animated tiles of the game and of the running scenes. */
+    #advanceTileMaps(deltaTime: number): void {
+        this.#tileStep[0] = deltaTime;
+        this.#assets.tileMaps.forEach(this.#advanceTileMapVisitor);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (!open[i].isPaused) open[i].tileMaps.forEach(this.#advanceTileMapVisitor);
         }
     }
 
@@ -3778,6 +3793,8 @@ export class BrioGame {
         this.#assets.atlases.clear();
         this.#assets.spriteSheets.clear();
         this.#assets.shaders.clear();
+        this.#assets.fonts.forEach((font) => font.dispose());
+        this.#assets.fonts.clear();
         this.#library.clear();
         this.#layers.clear();
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));

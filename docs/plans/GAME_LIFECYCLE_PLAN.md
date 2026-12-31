@@ -79,8 +79,8 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-30 asset manager | Done in C-01 | C-01 |
 | WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; transitions open | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
-| WP-37 text | `BrioText` done; `FontFace` loading and bitmap fonts open | T-02 |
-| WP-38 tile maps | Chunks and Tiled import done; flips, animated tiles, several tilesets open (`ROADMAP.md`) | T-02 |
+| WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
+| WP-38 tile maps | Done | T-02 |
 | WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
@@ -834,7 +834,7 @@ Done (slice 4, 2026-12-31):
   copies the pixels. It would put a second visible canvas in the page, and `game.ctx` is public API. To be opened again
   if a run on a hardware GPU shows the copy among the main costs; that run is still pending.
 
-#### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
+#### T-02 2D visual set, fonts, tile map remainder `[~]` (bitmap fonts and palettes open)
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -853,7 +853,7 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 
 Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
 through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
-`filter`). Open: palettes, and shapes, nine-slices, fonts and the tile map remainder of the first list. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+`filter`). Open: palettes, and `BrioBitmapFont` of the first list. A plane has one point of view, so a split screen needs one plane per view, and its state is not
 part of checkpoints.
 
 Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `BrioLayer.ySort`. Decisions:
@@ -863,6 +863,19 @@ Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `Bri
 - `ySort` works inside one `transform.depth`, by the bottom edge in the world. It sorts in every frame without allocating.
 - An additive object on a `"static"` layer is drawn in every frame: the cached picture of the layer cannot add light to the
   layers below.
+
+Done after v0.6.0: `BrioNineSlice`, `BrioRepeatedSprite`, `BrioShape2D`, `BrioFont`, and turned tiles, several tilesets and
+animated tiles in `BrioTileMap`. Decisions:
+- The three objects are `SelfDrawn2D`: each part is one quad in the sprite batches, and no batch or shader was added. An
+  `isLive` flag keeps particles out of the picture of a `"static"` layer and lets these objects in.
+- A rectangle without round corners and a line are quads of a white pixel. The other shapes keep a picture of themselves,
+  drawn again when they change or when their size on screen changes by a fourth of a power of two.
+- On the 2D canvas the edges of the parts go to whole pixels when the object is not turned, since blended edges would show
+  lines between them. Where a small image is stretched with smoothing, that canvas reads texels beside the source
+  rectangle; the GPU does not.
+- Flips are kept beside the tile IDs and not in their upper bits, so `getTile()`, colliders and `tileData` did not change.
+- A change of frame of an animated tile draws again the chunks that show it. Its time is not in checkpoints.
+- The tests compare the GPU with the 2D canvas in the same run instead of with golden images.
 
 #### T-03 Particles `[~]`
 

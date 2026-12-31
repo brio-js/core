@@ -22,6 +22,7 @@ import {
 import { BrioEasing as Easing } from "./animation/BrioEasing";
 import { BrioMesh as Mesh } from "./assets/BrioMesh";
 import { BrioMaterial as Material } from "./assets/BrioMaterial";
+import { BrioFont as Font } from "./assets/BrioFont";
 import { BrioShader as Shader } from "./assets/BrioShader";
 import { BrioModel as Model } from "./assets/BrioModel";
 import { OBJLoader } from "./assets/loaders/OBJLoader";
@@ -36,6 +37,9 @@ import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioParticleEmitter2D as ParticleEmitter2D } from "./particles/BrioParticleEmitter2D";
 import { BrioSprite3D as Sprite3D } from "./objects/BrioSprite3D";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
+import { BrioNineSlice as NineSlice } from "./objects/BrioNineSlice";
+import { BrioRepeatedSprite as RepeatedSprite } from "./objects/BrioRepeatedSprite";
+import { BrioShape2D as Shape2D } from "./objects/BrioShape2D";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
 import { BrioTransform3D as Transform3D } from "./objects/BrioTransform3D";
@@ -142,7 +146,10 @@ export type { SpriteType, SpriteProperties, SpriteSourceRect } from "./assets/Br
 export type { Atlas as AtlasData } from "./assets/BrioAtlas";
 export type {
     MergedTileCollider,
+    TileAnimationFrame,
     TileCoord,
+    TileFlip,
+    TileMapTileset,
     FlatTileGrid,
     TiledImportOptions,
 } from "./assets/BrioTileMap";
@@ -258,6 +265,10 @@ export type {
 export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject3D";
 export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
+export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSlice";
+export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
+export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
+export type { BrioFontOptions } from "./assets/BrioFont";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
 export type {
     BrioRasterPlaneOptions,
@@ -521,6 +532,7 @@ export {
     Mesh as BrioMesh,
     Material as BrioMaterial,
     Shader as BrioShader,
+    Font as BrioFont,
     Model as BrioModel,
     OBJLoader,
     GLBLoader,
@@ -536,6 +548,9 @@ export {
     ParticleEmitter2D as BrioParticleEmitter2D,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
+    NineSlice as BrioNineSlice,
+    RepeatedSprite as BrioRepeatedSprite,
+    Shape2D as BrioShape2D,
     Transform2D as BrioTransform2D,
     Transform3D as BrioTransform3D,
     Utils as BrioUtils,
@@ -663,6 +678,10 @@ const Brio = {
     ParticleEmitter2D,
     StaticBatch,
     Text,
+    Font,
+    NineSlice,
+    RepeatedSprite,
+    Shape2D,
     Transform2D,
     Transform3D,
     Utils,

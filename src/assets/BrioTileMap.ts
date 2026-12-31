@@ -45,6 +45,55 @@ export interface FlatTileGrid {
 }
 
 /**
+ * How a tile is turned, as Tiled writes it: `diagonal` swaps the axes first (a flip along the line from the top left to
+ * the bottom right), then `x` and `y` mirror. A quarter turn clockwise is `{ diagonal: true, x: true }`, half a turn
+ * `{ x: true, y: true }`, and a quarter turn counter-clockwise `{ diagonal: true, y: true }`.
+ */
+export interface TileFlip {
+    /** Mirrors left and right. */
+    readonly x?: boolean;
+    /** Mirrors top and bottom. */
+    readonly y?: boolean;
+    /** Swaps the axes, before the mirrors. */
+    readonly diagonal?: boolean;
+}
+
+/** One frame of an animated tile. */
+export interface TileAnimationFrame {
+    /** Tile ID drawn during the frame. */
+    readonly tileId: number;
+    /** Seconds that the frame lasts. */
+    readonly duration: number;
+}
+
+/** Cells of a sheet that a map draws: ID `firstId + n` is the cell `n`. */
+export interface TileMapTileset {
+    /** Sheet with the tiles. */
+    readonly sheet: BrioSpriteSheet;
+    /** ID of its first cell. */
+    readonly firstId: number;
+}
+
+/** Bits of `BrioTileMap.tileFlips`. @internal */
+export const TILE_FLIP_X = 1;
+/** @internal */
+export const TILE_FLIP_Y = 2;
+/** @internal */
+export const TILE_FLIP_DIAGONAL = 4;
+
+/** Whether a map with animated tiles was ever made: games without one skip the per-frame loop. @internal */
+export const animatedTileMaps = { any: false };
+
+interface TileAnimation {
+    readonly tileId: number;
+    readonly frames: readonly TileAnimationFrame[];
+    readonly length: number;
+    time: number;
+    /** ID on screen. */
+    shown: number;
+}
+
+/**
  * Options of `BrioTileMap.fromTiled()`.
  */
 export interface TiledImportOptions {
@@ -54,6 +103,8 @@ export interface TiledImportOptions {
     layer?: string | number;
     /** Spritesheet assigned as `tileset`; tile ID `n` draws its cell `n - 1`. */
     tileset?: BrioSpriteSheet;
+    /** Sheets of a map with several tilesets, in the order of the file; `undefined` leaves the tiles of one out. */
+    tilesets?: readonly (BrioSpriteSheet | undefined)[];
     /** Tile IDs treated as solid by `buildMergedColliders()` (every ID `> 0` when omitted). */
     solidTileIds?: number[];
 }
@@ -79,6 +130,42 @@ const CHUNK_TILES = 16;
 const MAX_CHUNK_PIXELS = 2048;
 /** Tiled gid flag bits: horizontal, vertical and diagonal flips plus the hexagonal 120-degree rotation. */
 const TILED_FLAG_MASK = 0x0fffffff;
+const TILED_FLIP_X = 0x80000000;
+const TILED_FLIP_Y = 0x40000000;
+const TILED_FLIP_DIAGONAL = 0x20000000;
+
+function flipBits(flip: TileFlip | undefined): number {
+    if (!flip) return 0;
+    return (
+        (flip.x ? TILE_FLIP_X : 0) |
+        (flip.y ? TILE_FLIP_Y : 0) |
+        (flip.diagonal ? TILE_FLIP_DIAGONAL : 0)
+    );
+}
+
+/** Frames of the animated tiles of a tileset inside a Tiled map, by tile ID; malformed ones are left out. */
+function tiledAnimations(
+    tileset: Record<string, unknown>,
+    firstId: number,
+): Map<number, TileAnimationFrame[]> {
+    const animations = new Map<number, TileAnimationFrame[]>();
+    if (!Array.isArray(tileset.tiles)) return animations;
+    for (const tile of tileset.tiles as unknown[]) {
+        if (!isRecord(tile) || typeof tile.id !== "number" || !Array.isArray(tile.animation)) {
+            continue;
+        }
+        const frames: TileAnimationFrame[] = [];
+        for (const frame of tile.animation as unknown[]) {
+            if (!isRecord(frame)) continue;
+            const { tileid, duration } = frame;
+            if (typeof tileid !== "number" || typeof duration !== "number") continue;
+            if (!(tileid >= 0) || !(duration > 0)) continue;
+            frames.push({ tileId: firstId + tileid, duration: duration / 1000 });
+        }
+        if (frames.length > 0) animations.set(firstId + tile.id, frames);
+    }
+    return animations;
+}
 
 /** Converts any number to a stored tile ID: a non-negative integer (negative, `NaN` and infinite values become `0`). */
 function toTileId(value: number): number {
@@ -137,7 +224,8 @@ function collectTiledTileLayers(
  * `"static"` cache must be redrawn.
  *
  * Maps can be built from a matrix, from a flat grid, from a Tiled JSON export (`fromTiled`) or from CSV
- * (`fromCSV`). Tile flipping and rotation are not supported: the Tiled flag bits are stripped on import.
+ * (`fromCSV`). Tiles can be mirrored and turned (`setTile(col, row, id, flip)`), come from several sheets
+ * (`addTileset()`) and be animated (`animateTile()`); all three are read from Tiled maps.
  *
  * @example
  * ```ts
@@ -166,7 +254,13 @@ export class BrioTileMap {
     readonly #chunkColumns: number = 0;
     readonly #chunkRows: number = 0;
     readonly #chunkVersions: Uint32Array;
-    #tileset?: BrioSpriteSheet;
+    /** `TILE_FLIP_*` bits of each tile, made when the first one is turned. */
+    #flips: Uint8Array | undefined;
+    /** By `firstId`, the largest first. */
+    readonly #tilesets: TileMapTileset[] = [];
+    readonly #animations: TileAnimation[] = [];
+    /** Chunks with each animated tile, in the order of `#animations`; found again after tiles change. */
+    #animatedChunks: number[][] | undefined;
     #visible: boolean = true;
     #opacity: number = 1;
     #version: number = 0;
@@ -323,23 +417,22 @@ export class BrioTileMap {
             );
         }
 
-        let firstGid = 1;
-        const tilesets: unknown = json.tilesets;
-        if (Array.isArray(tilesets) && tilesets.length > 0) {
-            const first: unknown = tilesets[0];
-            if (isRecord(first) && first.firstgid !== undefined) {
-                const gid = first.firstgid;
-                if (typeof gid !== "number" || !Number.isInteger(gid) || gid < 1) {
-                    throw new Error(
-                        "Tiled map: 'firstgid' of the first tileset must be a positive integer.",
-                    );
-                }
-                firstGid = gid;
+        const entries: Record<string, unknown>[] = Array.isArray(json.tilesets)
+            ? (json.tilesets as unknown[]).filter(isRecord)
+            : [];
+        const firstGids = entries.map((entry, i) => {
+            const gid = entry.firstgid ?? 1;
+            if (typeof gid !== "number" || !Number.isInteger(gid) || gid < 1) {
+                throw new Error(
+                    `Tiled map: 'firstgid' of tileset ${i + 1} must be a positive integer.`,
+                );
             }
-        }
-        const offset = firstGid - 1;
+            return gid;
+        });
+        const offset = (firstGids[0] ?? 1) - 1;
 
         const tiles = new Uint32Array(width * height);
+        let flips: Uint8Array | undefined;
         for (let i = 0; i < data.length; i++) {
             const gid: unknown = data[i];
             if (typeof gid !== "number" || !Number.isInteger(gid) || gid < 0 || gid > 0xffffffff) {
@@ -348,7 +441,13 @@ export class BrioTileMap {
                 );
             }
             const id = (gid & TILED_FLAG_MASK) - offset;
-            tiles[i] = id > 0 ? id : 0;
+            if (id <= 0) continue;
+            tiles[i] = id;
+            const flip =
+                (gid & TILED_FLIP_X ? TILE_FLIP_X : 0) |
+                (gid & TILED_FLIP_Y ? TILE_FLIP_Y : 0) |
+                (gid & TILED_FLIP_DIAGONAL ? TILE_FLIP_DIAGONAL : 0);
+            if (flip !== 0) (flips ??= new Uint8Array(tiles.length))[i] = flip;
         }
 
         const map = new BrioTileMap(
@@ -361,7 +460,16 @@ export class BrioTileMap {
         map.#position.set(readFiniteNumber(layer.offsetx, 0), readFiniteNumber(layer.offsety, 0));
         map.#visible = layer.visible !== false;
         map.opacity = readFiniteNumber(layer.opacity, 1);
+        map.#flips = flips;
         if (options.tileset) map.tileset = options.tileset;
+        options.tilesets?.forEach((sheet, i) => {
+            if (sheet && i < firstGids.length) map.addTileset(sheet, firstGids[i] - offset);
+        });
+        entries.forEach((entry, i) => {
+            for (const [id, frames] of tiledAnimations(entry, firstGids[i] - offset)) {
+                map.animateTile(id, frames);
+            }
+        });
         return map;
     }
 
@@ -509,12 +617,136 @@ export class BrioTileMap {
      * ```
      */
     public get tileset(): BrioSpriteSheet | undefined {
-        return this.#tileset;
+        return this.#tilesets.find((entry) => entry.firstId === 1)?.sheet;
     }
     public set tileset(value: BrioSpriteSheet | undefined) {
-        if (value === this.#tileset) return;
-        this.#tileset = value;
+        if (value === this.tileset) return;
+        if (value) this.addTileset(value, 1);
+        else {
+            this.#tilesets.splice(
+                this.#tilesets.findIndex((entry) => entry.firstId === 1),
+                1,
+            );
+            this.#invalidateAllChunks();
+        }
+    }
+
+    /** Sheets that the map draws, the one with the largest `firstId` first. */
+    public get tilesets(): readonly TileMapTileset[] {
+        return this.#tilesets;
+    }
+
+    /**
+     * Draws the IDs from `firstId` on with the cells of `sheet`, up to the `firstId` of the next sheet. A sheet with the
+     * same `firstId` is replaced.
+     *
+     * @param sheet Sheet with the tiles
+     * @param firstId ID of its first cell
+     * @returns This map
+     * @example
+     * ```ts
+     * map.tileset = ground; // IDs 1 to 64
+     * map.addTileset(props, 65);
+     * ```
+     */
+    public addTileset(sheet: BrioSpriteSheet, firstId: number): this {
+        const list = this.#tilesets;
+        const entry: TileMapTileset = { sheet, firstId: Math.max(1, Math.floor(firstId)) };
+        const at = list.findIndex((other) => other.firstId <= entry.firstId);
+        if (at < 0) list.push(entry);
+        else list.splice(at, list[at].firstId === entry.firstId ? 1 : 0, entry);
         this.#invalidateAllChunks();
+        return this;
+    }
+
+    /**
+     * Shows other tiles in place of a tile, one after another and without end. Every tile with the ID changes at the
+     * same time. What the tile is (`getTile()`, colliders) stays the same.
+     *
+     * The chunks that show the tile are drawn again when its frame changes, so this suits water and torches, not a
+     * whole map that changes in every frame.
+     *
+     * @param tileId ID of the tile in the map
+     * @param frames Tiles to show; none stops the animation
+     * @returns This map
+     * @example
+     * ```ts
+     * map.animateTile(12, [
+     *     { tileId: 12, duration: 0.2 },
+     *     { tileId: 13, duration: 0.2 },
+     * ]);
+     * ```
+     */
+    public animateTile(tileId: number, frames: readonly TileAnimationFrame[]): this {
+        const list = this.#animations;
+        const at = list.findIndex((animation) => animation.tileId === tileId);
+        if (at >= 0) list.splice(at, 1);
+        const shown = frames.filter((frame) => frame.duration > 0);
+        const length = shown.reduce((sum, frame) => sum + frame.duration, 0);
+        if (length > 0) {
+            list.push({ tileId, frames: shown, length, time: 0, shown: shown[0].tileId });
+            animatedTileMaps.any = true;
+        }
+        this.#animatedChunks = undefined;
+        this.#invalidateAllChunks();
+        return this;
+    }
+
+    /**
+     * Advances the animated tiles.
+     *
+     * @internal Called by the game loop.
+     * @param step Seconds, in an array (see `SelfDrawn2D.advance()`)
+     */
+    public advance(step: ArrayLike<number>): void {
+        const list = this.#animations;
+        for (let i = 0; i < list.length; i++) {
+            const animation = list[i];
+            const time = (animation.time + step[0]) % animation.length;
+            animation.time = time;
+            let left = time;
+            let frame = 0;
+            while (
+                frame < animation.frames.length - 1 &&
+                left >= animation.frames[frame].duration
+            ) {
+                left -= animation.frames[frame++].duration;
+            }
+            const shown = animation.frames[frame].tileId;
+            if (shown === animation.shown) continue;
+            animation.shown = shown;
+            const chunks = (this.#animatedChunks ??= this.#findAnimatedChunks())[i];
+            if (chunks.length === 0) continue;
+            for (let c = 0; c < chunks.length; c++) this.#invalidateChunk(chunks[c]);
+            this.#version++;
+        }
+    }
+
+    #findAnimatedChunks(): number[][] {
+        const found = this.#animations.map(() => new Set<number>());
+        const index = new Map(this.#animations.map((animation, i) => [animation.tileId, i]));
+        for (let i = 0; i < this.#tiles.length; i++) {
+            const animation = index.get(this.#tiles[i]);
+            if (animation === undefined) continue;
+            const column = i % this.#columns;
+            const row = (i - column) / this.#columns;
+            found[animation].add(
+                Math.floor(row / this.#chunkHeight) * this.#chunkColumns +
+                    Math.floor(column / this.#chunkWidth),
+            );
+        }
+        return found.map((chunks) => [...chunks]);
+    }
+
+    /**
+     * ID that is drawn for the tiles of `tileId`: another one while the tile is animated.
+     *
+     * @internal
+     */
+    public shownTile(tileId: number): number {
+        const list = this.#animations;
+        for (let i = 0; i < list.length; i++) if (list[i].tileId === tileId) return list[i].shown;
+        return tileId;
     }
 
     /**
@@ -602,25 +834,49 @@ export class BrioTileMap {
     }
 
     /**
+     * How the tile at `(col, row)` is turned.
+     *
+     * @param col Zero-based column index
+     * @param row Zero-based row index
+     */
+    public getTileFlip(col: number, row: number): Required<TileFlip> {
+        const inside = row >= 0 && row < this.#rows && col >= 0 && col < this.#columns;
+        const bits = inside
+            ? (this.#flips?.[Math.floor(row) * this.#columns + Math.floor(col)] ?? 0)
+            : 0;
+        return {
+            x: (bits & TILE_FLIP_X) !== 0,
+            y: (bits & TILE_FLIP_Y) !== 0,
+            diagonal: (bits & TILE_FLIP_DIAGONAL) !== 0,
+        };
+    }
+
+    /**
      * Updates the tile ID at `(col, row)`. Only the chunk holding that tile is re-rasterized on the next draw;
      * out-of-bounds coordinates and unchanged values are ignored.
      *
      * @param col Zero-based column index
      * @param row Zero-based row index
      * @param tileId New tile ID (`0` = empty; negative or non-finite values become `0`)
+     * @param flip How the tile is turned (as in its sheet when omitted)
      * @example
      * ```ts
      * map.setTile(4, 7, 0); // break a block
+     * map.setTile(5, 7, 12, { diagonal: true, x: true }); // a quarter turn clockwise
      * ```
      */
-    public setTile(col: number, row: number, tileId: number): void {
+    public setTile(col: number, row: number, tileId: number, flip?: TileFlip): void {
         if (row < 0 || row >= this.#rows || col < 0 || col >= this.#columns) return;
         const c = Math.floor(col);
         const r = Math.floor(row);
         const id = toTileId(tileId);
         const index = r * this.#columns + c;
-        if (this.#tiles[index] === id) return;
+        const bits = id === 0 ? 0 : flipBits(flip);
+        if (this.#tiles[index] === id && (this.#flips?.[index] ?? 0) === bits) return;
         this.#tiles[index] = id;
+        if (bits !== 0) this.#flips ??= new Uint8Array(this.#tiles.length);
+        if (this.#flips) this.#flips[index] = bits;
+        this.#animatedChunks = undefined;
         this.#invalidateChunk(
             Math.floor(r / this.#chunkHeight) * this.#chunkColumns +
                 Math.floor(c / this.#chunkWidth),
@@ -653,13 +909,16 @@ export class BrioTileMap {
         for (let r = r0; r < r1; r++) {
             const base = r * this.#columns;
             for (let c = c0; c < c1; c++) {
-                if (this.#tiles[base + c] !== id) {
+                const flips = this.#flips;
+                if (this.#tiles[base + c] !== id || (flips && flips[base + c] !== 0)) {
                     this.#tiles[base + c] = id;
+                    if (flips) flips[base + c] = 0;
                     changed = true;
                 }
             }
         }
         if (!changed) return;
+        this.#animatedChunks = undefined;
         const cw = this.#chunkWidth;
         const ch = this.#chunkHeight;
         for (let cy = Math.floor(r0 / ch); cy <= Math.floor((r1 - 1) / ch); cy++) {
@@ -710,9 +969,10 @@ export class BrioTileMap {
     }
 
     /**
-     * Returns a copy of every tile ID in row-major order (`row * columns + col`), e.g. for a checkpoint.
+     * Returns a copy of every tile ID in row-major order (`row * columns + col`), e.g. for a checkpoint. When some tile is
+     * turned, how each one is follows the IDs.
      *
-     * @returns New `Uint32Array` of `columns * rows` tile IDs
+     * @returns New `Uint32Array` of `columns * rows` tile IDs, or twice as many numbers with turned tiles
      * @example
      * ```ts
      * const saved = map.captureTiles();
@@ -721,13 +981,24 @@ export class BrioTileMap {
      * ```
      */
     public captureTiles(): Uint32Array {
-        return this.#tiles.slice();
+        const flips = this.#flips;
+        const count = this.#tiles.length;
+        if (!flips?.some((bits) => bits !== 0)) return this.#tiles.slice();
+        const data = new Uint32Array(count * 2);
+        data.set(this.#tiles);
+        data.set(flips, count);
+        return data;
+    }
+
+    /** Whether `restoreTiles()` takes data of `length` numbers. @internal */
+    public fitsTiles(length: number): boolean {
+        return length === this.#tiles.length || length === this.#tiles.length * 2;
     }
 
     /**
      * Restores tile IDs captured by `captureTiles()` and invalidates every cached chunk.
      *
-     * @param data Row-major tile IDs; its length must be `columns * rows`
+     * @param data What `captureTiles()` returned
      * @throws Error when `data` is not a `Uint32Array` of the map's size
      * @example
      * ```ts
@@ -735,12 +1006,15 @@ export class BrioTileMap {
      * ```
      */
     public restoreTiles(data: Uint32Array): void {
-        if (!(data instanceof Uint32Array) || data.length !== this.#tiles.length) {
+        if (!(data instanceof Uint32Array) || !this.fitsTiles(data.length)) {
             throw new Error(
                 `BrioTileMap '${this.#name}': restoreTiles expects a Uint32Array of ${this.#tiles.length} tiles (${this.#columns}x${this.#rows}), got ${data instanceof Uint32Array ? data.length : typeof data}.`,
             );
         }
-        this.#tiles.set(data);
+        const count = this.#tiles.length;
+        this.#tiles.set(data.subarray(0, count));
+        this.#flips = data.length > count ? Uint8Array.from(data.subarray(count)) : undefined;
+        this.#animatedChunks = undefined;
         this.#invalidateAllChunks();
     }
 
@@ -853,6 +1127,16 @@ export class BrioTileMap {
      */
     public get tileData(): Uint32Array {
         return this.#tiles;
+    }
+
+    /** `TILE_FLIP_*` bits of each tile, or `undefined` when none was ever turned. @internal */
+    public get tileFlips(): Uint8Array | undefined {
+        return this.#flips;
+    }
+
+    /** Whether some tile is animated. @internal */
+    public get isAnimated(): boolean {
+        return this.#animations.length > 0;
     }
 
     /**

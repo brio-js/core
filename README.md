@@ -227,9 +227,10 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | Concept | What it does |
 | --- | --- |
 | **Text** | `BrioText` draws text (font, size, color, alignment, wrapping, outline, shadow) as a regular 2D object, in the world or on a `"ui"` layer. |
+| **Panels and shapes** | In the next release: `BrioNineSlice` for panels of any size, `BrioRepeatedSprite` for scrolling backgrounds, `BrioShape2D` for rectangles, circles, lines and polygons, and `BrioFont` for font files. |
 | **Collisions** | Colliders (`BrioCollision.addRectangle` / `addCircle`) raise `onCollisionEnter` / `onCollisionStay` / `onCollisionExit` once per frame; `BrioCollision.resolveCollision()` separates solid objects. In 3D, boxes, spheres, and in the next release capsules, turned boxes and whole level meshes (`object.addMeshCollider()`). |
 | **Input** | `game.input` maps actions to keys, mouse buttons, gamepad buttons and sticks, and touch; bindings can be changed and saved at runtime. |
-| **Tile maps** | `BrioTileMap` (hand-made grids, CSV or Tiled JSON) renders from a `BrioSpriteSheet` in cached chunks and builds merged colliders. |
+| **Tile maps** | `BrioTileMap` (hand-made grids, CSV or Tiled JSON) renders from one or more `BrioSpriteSheet` in cached chunks and builds merged colliders. In the next release, tiles can be turned and animated. |
 | **Audio** | `BrioAudio` plays through `BrioAudioMixer` buses (`master`, `bgm`, `sfx`, and your own with `addBus`) and unlocks on the first click or key press. A voice budget keeps the loudest sounds playing and the rest virtual. |
 
 </details>

@@ -1,6 +1,7 @@
 import type { AssetFiles } from "../assets/assetFetch";
 import { BrioAtlas } from "../assets/BrioAtlas";
 import { BrioAudio } from "../assets/BrioAudio";
+import { BrioFont } from "../assets/BrioFont";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
 import { BrioModel } from "../assets/BrioModel";
@@ -51,6 +52,7 @@ function kindOf(asset: PreloadAsset): BrioAssetKind {
     if (asset instanceof BrioSpriteSheet) return "spriteSheet";
     if (asset instanceof BrioAtlas) return "atlas";
     if (asset instanceof BrioAudio) return "audio";
+    if (asset instanceof BrioFont) return "font";
     if (asset instanceof BrioModel) return "model";
     if (asset instanceof BrioMesh) return "mesh";
     if (asset instanceof BrioMaterial) return "material";
@@ -71,6 +73,9 @@ function sourceOf(asset: PreloadAsset): string | undefined {
         return `${asset.texture.src}|${cellWidth},${cellHeight},${columns},${rows}`;
     }
     if (asset instanceof BrioAudio) return asset.src;
+    if (asset instanceof BrioFont) {
+        return `${asset.src}|${asset.family}|${asset.weight}|${asset.style}`;
+    }
     if (asset instanceof BrioModel) return asset.sourceKey;
     // The regions of an atlas are read from its own instance
     return undefined;
@@ -297,6 +302,7 @@ export class AssetLibrary {
         else if (asset instanceof BrioSpriteSheet) assets.spriteSheets.set(asset.name, asset);
         else if (asset instanceof BrioAtlas) assets.atlases.set(asset.name, asset);
         else if (asset instanceof BrioAudio) assets.audios.set(asset.name, asset);
+        else if (asset instanceof BrioFont) assets.fonts.set(asset.name, asset);
         else if (asset instanceof BrioMesh) assets.meshes.set(asset.name, asset);
         else if (asset instanceof BrioMaterial) assets.materials.set(asset.name, asset);
         else if (asset instanceof BrioShader) assets.shaders.set(asset.name, asset);
@@ -326,6 +332,7 @@ export class AssetLibrary {
             spriteSheet: assets.spriteSheets,
             atlas: assets.atlases,
             audio: assets.audios,
+            font: assets.fonts,
             model: assets.models,
             mesh: assets.meshes,
             material: assets.materials,
@@ -344,7 +351,8 @@ export class AssetLibrary {
             a.audios.get(name) ??
             a.models.get(name) ??
             a.meshes.get(name) ??
-            a.materials.get(name)
+            a.materials.get(name) ??
+            a.fonts.get(name)
         );
     }
 
@@ -361,6 +369,8 @@ export class AssetLibrary {
             this.#freeImage(asset.texture);
         } else if (asset instanceof BrioAudio) {
             asset.stop();
+            asset.dispose();
+        } else if (asset instanceof BrioFont) {
             asset.dispose();
         } else if (asset instanceof BrioModel) {
             asset.meshes.forEach((mesh) => this.#free(mesh));

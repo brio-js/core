@@ -308,7 +308,7 @@ function hasMaterial(objects: readonly BrioObject2D[]): boolean {
  */
 function hasLive(objects: readonly BrioObject2D[]): boolean {
     for (let i = 0; i < objects.length; i++) {
-        if (objects[i].blendMode === "additive" || objects[i].selfDrawn) return true;
+        if (objects[i].blendMode === "additive" || objects[i].selfDrawn?.isLive) return true;
     }
     return false;
 }

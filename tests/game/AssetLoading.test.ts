@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrioAudio } from "../../src/assets/BrioAudio";
+import { BrioFont } from "../../src/assets/BrioFont";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioMesh } from "../../src/assets/BrioMesh";
 import { BrioModel } from "../../src/assets/BrioModel";
@@ -395,5 +396,63 @@ describe("shared images and sounds", () => {
         expect(new BrioAudio("aud", "a.wav").shareFrom(first)).toBe(false);
         first.usePlaceholder();
         expect(first.element.src).toMatch(/^data:audio\/wav/);
+    });
+});
+
+describe("BrioFont", () => {
+    /** Fonts of the page, and a `FontFace` that refuses the content `"broken"`. */
+    function stubFonts(): Set<unknown> {
+        const fonts = new Set<unknown>();
+        class FakeFontFace {
+            public constructor(
+                public readonly family: string,
+                public readonly data: ArrayBuffer,
+                public readonly descriptors: FontFaceDescriptors,
+            ) {}
+            public load(): Promise<this> {
+                return new TextDecoder().decode(this.data) === "broken"
+                    ? Promise.reject(new Error("OTS parsing error"))
+                    : Promise.resolve(this);
+            }
+        }
+        vi.stubGlobal("FontFace", FakeFontFace);
+        Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+        return fonts;
+    }
+    afterEach(() => Reflect.deleteProperty(document, "fonts"));
+
+    it("is in the page while an owner needs it", async () => {
+        const fonts = stubFonts();
+        const answer = serve({ "a.woff2": "font" });
+        const game = newGame();
+        const owner = {};
+        const other = {};
+        const make = (): BrioFont =>
+            new BrioFont("fnt", "a.woff2", { family: "Pixel", weight: 700 });
+        await game.loadAssets([make()], { owner });
+        await game.loadAssets([make()], { owner: other });
+        expect(answer).toHaveBeenCalledTimes(1);
+        expect([...fonts]).toMatchObject([
+            { family: "Pixel", descriptors: { weight: "700", style: "normal" } },
+        ]);
+        expect(game.loading.items.map((item) => item.kind)).toContain("font");
+        game.releaseAssets(owner);
+        expect(fonts.size).toBe(1);
+        game.releaseAssets(other);
+        expect(fonts.size).toBe(0);
+    });
+
+    it("says which file is not a font", async () => {
+        stubFonts();
+        serve({ "a.woff2": "broken" });
+        await expect(new BrioFont("fnt", "a.woff2").load()).rejects.toThrow(/'fnt' from 'a.woff2'/);
+    });
+
+    it("warns where fonts cannot be loaded", async () => {
+        const report = vi.spyOn(BrioConsole, "report").mockImplementation(() => {});
+        const font = new BrioFont("fnt", "a.woff2");
+        await font.load();
+        expect(font.isLoaded).toBe(false);
+        expect(report.mock.calls.map(String)[0]).toMatch(/^warn,.*fallback font/);
     });
 });

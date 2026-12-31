@@ -118,6 +118,26 @@ _Avoid_: Profile, Bucket
 A 2D object that draws a string with a font, color, alignment, wrapping, outline and shadow; its size is measured from the text.
 _Avoid_: Label, TextSprite, Caption (as class names)
 
+**Font (`BrioFont`)**:
+A font file loaded with the other assets; texts name its family in `font`.
+_Avoid_: Typeface, Web Font (as class names)
+
+**Nine-Slice (`BrioNineSlice`)**:
+A sprite cut in nine parts, so its borders keep their size when it takes another size.
+_Avoid_: Nine-Patch, Sliced Sprite, Panel
+
+**Repeated Sprite (`BrioRepeatedSprite`)**:
+An area filled with copies of one sprite, which can scroll.
+_Avoid_: Tiling Sprite, Tiled Background
+
+**Shape (`BrioShape2D`)**:
+A rectangle, ellipse, line or polygon drawn in code. It has no collider of its own.
+_Avoid_: Graphics, Primitive
+
+**Tile Flip (`TileFlip`)**:
+How one tile of a map is turned: axes swapped first, then mirrored.
+_Avoid_: Tile Rotation, Tile Flags
+
 **Shader (`BrioShader`)**:
 Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
 _Avoid_: Program, Effect (for the asset)

@@ -323,7 +323,7 @@ export function resolveWorld(
                 warnings.push(`Tile map '${name}' no longer exists; its tiles are not restored.`);
                 return [];
             }
-            if (data.byteLength !== map.captureTiles().byteLength) {
+            if (!map.fitsTiles(data.byteLength / 4)) {
                 warnings.push(`Tile map '${name}' changed size; its tiles are not restored.`);
                 return [];
             }

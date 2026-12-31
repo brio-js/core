@@ -10,7 +10,7 @@ export type TextAlign = "left" | "center" | "right";
 export interface BrioTextOptions {
     /** Font size in pixels (defaults to `16`). */
     size?: number;
-    /** CSS font family list (defaults to `"sans-serif"`); web fonts must be loaded by the page. */
+    /** CSS font family list (defaults to `"sans-serif"`); a web font comes from a `BrioFont` or from the page. */
     font?: string;
     /** CSS font weight (defaults to `"normal"`). */
     weight?: "normal" | "bold" | number;

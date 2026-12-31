@@ -1,9 +1,12 @@
-import type { BrioSpriteSheet } from "../assets/BrioSpriteSheet";
-import type { BrioTileMap } from "../assets/BrioTileMap";
+import {
+    TILE_FLIP_DIAGONAL,
+    TILE_FLIP_X,
+    TILE_FLIP_Y,
+    type BrioTileMap,
+} from "../assets/BrioTileMap";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Surface = HTMLCanvasElement | OffscreenCanvas;
-type TileSource = CanvasImageSource;
 
 /**
  * Number of chunk surfaces kept per map before reuse. Beyond it, the least recently drawn chunk outside the
@@ -87,15 +90,22 @@ function getChunkCache(map: BrioTileMap): ChunkCache {
     return cache;
 }
 
+/** Whether every sheet of `map` has an image with a size: a chunk drawn earlier would keep the holes. */
+function isReady(map: BrioTileMap): boolean {
+    const tilesets = map.tilesets;
+    for (let i = 0; i < tilesets.length; i++) {
+        if (!(tilesets[i].sheet.texture.width > 0)) return false;
+    }
+    return tilesets.length > 0;
+}
+
 /**
- * Draws the tiles `[col0, col1] x [row0, row1]` of `map` with their top-left tile at `(baseX + col0 * tw, ...)`.
- * Tile ID `n > 0` draws cell `n - 1` of `sheet`; IDs beyond the sheet are skipped.
+ * Draws the tiles `[col0, col1] x [row0, row1]` of `map` with their top-left tile at `(baseX + col0 * tw, ...)`. An ID
+ * draws its cell of the last sheet that starts at or before it; IDs beyond that sheet are skipped.
  */
 function drawTileRange(
     target: Context2D,
     map: BrioTileMap,
-    sheet: BrioSpriteSheet,
-    source: TileSource,
     col0: number,
     row0: number,
     col1: number,
@@ -104,23 +114,48 @@ function drawTileRange(
     baseY: number,
 ): void {
     const tiles = map.tileData;
+    const flips = map.tileFlips;
+    const animated = map.isAnimated;
+    const tilesets = map.tilesets;
     const columns = map.columns;
     const tw = map.tileWidth;
     const th = map.tileHeight;
-    const sheetColumns = sheet.columns;
-    const cellCount = sheet.totalCells;
-    const cw = sheet.cellWidth;
-    const ch = sheet.cellHeight;
     for (let r = row0; r <= row1; r++) {
         const base = r * columns;
         const dy = baseY + r * th;
         for (let c = col0; c <= col1; c++) {
-            const id = tiles[base + c];
-            if (id === 0 || id > cellCount) continue;
-            const cell = id - 1;
-            const sx = (cell % sheetColumns) * cw;
-            const sy = Math.floor(cell / sheetColumns) * ch;
-            target.drawImage(source, sx, sy, cw, ch, baseX + c * tw, dy, tw, th);
+            const placed = tiles[base + c];
+            const id = animated ? map.shownTile(placed) : placed;
+            if (id === 0) continue;
+            let t = 0;
+            while (t < tilesets.length && tilesets[t].firstId > id) t++;
+            if (t === tilesets.length) continue;
+            const { sheet, firstId } = tilesets[t];
+            const cell = id - firstId;
+            if (cell >= sheet.totalCells) continue;
+            const source = sheet.texture.bitmap ?? sheet.texture.element;
+            const cw = sheet.cellWidth;
+            const ch = sheet.cellHeight;
+            const sx = (cell % sheet.columns) * cw;
+            const sy = Math.floor(cell / sheet.columns) * ch;
+            const dx = baseX + c * tw;
+            const flip = flips ? flips[base + c] : 0;
+            if (flip === 0) {
+                target.drawImage(source, sx, sy, cw, ch, dx, dy, tw, th);
+                continue;
+            }
+            const x = flip & TILE_FLIP_X ? -1 : 1;
+            const y = flip & TILE_FLIP_Y ? -1 : 1;
+            target.save();
+            target.translate(dx + tw / 2, dy + th / 2);
+            if (flip & TILE_FLIP_DIAGONAL) {
+                target.transform(0, y, x, 0, 0, 0);
+                target.drawImage(source, sx, sy, cw, ch, -th / 2, -tw / 2, th, tw);
+            } else {
+                target.transform(x, 0, 0, y, 0, 0);
+                target.drawImage(source, sx, sy, cw, ch, -tw / 2, -th / 2, tw, th);
+            }
+            target.restore();
         }
     }
 }
@@ -233,12 +268,9 @@ export function drawTileMaps(
 
     for (let m = 0; m < maps.length; m++) {
         const map = maps[m];
-        const sheet = map.tileset;
-        if (!sheet || !map.visible || map.opacity <= 0) continue;
+        if (!map.visible || map.opacity <= 0) continue;
         if (map.chunkColumns === 0 || map.chunkRows === 0) continue;
-        const texture = sheet.texture;
-        if (!(texture.width > 0)) continue;
-        const source: TileSource = texture.bitmap ?? texture.element;
+        if (!isReady(map)) continue;
 
         const tw = map.tileWidth;
         const th = map.tileHeight;
@@ -278,7 +310,7 @@ export function drawTileMaps(
                         sink.refused++;
                         continue;
                     }
-                    drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, ox, oy);
+                    drawTileRange(ctx, map, col0, row0, col1, row1, ox, oy);
                     drawn++;
                     continue;
                 }
@@ -295,7 +327,7 @@ export function drawTileMaps(
                             sink.refused++;
                             continue;
                         }
-                        drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, ox, oy);
+                        drawTileRange(ctx, map, col0, row0, col1, row1, ox, oy);
                         drawn++;
                         continue;
                     }
@@ -303,18 +335,7 @@ export function drawTileMaps(
                     cctx.clearRect(0, 0, width, height);
                     cctx.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
                     cctx.imageSmoothingQuality = ctx.imageSmoothingQuality;
-                    drawTileRange(
-                        cctx,
-                        map,
-                        sheet,
-                        source,
-                        col0,
-                        row0,
-                        col1,
-                        row1,
-                        -col0 * tw,
-                        -row0 * th,
-                    );
+                    drawTileRange(cctx, map, col0, row0, col1, row1, -col0 * tw, -row0 * th);
                     cache.rasterVersions[index] = version;
                     cache.rasterIds[index] = ++rasterCount;
                 }
@@ -373,11 +394,9 @@ const mapSurfaces = new WeakMap<BrioTileMap, MapSurface>();
 export function tileMapSurface(
     map: BrioTileMap,
 ): { readonly surface: Surface; readonly version: number } | undefined {
-    const sheet = map.tileset;
-    const texture = sheet?.texture;
     const width = map.columns * map.tileWidth;
     const height = map.rows * map.tileHeight;
-    if (!sheet || !texture || !(texture.width > 0) || width === 0 || height === 0) return undefined;
+    if (!isReady(map) || width === 0 || height === 0) return undefined;
     let entry = mapSurfaces.get(map);
     if (!entry) {
         const scale = Math.min(1, MAX_MAP_SURFACE / width, MAX_MAP_SURFACE / height);
@@ -399,7 +418,6 @@ export function tileMapSurface(
     if (!ctx) return undefined;
     if (entry.mapVersion === map.version) return entry;
     entry.mapVersion = map.version;
-    const source: TileSource = texture.bitmap ?? texture.element;
     ctx.setTransform(entry.scale, 0, 0, entry.scale, 0, 0);
     ctx.imageSmoothingEnabled = entry.scale < 1;
     for (let cy = 0; cy < map.chunkRows; cy++) {
@@ -418,7 +436,7 @@ export function tileMapSurface(
                 (col1 - col0 + 1) * map.tileWidth,
                 (row1 - row0 + 1) * map.tileHeight,
             );
-            drawTileRange(ctx, map, sheet, source, col0, row0, col1, row1, 0, 0);
+            drawTileRange(ctx, map, col0, row0, col1, row1, 0, 0);
             entry.version++;
         }
     }

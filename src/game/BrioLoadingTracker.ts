@@ -32,6 +32,7 @@ export type BrioAssetKind =
     | "spriteSheet"
     | "atlas"
     | "audio"
+    | "font"
     | "model"
     | "mesh"
     | "material"
