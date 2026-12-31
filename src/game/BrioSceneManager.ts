@@ -1,6 +1,11 @@
 import type { BrioScene } from "../core/BrioScene";
 import type { BrioSceneState } from "../core/BrioScene";
 import { BrioSceneLoad, type BrioSceneLoadMode } from "./BrioSceneLoad";
+import {
+    BrioSceneTransition,
+    type BrioSceneTransitionOptions,
+    type SceneTransitionHost,
+} from "./BrioSceneTransition";
 import type { PreloadAsset } from "./BrioGame";
 
 /** Options of `game.scenes.load()`. */
@@ -116,6 +121,11 @@ export class BrioSceneManager implements Iterable<[string, BrioScene]> {
     #overlayTail: Promise<void> = Promise.resolve();
     readonly #contents = new Map<BrioScene, ContentLoad>();
     readonly #unloads = new Map<BrioScene, Promise<void>>();
+    #transition: BrioSceneTransition | undefined = undefined;
+    readonly #transitionHost: SceneTransitionHost = {
+        push: (name) => this.push(name),
+        pop: () => this.pop(),
+    };
     #inFrame: boolean = false;
     #deferred: Array<() => void> = [];
 
@@ -228,6 +238,38 @@ export class BrioSceneManager implements Iterable<[string, BrioScene]> {
      */
     public load(name: string, options: BrioSceneLoadOptions = {}): BrioSceneLoad {
         return this.#enqueue(this.#find(name), options.mode ?? "single", options.activate ?? true);
+    }
+
+    /**
+     * Opens a scene alone, like `game.setScene()`, behind a cover: the canvas is covered while the scene loads, and
+     * uncovered once it is open. The cover is drawn over the whole canvas, the `"ui"` layers included; interface elements of
+     * the page (`game.ui`) stay above it. Another change of scene takes its place, and a transition to a third one goes on
+     * from what is covered.
+     *
+     * @param name Name of a registered scene
+     * @param options How the canvas is covered
+     * @returns The transition, to follow it
+     * @throws {Error} When no scene has that name, or no scene has the name of `options.loading`
+     * @example
+     * ```ts
+     * await game.scenes.transition("level_2", { type: "fade", duration: 0.5, loading: "loading" }).done;
+     * ```
+     */
+    public transition(name: string, options: BrioSceneTransitionOptions = {}): BrioSceneTransition {
+        const scene = this.#find(name);
+        if (options.loading !== undefined) this.#find(options.loading);
+        const running = this.#transition;
+        if (running && !running.load.isSettled && running.load.scene === scene) return running;
+        const load = this.#enqueue(scene, "single", false);
+        const cover = running?.cover ?? 0;
+        running?.finish();
+        this.#transition = new BrioSceneTransition(load, this.#transitionHost, options, cover);
+        return this.#transition;
+    }
+
+    /** The transition under way, or `undefined`. */
+    public get currentTransition(): BrioSceneTransition | undefined {
+        return this.#transition;
     }
 
     /**
@@ -376,6 +418,16 @@ export class BrioSceneManager implements Iterable<[string, BrioScene]> {
         }
     }
 
+    /** Moves the transition on, before the frame. @internal */
+    public advanceTransition(deltaTime: number): void {
+        const transition = this.#transition;
+        if (!transition) return;
+        transition.advance(deltaTime);
+        if (transition.phase === "done" && this.#transition === transition) {
+            this.#transition = undefined;
+        }
+    }
+
     /** Opens the frame: changes asked for from now on wait for `endFrame()`. Also puts the scenes in order. @internal */
     public beginFrame(): void {
         this.#inFrame = true;
@@ -457,6 +509,8 @@ export class BrioSceneManager implements Iterable<[string, BrioScene]> {
     /** Gives up every load (`game.end()`). @internal */
     public end(): void {
         this.#supersedeAll();
+        this.#transition?.finish();
+        this.#transition = undefined;
         this.#deferred.length = 0;
         this.#inFrame = false;
     }

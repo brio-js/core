@@ -17,12 +17,16 @@ import { BrioMouse } from "../input/BrioMouse";
 import { BrioTouch } from "../input/BrioTouch";
 import { BrioGamepad } from "../input/BrioGamepad";
 import { BrioInputMap } from "../input/BrioInputMap";
-import { BrioSpatialAudio, type BrioAudioEmitterState } from "../audio/BrioSpatialAudio";
+import {
+    BrioSpatialAudio,
+    type BrioAudioEmitterState,
+    type BrioSpatialTarget,
+} from "../audio/BrioSpatialAudio";
 import { BrioMusicPlayer } from "../audio/BrioMusicPlayer";
 import { BrioUI } from "../ui/BrioUI";
 import type { BrioStateRegistry } from "../ui/BrioStateRegistry";
 import { BrioCamera2D } from "../cameras/BrioCamera2D";
-import { BrioCamera3D } from "../cameras/BrioCamera3D";
+import { BrioCamera3D, firstCanvasCamera } from "../cameras/BrioCamera3D";
 import { BrioLayer } from "../core/BrioLayer";
 import { BrioRegistry } from "../core/BrioRegistry";
 import { BrioSectors } from "../core/BrioSectors";
@@ -51,6 +55,7 @@ import {
     type BrioLoadOptions,
 } from "./BrioLoadingTracker";
 import { BrioSceneManager, type BrioSceneSetState } from "./BrioSceneManager";
+import type { Vec3 } from "../math/vec3";
 import { BrioVec2 } from "../math/vec2";
 import { BrioRandom, BrioRandomSeed } from "../math/BrioRandom";
 import { BrioAtlas } from "../assets/BrioAtlas";
@@ -82,7 +87,14 @@ import { isShaped, readBounds } from "../math/shapes3D";
 import { CollisionEventSystem } from "../physics/BrioCollisionEvents";
 import { PhysicsStep } from "../physics/PhysicsStep";
 import { ScratchVec2 } from "../math/scratch";
-import { BrioPhysics, type BrioPickHit, type BrioPickOptions } from "../physics/BrioPhysics";
+import {
+    BrioPhysics,
+    type BrioPickHit,
+    type BrioPickOptions,
+    type BrioQueryOptions,
+    type BrioRaycastHit2D,
+    type BrioRaycastHit3D,
+} from "../physics/BrioPhysics";
 
 // #region --> TYPES-INTERFACES
 
@@ -728,14 +740,22 @@ export class BrioGame {
                 cameraOf(this.#scenes.active?.compositorSource) ??
                 cameraOf(this.#scenes.base?.compositorSource);
             if (camera) return camera;
-            const cameras3D = this.#assets.cameras3D.list;
-            if (cameras3D.length > 0) return cameras3D[0];
+            const camera3D = firstCanvasCamera(this.#assets.cameras3D.list);
+            if (camera3D) return camera3D;
             const cameras2D = this.#assets.cameras2D.list;
             return cameras2D.length > 0 ? cameras2D[0] : undefined;
         },
         width: () => this.#width,
         getAudio: (name: string) => this.#updater.getAudio(name),
+        isBlocked: (from, to, is3D, target, { groups }) =>
+            this.#isSoundBlocked(from, to, is3D, target, groups),
     });
+    // Kept apart from the default lists of `physics`, whose hits a game may still be reading
+    readonly #soundWay = { x: 0, y: 0, z: 0 };
+    readonly #soundQuery2D: BrioQueryOptions<BrioObject2D> = { triggers: false };
+    readonly #soundQuery3D: BrioQueryOptions<BrioObject3D> = { triggers: false };
+    readonly #soundHits2D: BrioRaycastHit2D[] = [];
+    readonly #soundHits3D: BrioRaycastHit3D[] = [];
     readonly #music: BrioMusicPlayer = new BrioMusicPlayer((name: string) =>
         this.#updater.getAudio(name),
     );
@@ -1377,6 +1397,37 @@ export class BrioGame {
         this.#canvas.style.width = `${this.#width * this.#displayScale}px`;
         this.#canvas.style.height = `${this.#height * this.#displayScale}px`;
         this.#ui.layout();
+    }
+
+    /** Whether a solid collider stands between the listener and a sound; the object that makes it never counts. */
+    #isSoundBlocked(
+        from: Readonly<Vec3>,
+        to: Readonly<Vec3>,
+        is3D: boolean,
+        target: BrioSpatialTarget | undefined,
+        groups: number,
+    ): boolean {
+        const way = this.#soundWay;
+        way.x = to.x - from.x;
+        way.y = to.y - from.y;
+        way.z = is3D ? to.z - from.z : 0;
+        const distance = Math.sqrt(way.x * way.x + way.y * way.y + way.z * way.z);
+        if (distance === 0) return false;
+        let hits: readonly { distance: number }[];
+        if (is3D) {
+            const query = this.#soundQuery3D;
+            query.groups = groups;
+            query.exclude = target instanceof BrioObject3D ? target : undefined;
+            hits = this.physics.raycastAll3D(from, way, distance, query, this.#soundHits3D);
+        } else {
+            const query = this.#soundQuery2D;
+            query.groups = groups;
+            query.exclude = target instanceof BrioObject2D ? target : undefined;
+            hits = this.physics.raycastAll2D(from, way, distance, query, this.#soundHits2D);
+        }
+        // The body that the listener is in, such as the player of a first-person game, muffles nothing
+        for (let i = 0; i < hits.length; i++) if (hits[i].distance > 0) return true;
+        return false;
     }
 
     /** Maps logical pixels to canvas pixels on the main context (start of every frame). */
@@ -2271,6 +2322,8 @@ export class BrioGame {
         rawDeltaTime: number,
         callbackFn: ((updater: BrioUpdater, deltaTime: number) => void) | undefined,
     ): void {
+        this.#scenes.advanceTransition(deltaTime);
+        this.#input.isHeldBack = this.#scenes.currentTransition?.blocksInput ?? false;
         this.#scenes.beginFrame();
         try {
             this.#runFrame(deltaTime, rawDeltaTime, callbackFn);
@@ -2339,7 +2392,7 @@ export class BrioGame {
         if (interpolating) this.#applyInterpolation();
         this.#runSystems("preRender", deltaTime);
         this.#playbackCommands();
-        this.#spatialAudio.update();
+        this.#spatialAudio.update(deltaTime);
         // Ranked after the emitters measured their distances for this frame
         BrioAudioMixer.updateVoices();
         if (profiling) {
@@ -2694,6 +2747,12 @@ export class BrioGame {
             this.#frameDebug,
             this.pixelRatio,
         );
+
+        const transition = this.#scenes.currentTransition;
+        if (transition) {
+            this.#applyBaseTransform();
+            transition.draw(this.ctx, this.#width, this.#height);
+        }
 
         if (renderConfig.fpsOverlay.enabled) {
             const overlay = renderConfig.fpsOverlay;
@@ -3504,12 +3563,11 @@ export class BrioGame {
                 mesh: (name) => this.#assets.meshes.get(name),
                 camera3D: () => {
                     // A menu over the level usually has no camera of its own
-                    const own =
-                        this.#scenes.active?.compositorSource.cameras3D.at(0) ??
-                        this.#scenes.base?.compositorSource.cameras3D.at(0);
-                    if (own) return own;
-                    const cameras3D = this.#assets.cameras3D.list;
-                    return cameras3D.length > 0 ? cameras3D[0] : undefined;
+                    return (
+                        firstCanvasCamera(this.#scenes.active?.compositorSource.cameras3D ?? []) ??
+                        firstCanvasCamera(this.#scenes.base?.compositorSource.cameras3D ?? []) ??
+                        firstCanvasCamera(this.#assets.cameras3D.list)
+                    );
                 },
                 get width() {
                     return game.#width;
@@ -3761,7 +3819,7 @@ export class BrioGame {
         }
 
         // Silencing this session's sounds, then releasing the mixer hold taken by pause()
-        this.#spatialAudio.stopAll();
+        this.#spatialAudio.end();
         this.#music.stopAll();
         // Interface registrations end with the session; persisted stores write their pending changes
         void this.#ui.dispose();
@@ -4186,7 +4244,7 @@ interface GameSaveReferences {
 /** Camera that hears for a scene: its first 3D one, or its first 2D one. */
 function cameraOf(source: CompositorSource | undefined): BrioCamera3D | BrioCamera2D | undefined {
     if (!source) return undefined;
-    return source.cameras3D.length > 0 ? source.cameras3D[0] : source.cameras2D[0];
+    return firstCanvasCamera(source.cameras3D) ?? source.cameras2D[0];
 }
 
 /** Objects of a captured world by name. */

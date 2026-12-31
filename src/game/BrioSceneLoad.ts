@@ -12,8 +12,8 @@ export type BrioSceneLoadStatus = "queued" | "loading" | "ready" | "open" | "can
 /** Listener of `BrioSceneLoad.onProgress()`. */
 export type BrioSceneProgressListener = (progress: number, load: BrioSceneLoad) => void;
 
-/** A promise of whether something happened, with its settling functions. */
-class Outcome {
+/** A promise of whether something happened, with its settling functions. @internal */
+export class Outcome {
     public readonly promise: Promise<boolean>;
     #resolve: (value: boolean) => void = () => {};
     #reject: (error: Error) => void = () => {};

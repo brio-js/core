@@ -62,7 +62,6 @@ Last updated: 2026-12-31 (v0.6.0).
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
 - Joints between bodies.
-- Scene transitions.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
@@ -73,6 +72,9 @@ Last updated: 2026-12-31 (v0.6.0).
 The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - Several scenes at once (`game.scenes`): additive loads, unloads, pause menus over a level.
+- Scene transitions with a fade, a wipe, an iris or a drawing of the game, and loading scenes.
+- 3D cameras that draw into an image, for minimaps, mirrors and screens.
+- Reverb zones, and sounds muffled behind walls.
 - Normal, metallic-roughness, occlusion and emissive maps, blended textures, and the glTF materials that use them.
 - Nine-slices, repeated sprites, 2D shapes and fonts loaded with the assets.
 - Turned and animated tiles, and tile maps with several sheets.

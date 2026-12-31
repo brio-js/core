@@ -40,6 +40,14 @@ _Avoid_: Main Scene, Focused Scene
 A scene opened over the others by `game.scenes.push()`, such as a pause menu. It stops them until `pop()`, and checkpoints and saves leave it out.
 _Avoid_: Modal, Popup Scene
 
+**Scene Transition (`BrioSceneTransition`)**:
+A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`).
+_Avoid_: Transition (alone, which is a way between animation states), Screen Wipe, Crossfade (the two scenes are never mixed)
+
+**Loading Scene**:
+The scene that a **Scene Transition** shows while the new one loads (`loading`).
+_Avoid_: Splash Screen, Loader
+
 **Object2D (`BrioObject2D`)**:
 A concrete 2D interactive entity within a scene that possesses a 2D spatial transform and optional 2D visual, physical, or behavioral capabilities.
 _Avoid_: BrioObject (as an ambiguous alias), Actor2D, Node2D, Sprite (when referring to the entity itself)
@@ -207,7 +215,7 @@ The picture a GPU backend holds on its private canvas since the last `present()`
 _Avoid_: Framebuffer, Back Buffer (for this picture)
 
 **Render Target (`BrioRenderTarget`)**:
-An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`.
+An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`. A 3D camera draws into one with `camera.renderTarget`.
 _Avoid_: Framebuffer, Offscreen Canvas (for the engine object)
 
 **Render Scale (`camera.renderScale`)**:
@@ -392,6 +400,14 @@ _Avoid_: Channel, Track
 **Audio Emitter (`BrioAudioEmitter`)**:
 One playing positional sound, at a fixed world point (`game.audio.playAt`) or following an object (`game.audio.playOn`), whose panning and gain follow its distance and direction from the **Audio Listener**. Directional emitters shape the sound with cones around their forward axis.
 _Avoid_: Sound Source, Speaker, 3D Sound
+
+**Reverb Zone (`BrioReverbZone`)**:
+A part of the world whose positional sounds are heard with an echo made in code. In the `fade` around it the echo gets weaker.
+_Avoid_: Reverb Volume (volume is loudness here), Echo Area
+
+**Sound Occlusion (`occlusion`)**:
+The muffling of a positional sound while a solid collider stands between it and the **Audio Listener**.
+_Avoid_: Obstruction, Occlusion Culling (nothing is left out)
 
 **Ducking**:
 Lowering one bus while another plays, such as music under dialogue or effects (`BrioAudioMixer.duck`). The gain ramps down over the attack when the first voice of the trigger bus starts and back up over the release after its last voice.

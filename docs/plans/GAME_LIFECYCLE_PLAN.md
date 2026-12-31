@@ -77,7 +77,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; transitions open | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes wait for R-06 | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
@@ -85,10 +85,10 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
-| WP-44 camera controllers | Pointer Lock done; controllers, follow, shake, render-target camera open | P-05 |
+| WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
 | WP-45 input | Input map, injection and virtual controls done | U-02 for canvas-widget controls |
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
-| WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02) done; effects open | S-04 |
+| WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
 | WP-49 to WP-51 demos | Lantern Courtyard and the showcase games exist; the three target demos do not | X-04 |
 | WP-52 benchmark, WP-53 release | Benchmark done; release open | F-03, X-03 |
@@ -146,7 +146,7 @@ Next steps, in this order (the performance track the maintainer asked for, most 
 1. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
-P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
+and V-00 phases 0 to 2, which need
 the maintainer's headset.
 
 Measurement caveats for these packages:
@@ -1327,7 +1327,7 @@ Done: `src/audio/BrioMusicPlayer.ts` (`game.music`), `BrioAudioMixer.duck()`, an
 - Ducking is a rule on the mixer (`duck(target, { by, amount, attack, release })`), counted per bus from voice start and end. While several rules apply to one bus the lowest amount wins, and bus volume changes keep the duck factor.
 - In the `HTMLAudioElement` fallback, crossfades and ducking are skipped: tracks switch at once, and the loop region is followed from `timeupdate`, which fires only a few times per second, so the loop point is approximate. `suspend()` pauses the elements that were playing and `resume()` restarts only those.
 
-#### S-04 Environment effects `[ ]`
+#### S-04 Environment effects `[x]`
 
 P3, M. Depends on S-02, P-02.
 
@@ -1335,6 +1335,14 @@ P3, M. Depends on S-02, P-02.
 - Occlusion: a low-pass `BiquadFilterNode` per emitter driven by a raycast from the listener, at a reduced rate.
 
 Accept: entering a zone ramps the send; an occluder between listener and emitter lowers the cutoff.
+
+Done on 2026-12-31: `src/audio/BrioReverbZone.ts`, and the sends, filter and `game.audio.occlusion` in `src/audio/BrioSpatialAudio.ts`. Tests: `tests/audio/AudioEnvironment.test.ts` with fake Web Audio for both acceptance points, and `e2e/audio-environment.spec.ts`, which renders the echo offline in Chromium and measures how it dies out. Decisions taken while building it:
+
+- The zone of a sound is that of its emitter, not of the listener: a voice in a cave echoes when heard from outside. A sound in several zones is sent to all of them.
+- The send leaves after the distance gain and the filter, so the echo falls with distance and is muffled too. It is taken before the volume of the audio, so the send carries that volume itself; a change of `audio.volume` reaches the echo at the next frame.
+- The noise comes from a `BrioRandom` with a fixed seed, never from `game.random`: the sound of a zone must not change a replay.
+- Occlusion is asked per sound (`occlusion: true`), because each check casts a ray. The body around the listener and the object that makes the sound never count; its children do. One ray gives a yes or a no: partial occlusion would need several.
+- Without Web Audio neither effect exists.
 
 ### Track P: physics, queries, controllers
 
@@ -1417,7 +1425,7 @@ triangles, building took 0.3 s and a query 0.2 to 6 microseconds (Node, on the d
 - A save keeps the name of the mesh, not its triangles.
 - Not in this package: joints, which `ROADMAP.md` listed under this number without a design here.
 
-#### P-05 Camera controllers `[~]`
+#### P-05 Camera controllers `[x]`
 
 P1, M. Depends on R-01; the third-person arm uses P-02. Design: WP-44.
 
@@ -1432,7 +1440,11 @@ Slice 1 done: the three controls in `src/cameras/BrioCameraControls.ts`, `BrioCa
 - The arm returns with exponential smoothing; `BrioSpring` comes with A-09 and can replace it.
 - The shake moves the eye and the target together inside the view matrix, so code reading `camera.position` never sees it.
 
-Slice 2 (open): render-target cameras for minimaps, after render targets (R-01 slice 3).
+Slice 2 done on 2026-12-31: `BrioCamera3D.renderTarget`. Tests: `tests/rendering/CameraRenderTarget.test.ts`, and `e2e/camera-target.spec.ts` with its WebGPU twin, where a screen shows two objects that only the other camera sees. Decisions taken:
+
+- These cameras draw first in the frame, those of the game before those of its scenes, so every pass on the canvas shows the image of the same frame. They are not sorted among themselves: one that sees the screen of a camera drawn after it sees its image of the frame before.
+- They never count as the first camera of a scene, which hears sounds and picks objects.
+- Only 3D cameras: 2D cameras draw on the 2D canvas, which is not a render target. A 2D minimap uses a second `BrioCamera2D` with its own viewport.
 
 ### Track C: content flow
 
@@ -1464,9 +1476,17 @@ Done on 2026-12-31: `src/game/BrioSceneManager.ts` and `src/game/BrioSceneLoad.t
 - `game.addObject()` and the rest of the game-level API still add to the game, not to the active scene: scenes have methods of their own.
 - Setting an active scene does not change render settings (`game.rendering`): they belong to the game and to cameras.
 
-#### C-03 Transitions `[ ]`
+#### C-03 Transitions `[x]`
 
 P2, S. Depends on C-02, R-06. Design: WP-32. Accept: as in WP-32.
+
+Done on 2026-12-31, without shader wipes: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
+
+- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader stay with R-06, as one more `type`.
+- The cover waits for the new scene, so a slow load is never seen half done. With `loading`, that scene opens as an overlay, which stops the old one, and the load is held until the canvas is covered again.
+- The time is that of the game, after its clamp of long frames: a frame that took long does not jump over the transition.
+- Holding input back works on actions (`game.input`). Raw devices and DOM interfaces still answer. A key held through the transition counts as down afterwards, and not as pressed again.
+- Another change of scene ends the transition with `done` as `false`; a new transition goes on from what is covered.
 
 #### C-04 Storage v2 `[x]`
 

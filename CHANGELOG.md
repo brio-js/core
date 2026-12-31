@@ -33,6 +33,18 @@ While the major version is `0`, minor releases may include breaking changes.
   requests come first; `push(name)` opens a pause menu over the scenes, which stop, and `pop()` closes it. `scene.order`,
   `scene.visible` and `scene.view` say how the open scenes are drawn: with `view = "active"`, a scene is drawn through the
   cameras of the active one, in the same 3D passes and with the lights of both.
+- **Scene transitions** (C-03): `game.scenes.transition(name, { type, duration, color })` covers the canvas with a `"fade"`, a
+  `"wipe"`, an `"iris"` or a function of yours, changes the scene behind it and uncovers it. `loading` names a scene to show
+  while the new one loads, and the actions of `game.input` report nothing meanwhile unless `blockInput` is `false`. When the
+  new scene cannot be loaded, the old one shows again and `done` rejects.
+- `game.input.blocked` makes every action report nothing, for cutscenes.
+- **Cameras that draw into an image** (P-05): `camera3D.renderTarget` for minimaps, mirrors and screens; a material shows the
+  image of the same frame with `target.texture()`. WebGPU and WebGL2; `Canvas2DBackend` leaves these cameras out and says so
+  once.
+- **Reverb zones** (S-04): positional sounds inside a `BrioReverbZone` (`game.audio.addReverbZone()`) echo, with `decay`,
+  `damping`, `wet` and a `fade` around the zone. The echo is made in code, so it needs no file.
+- **Sounds behind walls** (S-04): sounds played with `occlusion: true` are muffled while a solid collider stands between them
+  and the listener. `game.audio.occlusion` has the collision `groups`, the `cutoff` and the `interval` between checks.
 - **Material maps** (R-03): `normalMap` with `normalScale`, `metallicRoughnessMap`, `occlusionMap` with
   `occlusionStrength`, and `emissiveMap`, on WebGL2 and WebGPU. Normal maps need no tangents. `Canvas2DBackend` ignores
   them, as it ignores `texture`.

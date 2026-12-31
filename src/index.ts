@@ -59,6 +59,7 @@ import {
 } from "./cameras/BrioCameraControls";
 import { BrioAudio as Audio } from "./assets/BrioAudio";
 import { BrioAudioMixer as AudioMixer } from "./audio/BrioAudioMixer";
+import { BrioReverbZone as ReverbZone } from "./audio/BrioReverbZone";
 import {
     BrioSpatialAudio as SpatialAudio,
     BrioAudioEmitter as AudioEmitter,
@@ -77,6 +78,7 @@ import { BrioVirtualInput as VirtualInput } from "./input/BrioVirtualInput";
 import { BrioDialogue as Dialogue } from "./ui/BrioDialogue";
 import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
 import { BrioSceneLoad as SceneLoad } from "./game/BrioSceneLoad";
+import { BrioSceneTransition as SceneTransition } from "./game/BrioSceneTransition";
 import { BrioSceneManager as SceneManager } from "./game/BrioSceneManager";
 import { BrioTextReveal as TextReveal } from "./ui/BrioTextReveal";
 import { parseTextMarkup } from "./ui/BrioTextMarkup";
@@ -190,7 +192,9 @@ export type {
     BrioVoiceStats,
 } from "./audio/BrioAudioMixer";
 export type { BrioMusicOptions } from "./audio/BrioMusicPlayer";
+export type { BrioReverbZoneOptions } from "./audio/BrioReverbZone";
 export type {
+    BrioOcclusionSettings,
     BrioSpatialSoundOptions,
     BrioAudioListenerPose,
     BrioAudioListenerSource,
@@ -469,6 +473,13 @@ export type {
     BrioSceneProgressListener,
 } from "./game/BrioSceneLoad";
 export type { BrioSceneLoadOptions, BrioScenePushOptions } from "./game/BrioSceneManager";
+export type {
+    BrioSceneTransitionOptions,
+    SceneTransitionDirection,
+    SceneTransitionDraw,
+    SceneTransitionFrame,
+    SceneTransitionPhase,
+} from "./game/BrioSceneTransition";
 export type { AssetFetch, AssetFiles } from "./assets/assetFetch";
 export type { SubmittedDraw, SubmittedInstances } from "./rendering/gpu/RenderSubmission";
 export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBatch";
@@ -569,6 +580,7 @@ export {
     BrioThirdPersonControls,
     Audio as BrioAudio,
     AudioMixer as BrioAudioMixer,
+    ReverbZone as BrioReverbZone,
     SpatialAudio as BrioSpatialAudio,
     AudioEmitter as BrioAudioEmitter,
     MusicPlayer as BrioMusicPlayer,
@@ -581,6 +593,7 @@ export {
     VirtualInput as BrioVirtualInput,
     LoadingTracker as BrioLoadingTracker,
     SceneLoad as BrioSceneLoad,
+    SceneTransition as BrioSceneTransition,
     SceneManager as BrioSceneManager,
     Dialogue as BrioDialogue,
     TextReveal as BrioTextReveal,
@@ -695,6 +708,7 @@ const Brio = {
     Camera3D,
     Audio,
     AudioMixer,
+    ReverbZone,
     SpatialAudio,
     AudioEmitter,
     MusicPlayer,
@@ -707,6 +721,7 @@ const Brio = {
     VirtualInput,
     LoadingTracker,
     SceneLoad,
+    SceneTransition,
     SceneManager,
     Dialogue,
     TextReveal,
