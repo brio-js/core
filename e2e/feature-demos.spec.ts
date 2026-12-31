@@ -153,6 +153,12 @@ test.describe("3d-skeleton-parade", () => {
         await advanceFrames(page, 15);
         await page.keyboard.up("e");
         expect(await textOf(page, "txt_hud")).toContain("clip: Idle + Wave (arm layer)");
+        await page.keyboard.press("Space");
+        await advanceFrames(page, 6);
+        expect(await textOf(page, "txt_hud")).toContain("clip: Jump");
+        expect((await positionOf(page, "obj_hero")).y).toBeGreaterThan(0.1);
+        await advanceFrames(page, 50);
+        expect(await textOf(page, "txt_hud")).toContain("clip: Idle");
     });
 });
 

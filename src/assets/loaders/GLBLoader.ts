@@ -6,6 +6,7 @@ import { ParsedModelData, ParsedModelNode, PendingTexture } from "./OBJLoader";
 import { CSSColor } from "../../tools/base_types";
 import { Mat4, Matrix4 } from "../../math/index";
 import { buildGLTFRig, normalizeInfluences, type GLTFRig } from "./gltfAnimation";
+import { readGLTFLights } from "./gltfLights";
 import { readGLTFLevels, type GLTFNodeLevels } from "./gltfLevels";
 import { linearToSrgb } from "../../rendering/color";
 import {
@@ -965,6 +966,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
     }
 
     const levels = readGLTFLevels(doc, nodeLocalMatrix, warnings);
+    const lights = readGLTFLights(doc, warnings);
     const records: SceneNodeRecord[] = [];
     const visited = new Set<number>();
     const visit = (
@@ -1004,6 +1006,7 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             scale: { x: 1, y: 1, z: 1 },
             meshes: [],
             joint: joints.has(index),
+            light: lights.get(index),
         };
         const record: SceneNodeRecord = {
             node,

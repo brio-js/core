@@ -134,6 +134,10 @@ export interface SpriteDraw {
      * `parameters` apply. Plain sprite when omitted, or when the backend cannot use the shader.
      */
     material?: BrioMaterial | undefined;
+    /** Color the image is multiplied with, as `0xRRGGBB` (white when omitted). Not applied with a `material`. */
+    tint?: number;
+    /** Whether the sprite adds its light to what is under it instead of covering it. Not applied with a `material`. */
+    additive?: boolean;
 }
 
 /**
@@ -212,6 +216,11 @@ export interface RenderPassDescriptor {
     viewport: ViewportRect;
     /** CSS color the viewport is filled with first; without it (or with a translucent one) the 2D content under the viewport is erased. */
     clearColor: string | undefined;
+    /**
+     * Whether the pass draws over what is under the viewport instead of erasing it: only the depth is cleared, and
+     * `clearColor` is not used. Ignored by passes into a render target, and by backends of the per-object API.
+     */
+    keepColor?: boolean;
     /** View-projection matrix of the pass camera, shared by every draw of the pass (uploaded once per pass). */
     viewProjection: Mat4;
     /** Camera position, fog, tone mapping, exposure and shadow reuse of the pass. */

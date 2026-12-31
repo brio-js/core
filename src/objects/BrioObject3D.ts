@@ -14,6 +14,7 @@ import { CollisionListener, CollisionListeners } from "../physics/BrioCollisionE
 import { Vec3 } from "../math/vec3";
 import { captureBody, CollisionColliderType } from "./BrioObject2D";
 import { BrioRigidBody, type BrioRigidBodyState } from "../physics/BrioRigidBody";
+import type { BrioLight } from "./BrioLight";
 import { BrioTransform3D } from "./BrioTransform3D";
 
 /**
@@ -59,6 +60,9 @@ export interface BrioObject3DState {
     readonly body?: BrioRigidBodyState;
     /** What the animator plays, or `undefined` without one. */
     readonly animator?: BrioAnimatorState;
+    /** Sprite and mirroring of a `BrioSprite3D`. */
+    readonly sprite?: string;
+    readonly flipX?: boolean;
     /** Child parts at capture time. */
     readonly children: readonly BrioObject3D[];
 }
@@ -113,6 +117,9 @@ export class BrioObject3D implements VisualSlotOwner {
     #entityId: number = -1;
     #parent?: BrioObject3D;
     readonly #children: BrioObject3D[] = [];
+    readonly #lights: BrioLight[] = [];
+    /** Lights of this object and of all its parts, so that a search for lights skips the branches without any. */
+    #lightCount: number = 0;
     /** Sequential 1-based instance ID when spawned via `game.instantiate()`, or `0` for a manually created object. */
     public instanceId: number = 0;
     /**
@@ -539,6 +546,12 @@ export class BrioObject3D implements VisualSlotOwner {
                 : child.#name;
             copy.addChild(BrioObject3D.clone(child, childName));
         }
+        for (const light of source.#lights) {
+            const own = light.name.startsWith(source.#name);
+            copy.addLight(
+                light.clone(own ? name + light.name.slice(source.#name.length) : light.name),
+            );
+        }
         const animator = source.animator;
         if (animator) {
             const twins = new Map<BrioObject3D, BrioObject3D>();
@@ -648,6 +661,7 @@ export class BrioObject3D implements VisualSlotOwner {
         child.#parent = this;
         this.#children.push(child);
         this.#transform.addChild(child.transform);
+        this.#countLights(child.#lightCount);
         return this;
     }
 
@@ -663,8 +677,88 @@ export class BrioObject3D implements VisualSlotOwner {
             this.#children.splice(idx, 1);
             child.#parent = undefined;
             this.#transform.removeChild(child.transform);
+            this.#countLights(-child.#lightCount);
         }
         return this;
+    }
+
+    #countLights(change: number): void {
+        if (change === 0) return;
+        for (let at: BrioObject3D | undefined = this; at; at = at.#parent) at.#lightCount += change;
+    }
+
+    /** Lights that belong to this object (not to its parts), attached with `addLight()`. */
+    public get lights(): readonly BrioLight[] {
+        return this.#lights;
+    }
+
+    /**
+     * Makes a light belong to this object: its `position` and `direction` are then relative to the object, and it moves
+     * and turns with it. It lights the scene while the object is in it and visible, so do not add it to the game or the
+     * scene too. A light belongs to one object: it leaves the one it had.
+     *
+     * @param light Light to attach
+     * @returns This `BrioObject3D` instance
+     * @example
+     * ```ts
+     * car.addLight(
+     *     new BrioLight("light_headlight", "spot", {
+     *         position: { x: 0, y: 0.5, z: -2 },
+     *         direction: { x: 0, y: -0.1, z: -1 },
+     *         intensity: 20,
+     *         range: 25,
+     *     }),
+     * );
+     * ```
+     */
+    public addLight(light: BrioLight): this {
+        if (light.parent === this) return this;
+        light.parent?.removeLight(light);
+        light.setParent(this);
+        this.#lights.push(light);
+        this.#countLights(1);
+        return this;
+    }
+
+    /**
+     * Detaches a light from this object. It no longer lights the scene, unless it is added to the game.
+     *
+     * @param light Light to detach
+     * @returns Whether the light belonged to this object
+     */
+    public removeLight(light: BrioLight): boolean {
+        const index = this.#lights.indexOf(light);
+        if (index < 0) return false;
+        this.#lights.splice(index, 1);
+        light.setParent(undefined);
+        this.#countLights(-1);
+        return true;
+    }
+
+    /**
+     * Whether this object or any of its parts has lights.
+     *
+     * @internal
+     */
+    public get hasLights(): boolean {
+        return this.#lightCount > 0;
+    }
+
+    /**
+     * Writes the lights of this object and of its parts into `out`, leaving out those of hidden objects.
+     *
+     * @internal
+     * @param out List to fill
+     * @param count Entries of `out` in use
+     * @returns Entries in use after the call
+     */
+    public collectLights(out: BrioLight[], count: number): number {
+        if (this.#lightCount === 0 || !this.#transform.visibility) return count;
+        for (let i = 0; i < this.#lights.length; i++) out[count++] = this.#lights[i];
+        for (let i = 0; i < this.#children.length; i++) {
+            count = this.#children[i].collectLights(out, count);
+        }
+        return count;
     }
 
     /**

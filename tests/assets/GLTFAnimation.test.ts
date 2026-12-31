@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { BrioAnimationClip } from "../../src/animation/BrioAnimationClip";
+import { BrioAnimator } from "../../src/animation/BrioAnimator";
+import { BrioPose } from "../../src/animation/BrioSkeleton";
 import { bendVertices } from "../../src/animation/skinning";
 import { BrioModel } from "../../src/assets/BrioModel";
 import { GLBLoader } from "../../src/assets/loaders/GLBLoader";
@@ -50,6 +53,23 @@ describe("glTF skins and animations", () => {
         const data = GLBLoader.parse(buildSkinnedGLB(), "mod", [], { bake: true });
         expect(data.skeleton).toBeUndefined();
         expect(must(data.meshes[0]).joints).toBeUndefined();
+    });
+
+    it("plays a clip written in code like the same clip of a file", async () => {
+        const model = await loadModel();
+        const skeleton = must(model.skeleton);
+        const written = new BrioAnimationClip("written", { skeleton })
+            .rotation("Tip", [0, 1], [0, 0, 0, 1, 0, 0, Math.SQRT1_2, Math.SQRT1_2])
+            .translation("Root", [0, 1], [0, 0, 0, 0, 2, 0]);
+        const poses = [must(model.clips.get("Bend")), written].map((clip) => {
+            const root = new BrioObject3D(clip.name);
+            const animator = new BrioAnimator(root, new BrioPose(skeleton), [clip]);
+            return animator.play(clip.name);
+        });
+        for (let i = 0; i < 20; i++) {
+            for (const animator of poses) animator.update(0.13);
+            expect(poses[1].pose.local).toEqual(poses[0].pose.local);
+        }
     });
 
     it("limits the channels and keyframes a file may declare", () => {

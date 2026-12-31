@@ -4,6 +4,11 @@ export type TextureFilter = "linear" | "nearest";
 /** Behavior of UVs outside `[0, 1]` on GPU backends: tile the image (`"repeat"`) or stretch its edge (`"clamp"`). */
 export type TextureWrap = "repeat" | "clamp";
 
+/** Whether `image` is an `<img>` element (`false` where the DOM is missing, as in a worker). */
+function isImageElement(image: ImageBitmap | HTMLImageElement): image is HTMLImageElement {
+    return typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement;
+}
+
 /**
  * Represents a decoded visual image resource (`BrioTexture`) loaded from a single source URI
  * and shared across any number of 2D sprites, atlases, or 3D materials without memory duplication.
@@ -35,10 +40,15 @@ export class BrioTexture {
      * Prefer `TextureRegistry.acquire(src)` to share instances by URI automatically.
      *
      * @param src Image source URI, or a descriptive label when `bitmap` is given
-     * @param bitmap Already decoded image (e.g. an embedded glTF image); `src` is then not fetched
+     * @param bitmap Already decoded image (e.g. an embedded glTF image), or an image element that is loading or
+     *     loaded; `src` is then not fetched
      */
-    constructor(src: string, bitmap?: ImageBitmap) {
+    constructor(src: string, bitmap?: ImageBitmap | HTMLImageElement) {
         this.#src = src;
+        if (bitmap && isImageElement(bitmap)) {
+            this.#element = bitmap;
+            return;
+        }
         this.#element = new Image();
         if (bitmap) {
             this.#bitmap = bitmap;

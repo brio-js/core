@@ -6,6 +6,7 @@ import { BrioMesh } from "../assets/BrioMesh";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioTileMap } from "../assets/BrioTileMap";
 import { BrioObject2D, BrioObject2DState } from "../objects/BrioObject2D";
+import { selfDrawnObjects } from "../objects/SelfDrawn2D";
 import { BrioObject3D, BrioObject3DState } from "../objects/BrioObject3D";
 import { BrioInstancedMesh } from "../objects/BrioInstancedMesh";
 import { BrioLight } from "../objects/BrioLight";
@@ -671,6 +672,11 @@ export class BrioGame {
         isColliding3D,
         colliderExtent3D,
     );
+    /** Seconds the particles advance in this frame, in an array: see `SelfDrawn2D.advance()`. */
+    readonly #particleStep = new Float64Array(1);
+    readonly #advanceParticlesVisitor = (object: BrioObject2D): void => {
+        object.selfDrawn?.advance(this.#particleStep, this.#random);
+    };
     readonly #addCollider2DVisitor = (object: BrioObject2D): void => {
         this.#collisions2D.add(object);
     };
@@ -889,7 +895,12 @@ export class BrioGame {
             }
         }
         if (has3D) {
-            this.#compositor.configure3D(backend, this.#assets.meshes, this.#assets.materials);
+            this.#compositor.configure3D(
+                backend,
+                this.#assets.meshes,
+                this.#assets.materials,
+                this.#assets.sprites,
+            );
             if (backend) this.#console.out("info", `3D backend '${backend.backendType}' ready.`);
             else {
                 this.#console.out(
@@ -2259,6 +2270,7 @@ export class BrioGame {
         // Active scene update, update systems, collision events, then game-level cameras (follow, bounds, shake)
         this.#activeScene?.step(deltaTime);
         this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
+        if (selfDrawnObjects.any) this.#advanceParticles(deltaTime);
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
         this.#dispatchCollisionEvents();
@@ -2323,6 +2335,13 @@ export class BrioGame {
         if (scene && scene.objects3D.size > 0) {
             for (const object of scene.objects3D.values()) object.updateAnimators(deltaTime, mode);
         }
+    }
+
+    /** Advances the particles of the emitters of the game and of the active scene. */
+    #advanceParticles(deltaTime: number): void {
+        this.#particleStep[0] = deltaTime;
+        this.#assets.objects.forEach(this.#advanceParticlesVisitor);
+        this.#activeScene?.objects2D.forEach(this.#advanceParticlesVisitor);
     }
 
     /** Applies the queued ECS commands of the game world and of the active scene's world. */
@@ -2994,6 +3013,7 @@ export class BrioGame {
         if (asset instanceof BrioSprite) {
             if (a.sprites.get(asset.name) !== asset) return false;
             a.sprites.delete(asset.name);
+            this.#compositor.releaseSprite(asset, this.#showsImage(asset.src));
         } else if (asset instanceof BrioShader) {
             if (a.shaders.get(asset.name) !== asset) return false;
             a.shaders.delete(asset.name);
@@ -3021,6 +3041,12 @@ export class BrioGame {
             return this.#unloadMaterial(asset);
         }
         return true;
+    }
+
+    /** Whether a registered sprite shows the image at `src`. */
+    #showsImage(src: string): boolean {
+        for (const sprite of this.#assets.sprites.values()) if (sprite.src === src) return true;
+        return false;
     }
 
     #findAsset(name: string): PreloadAsset | undefined {

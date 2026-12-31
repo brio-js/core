@@ -9,8 +9,15 @@ export const SPRITE_BATCH_CAPACITY = 16384;
  * @internal
  */
 export const SPRITE_TEXTURE_SLOTS = 8;
-/** Floats per sprite: origin (2), edges (4), UV rectangle (4), opacity (1), texture slot (1). @internal */
-export const FLOATS_PER_SPRITE = 12;
+/**
+ * Floats per sprite: origin (2), edges (4), UV rectangle (4), opacity (1), texture slot (1, plus `ADDITIVE_SLOT` for an
+ * additive sprite) and tint (1, the 24 bits of `0xRRGGBB`, which a float holds exactly).
+ *
+ * @internal
+ */
+export const FLOATS_PER_SPRITE = 13;
+/** Added to the texture slot of additive sprites; above every slot. @internal */
+export const ADDITIVE_SLOT = 16;
 
 /** Natural width of `image`, `0` while an image element has not decoded. @internal */
 export function imageWidth(image: SpriteImage): number {
@@ -32,7 +39,7 @@ export function isDynamicImage(image: SpriteImage): boolean {
 
 /**
  * Writes `sprite` as instance `index` of `data` (`FLOATS_PER_SPRITE` floats): its parallelogram in canvas pixels, its
- * source rectangle in texture coordinates, its opacity and the slot of its texture.
+ * source rectangle in texture coordinates, its opacity, the slot of its texture, and its color.
  *
  * @internal
  * @param width Width of the image in pixels
@@ -60,7 +67,8 @@ export function packSprite(
     data[o + 8] = whole ? 1 : (sprite.sx + sprite.sw) / width;
     data[o + 9] = whole ? 1 : (sprite.sy + sprite.sh) / height;
     data[o + 10] = sprite.opacity;
-    data[o + 11] = slot;
+    data[o + 11] = sprite.additive ? slot + ADDITIVE_SLOT : slot;
+    data[o + 12] = sprite.tint ?? 0xffffff;
 }
 
 /**
