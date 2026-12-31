@@ -1,10 +1,34 @@
 import { parseOBJGeometry } from "./loaders/objGeometry";
 import { Vec3 } from "../math/vec3";
+import { parseCanvasColor, srgbToLinear } from "../rendering/color";
+import type { CSSColor } from "../tools/base_types";
+
+/**
+ * Another shape of a mesh, such as a smile or a closed eye: how far each vertex moves from where the mesh has it. An
+ * object mixes the shapes of its mesh with `object.setMorph(name, weight)`.
+ */
+export interface BrioMorphTarget {
+    /** Name used by `object.setMorph()`. */
+    readonly name: string;
+    /** Movement of each vertex at weight `1`: x, y and z. */
+    readonly positions: Float32Array;
+    /** Change of the normal of each vertex at weight `1`; without it the normals stay. */
+    readonly normals?: Float32Array;
+    /** Weight an instance of a model starts with (defaults to `0`). */
+    readonly weight?: number;
+}
+
+/** Data of a `BrioMesh` that can change after it was drawn (see `markAttributeDirty()`). */
+export type BrioMeshAttribute = "positions" | "normals" | "uvs" | "colors";
+
+/** Changes a mesh remembers: a GPU copy that missed more of them is written again in full. */
+const REMEMBERED_CHANGES = 8;
 
 /**
  * 3D geometric surface (`BrioMesh`) composed of contiguous `positions` (`Float32Array`),
  * `normals` (`Float32Array`), `uvs` (`Float32Array`), and triangle `indices` (`Uint16Array | Uint32Array`).
- * Includes built-in procedural generators (`createBox`, `createPlane`, `createSphere`, `createCylinder`) and a
+ * Includes built-in procedural generators (`createBox`, `createPlane`, `createSphere`, `createCylinder`, `createCapsule`,
+ * `createTorus`) and a
  * zero-dependency Wavefront `.obj` parser (`fromOBJ`).
  *
  * @example
@@ -30,6 +54,14 @@ export class BrioMesh {
     public readonly joints: Uint16Array | undefined;
     /** Skinned meshes only: the weight of each of the four joints; the weights of a vertex add up to `1`. */
     public readonly weights: Float32Array | undefined;
+    #colors: Float32Array | undefined;
+    #version: number = 0;
+    #layoutVersion: number = 0;
+    /** The last calls of `markAttributeDirty()`: what changed in each, and its version, first vertex and end. */
+    readonly #changed: (BrioMeshAttribute | undefined)[] = new Array<undefined>(REMEMBERED_CHANGES);
+    /** Three integers per change. Fields of an object would be boxed in every call. */
+    readonly #changes = new Int32Array(REMEMBERED_CHANGES * 3);
+    #morphTargets: readonly BrioMorphTarget[] = [];
 
     /**
      * Creates a new `BrioMesh` instance from typed geometry buffers.
@@ -82,6 +114,233 @@ export class BrioMesh {
     /** Number of triangles in the mesh (`indices.length / 3`). */
     public get triangleCount(): number {
         return Math.floor(this.indices.length / 3);
+    }
+
+    /**
+     * Color of each vertex as linear red, green, blue and alpha from `0` to `1`, or `undefined`. It multiplies the color of
+     * the material and is blended across each triangle. Set it with `setColors()`; after changing values in place, call
+     * `markAttributeDirty("colors")`.
+     */
+    public get colors(): Float32Array | undefined {
+        return this.#colors;
+    }
+
+    /**
+     * Gives each vertex a color, which multiplies the color of the material: painted terrain, baked light, or a gradient
+     * without a texture. `Canvas2DBackend` ignores them.
+     *
+     * @param colors A CSS color per vertex (`"#rrggbb"`, `"#rgb"` or `"rgb()"` / `"rgba()"`), or four linear values per
+     * vertex in an array that the mesh keeps; `undefined` removes the colors
+     * @returns This mesh
+     * @throws {RangeError} When there is not one color per vertex
+     * @throws {TypeError} When a CSS color cannot be read
+     * @example
+     * ```ts
+     * const sky = BrioMesh.createPlane("mesh_sky", 40, 20);
+     * sky.setColors(["#f6b73c", "#f6b73c", "#1b2a4a", "#1b2a4a"]); // near side, far side
+     * ```
+     */
+    public setColors(colors: Float32Array | readonly CSSColor[] | undefined): this {
+        const given = colors instanceof Float32Array ? colors.length / 4 : colors?.length;
+        if (given !== undefined && given !== this.vertexCount) {
+            throw new RangeError(
+                `BrioMesh '${this.#name}': ${this.vertexCount} vertices need as many colors, got ${given}.`,
+            );
+        }
+        const had = this.#colors !== undefined;
+        this.#colors =
+            colors === undefined || colors instanceof Float32Array ? colors : linearColors(colors);
+        // Buffers are made for the attributes a mesh has
+        if (had !== (this.#colors !== undefined)) this.#layoutVersion++;
+        this.markAttributeDirty("colors");
+        return this;
+    }
+
+    /** Other shapes of this mesh that its objects can mix (`object.setMorph()`), empty for most meshes. */
+    public get morphTargets(): readonly BrioMorphTarget[] {
+        return this.#morphTargets;
+    }
+
+    /**
+     * Gives the mesh its morph targets; glTF models bring theirs. The arrays are kept, not copied, and must not change
+     * afterwards.
+     *
+     * @param targets Targets with a movement for every vertex, whose names differ
+     * @returns This mesh
+     * @throws {RangeError} When a target does not have three values per vertex, or a name repeats
+     * @example
+     * ```ts
+     * const puffed = BrioMesh.createSphere("shape_puffed", 1.4);
+     * const ball = BrioMesh.createSphere("mesh_ball", 1);
+     * ball.setMorphTargets([ball.morphTargetTo("puff", puffed)]);
+     * fish.setMorph("puff", 0.5); // half way, on the object that draws "mesh_ball"
+     * ```
+     */
+    public setMorphTargets(targets: readonly BrioMorphTarget[]): this {
+        const size = this.positions.length;
+        const names = new Set<string>();
+        for (const { name, positions, normals } of targets) {
+            if (positions.length !== size || (normals && normals.length !== size)) {
+                throw new RangeError(
+                    `BrioMesh '${this.#name}': the morph target '${name}' needs ${size} values, got ${positions.length}${normals ? ` and ${normals.length}` : ""}.`,
+                );
+            }
+            if (names.has(name)) {
+                throw new RangeError(
+                    `BrioMesh '${this.#name}': two morph targets are called '${name}'.`,
+                );
+            }
+            names.add(name);
+        }
+        this.#morphTargets = targets.slice();
+        return this;
+    }
+
+    /**
+     * Makes the morph target that turns this mesh into another one with the same vertices, such as a copy whose
+     * `positions` were changed.
+     *
+     * @param name Name of the target
+     * @param shape Mesh with the shape at weight `1`
+     * @throws {RangeError} When the meshes have different numbers of vertices
+     */
+    public morphTargetTo(name: string, shape: BrioMesh): BrioMorphTarget {
+        if (shape.vertexCount !== this.vertexCount) {
+            throw new RangeError(
+                `BrioMesh '${this.#name}': the shape '${shape.name}' has ${shape.vertexCount} vertices, not ${this.vertexCount}.`,
+            );
+        }
+        const from = (to: Float32Array, base: Float32Array): Float32Array =>
+            to.map((value, i) => value - base[i]);
+        return {
+            name,
+            positions: from(shape.positions, this.positions),
+            normals: from(shape.normals, this.normals),
+        };
+    }
+
+    /**
+     * Counts the changes of the vertices: `markAttributeDirty()` and `setColors()` add one. Whoever holds a copy of the mesh
+     * compares it.
+     */
+    public get version(): number {
+        return this.#version;
+    }
+
+    /**
+     * Counts the changes of the set of attributes (colors added or removed), after which buffers are made again.
+     *
+     * @internal
+     */
+    public get layoutVersion(): number {
+        return this.#layoutVersion;
+    }
+
+    /**
+     * Tells the renderer that values of `positions`, `normals`, `uvs` or `colors` were changed in place, so the next draw
+     * shows them: water, cloth, deformed ground. Only the marked vertices are sent to the GPU. The number of vertices and the
+     * triangles cannot change. Colliders made from the mesh keep the shape they had.
+     *
+     * @param attribute Array that changed
+     * @param start First changed vertex (defaults to `0`)
+     * @param count Changed vertices (defaults to all from `start` on)
+     * @returns This mesh
+     * @example
+     * ```ts
+     * for (let v = 0; v < water.vertexCount; v++) {
+     *     water.positions[v * 3 + 1] = Math.sin(time + water.positions[v * 3]) * 0.2;
+     * }
+     * water.markAttributeDirty("positions").computeNormals();
+     * ```
+     */
+    public markAttributeDirty(
+        attribute: BrioMeshAttribute,
+        start: number = 0,
+        count: number = Infinity,
+    ): this {
+        const from = Math.max(0, Math.floor(start));
+        const to = Math.min(this.vertexCount, Math.ceil(from + count));
+        if (!(to > from)) return this;
+        const version = ++this.#version;
+        const slot = version % REMEMBERED_CHANGES;
+        this.#changed[slot] = attribute;
+        this.#changes[slot * 3] = version;
+        this.#changes[slot * 3 + 1] = from;
+        this.#changes[slot * 3 + 2] = to;
+        return this;
+    }
+
+    /**
+     * Vertices of `attribute` that changed after `version`.
+     *
+     * @internal
+     * @param attribute Array to look at
+     * @param version `version` of the mesh when the copy was made
+     * @param out Receives the first changed vertex and the one after the last
+     * @returns Whether there are any
+     */
+    public changedSince(
+        attribute: BrioMeshAttribute,
+        version: number,
+        out: { start: number; end: number },
+    ): boolean {
+        if (this.#version === version) return false;
+        out.start = 0;
+        out.end = this.vertexCount;
+        if (this.#version - version > REMEMBERED_CHANGES) return true;
+        const changes = this.#changes;
+        let start = out.end;
+        let end = 0;
+        for (let i = 0; i < REMEMBERED_CHANGES; i++) {
+            if (this.#changed[i] !== attribute || changes[i * 3] <= version) continue;
+            if (changes[i * 3 + 1] < start) start = changes[i * 3 + 1];
+            if (changes[i * 3 + 2] > end) end = changes[i * 3 + 2];
+        }
+        out.start = start;
+        out.end = end;
+        return end > start;
+    }
+
+    /**
+     * Makes the normals again from the triangles, after the positions changed. Vertices shared by triangles become smooth;
+     * split vertices, like the corners of `createBox()`, keep hard edges. Marks the normals as changed.
+     *
+     * @returns This mesh
+     */
+    public computeNormals(): this {
+        const { positions: p, normals: n, indices } = this;
+        if (n.length < p.length) return this;
+        n.fill(0);
+        for (let i = 0; i + 2 < indices.length; i += 3) {
+            const a = indices[i] * 3;
+            const b = indices[i + 1] * 3;
+            const c = indices[i + 2] * 3;
+            const abx = p[b] - p[a];
+            const aby = p[b + 1] - p[a + 1];
+            const abz = p[b + 2] - p[a + 2];
+            const acx = p[c] - p[a];
+            const acy = p[c + 1] - p[a + 1];
+            const acz = p[c + 2] - p[a + 2];
+            // Not normalized: its length is twice the area, so large triangles count more
+            const x = aby * acz - abz * acy;
+            const y = abz * acx - abx * acz;
+            const z = abx * acy - aby * acx;
+            for (let corner = 0; corner < 3; corner++) {
+                const at = corner === 0 ? a : corner === 1 ? b : c;
+                n[at] += x;
+                n[at + 1] += y;
+                n[at + 2] += z;
+            }
+        }
+        for (let i = 0; i < p.length; i += 3) {
+            const length = Math.hypot(n[i], n[i + 1], n[i + 2]);
+            if (length > 0) {
+                n[i] /= length;
+                n[i + 1] /= length;
+                n[i + 2] /= length;
+            } else n[i + 1] = 1;
+        }
+        return this.markAttributeDirty("normals");
     }
 
     /**
@@ -447,6 +706,83 @@ export class BrioMesh {
     }
 
     /**
+     * Generates a capsule centered at the origin `(0, 0, 0)` along the Y axis: a cylinder closed by two half spheres. Its
+     * measures are those of the `"capsule"` collider, whose height goes from end to end.
+     *
+     * @param name Unique mesh identifier
+     * @param radius Radius of the cylinder and of both ends (defaults to `0.5`)
+     * @param height Height from end to end (defaults to `2`, at least `2 * radius`)
+     * @param radialSegments Subdivisions around the axis (defaults to `16`, minimum `3`)
+     * @param capSegments Subdivisions of each end from the pole to the cylinder (defaults to `6`, minimum `1`)
+     * @returns Generated `BrioMesh`
+     * @example
+     * ```ts
+     * const body = BrioMesh.createCapsule("mesh_body", 0.4, 1.8);
+     * ```
+     */
+    public static createCapsule(
+        name: string,
+        radius: number = 0.5,
+        height: number = 2,
+        radialSegments: number = 16,
+        capSegments: number = 6,
+    ): BrioMesh {
+        const r = Math.max(0, radius);
+        const half = Math.max(0, height * 0.5 - r);
+        const caps = Math.max(1, Math.floor(capSegments));
+        const arc = (Math.PI / 2) * r;
+        const length = arc * 2 + half * 2 || 1;
+        // Rows from the top pole to the bottom one; the row of the equator is there twice, at both ends of the cylinder
+        return latticeMesh(name, caps * 2 + 1, Math.max(3, Math.floor(radialSegments)), (v, u) => {
+            const bottom = v > caps;
+            const angle = ((bottom ? v - 1 : v) / caps) * (Math.PI / 2);
+            const theta = u * Math.PI * 2;
+            const ring = Math.sin(angle);
+            const ny = Math.cos(angle);
+            const nx = ring * Math.sin(theta);
+            const nz = ring * Math.cos(theta);
+            const y = ny * r + (bottom ? -half : half);
+            return [nx * r, y, nz * r, nx, ny, nz, (angle * r + (bottom ? half * 2 : 0)) / length];
+        });
+    }
+
+    /**
+     * Generates a ring (torus) centered at the origin `(0, 0, 0)`, lying flat around the Y axis.
+     *
+     * @param name Unique mesh identifier
+     * @param radius Distance from the center to the middle of the tube (defaults to `1`)
+     * @param tube Radius of the tube (defaults to `0.4`)
+     * @param radialSegments Subdivisions around the ring (defaults to `32`, minimum `3`)
+     * @param tubeSegments Subdivisions around the tube (defaults to `16`, minimum `3`)
+     * @returns Generated `BrioMesh`
+     * @example
+     * ```ts
+     * const ring = BrioMesh.createTorus("mesh_ring", 0.5, 0.08);
+     * ```
+     */
+    public static createTorus(
+        name: string,
+        radius: number = 1,
+        tube: number = 0.4,
+        radialSegments: number = 32,
+        tubeSegments: number = 16,
+    ): BrioMesh {
+        const around = Math.max(3, Math.floor(tubeSegments));
+        return latticeMesh(name, around, Math.max(3, Math.floor(radialSegments)), (v, u) => {
+            // From the top of the tube outward, down and back
+            const angle = (v / around) * Math.PI * 2;
+            const theta = u * Math.PI * 2;
+            const out = Math.sin(angle);
+            const ny = Math.cos(angle);
+            const nx = out * Math.sin(theta);
+            const nz = out * Math.cos(theta);
+            const ring = radius + out * tube;
+            const x = Math.sin(theta) * ring;
+            return [x, ny * tube, Math.cos(theta) * ring, nx, ny, nz, v / around];
+        });
+    }
+
+    /**
      * Parses a Wavefront `.obj` ASCII string into a single `BrioMesh` (supports `v`, `vt`, `vn`, and polygon
      * `f` faces; `o`/`g`/`usemtl` are ignored, so every face lands in one mesh). It shares its parser with
      * `OBJLoader`, so `ModelLoaderLimits` apply, files without `vn` get flat normals, and meshes above 65535
@@ -547,4 +883,55 @@ export class BrioMesh {
         }
         return BrioMesh.#emptyInstance;
     }
+}
+
+/** CSS colors as linear RGBA values. */
+function linearColors(colors: readonly CSSColor[]): Float32Array {
+    const out = new Float32Array(colors.length * 4);
+    colors.forEach((color, i) => {
+        const channels = parseCanvasColor(color);
+        if (!channels) {
+            throw new TypeError(
+                `'${color}' is not a vertex color. Use "#rrggbb", "#rgb", "rgb()" or "rgba()".`,
+            );
+        }
+        for (let c = 0; c < 3; c++) out[i * 4 + c] = srgbToLinear(channels[c] / 255);
+        out[i * 4 + 3] = channels[3];
+    });
+    return out;
+}
+
+/**
+ * A closed surface of `rows` by `columns` cells around the Y axis, whose seam has its own vertices.
+ *
+ * @param vertexAt Position, normal and V coordinate of the vertex of row `v` at `u`, from `0` to `1` around the axis
+ */
+function latticeMesh(
+    name: string,
+    rows: number,
+    columns: number,
+    vertexAt: (v: number, u: number) => readonly number[],
+): BrioMesh {
+    const count = (rows + 1) * (columns + 1);
+    const positions = new Float32Array(count * 3);
+    const normals = new Float32Array(count * 3);
+    const uvs = new Float32Array(count * 2);
+    const cells = rows * columns * 6;
+    const indices = count > 65535 ? new Uint32Array(cells) : new Uint16Array(cells);
+    let vertex = 0;
+    let index = 0;
+    for (let v = 0; v <= rows; v++) {
+        for (let c = 0; c <= columns; c++, vertex++) {
+            const [x, y, z, nx, ny, nz, down] = vertexAt(v, c / columns);
+            positions.set([x, y, z], vertex * 3);
+            normals.set([nx, ny, nz], vertex * 3);
+            uvs.set([c / columns, down], vertex * 2);
+            if (v === rows || c === columns) continue;
+            const below = vertex + columns + 1;
+            // Counter-clockwise seen from outside
+            indices.set([vertex, below, vertex + 1, vertex + 1, below, below + 1], index);
+            index += 6;
+        }
+    }
+    return new BrioMesh(name, positions, normals, uvs, indices);
 }

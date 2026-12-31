@@ -159,7 +159,7 @@ The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU.
 _Avoid_: Shader Version, Translation (the feature combinations of the built-in shader are not variants in this sense)
 
 **Error Material**:
-The solid magenta material the GPU backends draw in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` falls back to the built-in shader instead.
+The solid magenta material the GPU backends draw in place of a built-in shader program that failed to compile or link, so a broken variant is visible instead of missing. A failed `BrioShader` keeps its last source that compiled, or else falls back to the built-in shader.
 _Avoid_: Fallback Shader, Missing Material
 
 **Tone Mapping (`camera.toneMapping`)**:
@@ -293,6 +293,18 @@ _Avoid_: BackgroundSprite, GridMap, Level (for the map itself)
 **Mesh (`BrioMesh`)**:
 A 3D geometric surface composed of vertices, normals, UV coordinates, and indices ready to be rendered on a `BrioObject3D`.
 _Avoid_: Geometry, Shape3D
+
+**Vertex Color (`mesh.colors`)**:
+A color for each vertex of a mesh, blended across its triangles and multiplied with the color of the material.
+_Avoid_: Vertex Paint, Instance Tint (one color for a whole instance)
+
+**Toon Shading (`shading: "toon"`)**:
+Light in a few plain steps (`toonSteps`) instead of a gradient, for a cartoon look.
+_Avoid_: Cel Shading, Ramp
+
+**Morph Target (`BrioMorphTarget`)**:
+Another shape of a mesh with the same vertices, such as a smile. An object mixes the shapes by a weight each.
+_Avoid_: Blend Shape, Shape Key
 
 **Material (`BrioMaterial`)**:
 The surface appearance definition of a 3D mesh, specifying color, textures, shading mode, and opacity.
@@ -608,8 +620,8 @@ _Avoid_: Z-Index, Isometric Sort
 
 ## Particles
 
-**Particle Emitter (`BrioParticleEmitter2D`)**:
-A 2D object that creates many small images, moves them and removes them at the end of their lives.
+**Particle Emitter (`BrioParticleEmitter2D`, `BrioParticleEmitter3D`)**:
+An object that creates many small images, moves them and removes them at the end of their lives.
 _Avoid_: Particle System (a system is a `BrioSystem`), Spawner
 
 **Burst**:

@@ -6,6 +6,48 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+Most code written for 0.7 needs no change; read "Changed" if a game loads glTF models with vertex colors or morph targets, or
+moves lights and then restores a checkpoint. `@brio-js/xr` needs 0.1.0-beta.5 or later with this version.
+
+### Added
+
+- **3D particles** (T-03): `BrioParticleEmitter3D` emits images that face every camera, with the settings of the 2D
+  emitter, a direction in space, and the shapes `"sphere"`, `"box"`, `"circle"` and `"cone"`. It hangs from any object or
+  bone, and draws in one call on WebGPU and WebGL2. `Canvas2DBackend` draws the newest 1000 of each over the 3D objects.
+- **Lights in checkpoints and saves** (R-12): `BrioLight.captureState()` / `restoreState()`, used by checkpoints, saves,
+  `useSnapshot()` and `restart()`. A loaded save matches lights by name and makes the missing ones. Saves made before
+  this version still load, and leave the lights alone.
+- `shader.onCompile(listener)` (R-04): tells whether a `BrioShader` compiled, with the hook and the line of each error, on
+  WebGL2 and WebGPU.
+- Example `3d-shader-lab`: a shader editor for GLSL and WGSL.
+- **Vertex colors** (R-03): `mesh.setColors()` gives each vertex a color that multiplies the material, and glTF models bring
+  theirs (`COLOR_0`), which `model.toGLB()` writes too. WebGPU and WebGL2; `Canvas2DBackend` ignores them.
+- **Toon shading** (R-03): `shading: "toon"` lights a material in plain steps, `toonSteps` of them, for a cartoon look. The
+  borders are smooth, and shadows, maps and custom shaders work as with the other modes. WebGPU and WebGL2;
+  `Canvas2DBackend` and `model.toGLB()` treat it as `"lambert"`.
+- **Meshes that change** (R-02): after writing into `positions`, `normals`, `uvs` or `colors`, call
+  `mesh.markAttributeDirty(attribute, start, count)`, and the next draw shows it. `mesh.computeNormals()` makes the normals
+  again. For water, cloth and deformed ground.
+- **Morph targets** (A-06): smiles, blinks and mouth shapes. glTF models bring their targets, names, default weights and
+  animations; `object.setMorph("smile", 0.8)` sets a weight by hand, `getMorph()` reads it, and `morphNames` lists them. Clips
+  that move weights fade, mix and layer like any other, `clip.morph()` writes one in code, and `model.toGLB()` saves them.
+  `mesh.setMorphTargets()` and `mesh.morphTargetTo()` make targets without a file. Checkpoints and saves keep the weights.
+  They work on every renderer, `Canvas2DBackend` included, with shadows and skinning.
+- The loader limit `maxMorphTargets`.
+- `BrioMesh.createCapsule()` and `BrioMesh.createTorus()` (R-02).
+
+### Changed
+
+- glTF models with vertex colors now show them. A model that was made for an engine that ignores them can look darker: call
+  `mesh.setColors(undefined)` on its meshes.
+- A `BrioShader` whose new source does not compile keeps drawing with the last one that did, instead of the built-in shader.
+- glTF animations that move morph targets now play. They were left out with a warning in `model.warnings`.
+- WebGL2 and WebGPU free the buffers of a mesh that no code holds any more.
+- Restoring a checkpoint and `restart()` undo changes to lights, and remove the lights added since, as they do with
+  objects. Lights kept their current state before. Return the lights of a level from `load()` to keep them on restart.
+
 ## [0.7.0] - 2026-12-31
 
 Most code written for 0.6 needs no change; read "Changed" if a game uses glTF models, changes `game.scenes` directly, or
@@ -904,7 +946,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0

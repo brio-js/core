@@ -6,10 +6,13 @@ import {
     FEATURE_FLAT,
     FEATURE_LIT,
     FEATURE_MAP,
+    FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
+    FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
@@ -91,6 +94,9 @@ struct VertexIn {
 #ifdef USE_SKINNING
     @location(11) joints: vec4u, @location(12) weights: vec4f, @location(13) skinBase: f32,
 #endif
+#ifdef USE_VERTEX_COLORS
+    @location(14) color: vec4f,
+#endif
 };
 struct Varyings {
     @builtin(position) clip: vec4f,
@@ -100,7 +106,43 @@ struct Varyings {
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
+#ifdef USE_PARTICLES
+    @location(4) particle: vec4f, @location(5) additive: f32,
+#endif
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
+#endif
 };
+#ifdef USE_PARTICLES
+// The columns of the instance hold a particle and not a matrix (SubmittedInstances.particles, see the GLSL twin)
+@vertex fn vs(in: VertexIn) -> Varyings {
+    let turnCos = cos(in.w1.x);
+    let turnSin = sin(in.w1.x);
+    let still = in.position.xy * vec2f(1.0, in.w1.y) * in.w0.w;
+    let corner = vec2f(turnCos * still.x - turnSin * still.y, turnSin * still.x + turnCos * still.y);
+    let m = frame.viewProj;
+    var across = vec3f(m[0].x, m[1].x, m[2].x);
+    var forward = vec3f(m[0].w, m[1].w, m[2].w);
+    var up: vec3f;
+    let size = dot(forward, forward);
+    if (size > 1e-12) {
+        forward *= inverseSqrt(size);
+        across = normalize(across - forward * dot(across, forward));
+        up = cross(across, forward);
+    } else {
+        across = normalize(across);
+        up = normalize(vec3f(m[0].y, m[1].y, m[2].y));
+    }
+    var out: Varyings;
+    out.worldPosition = in.w0.xyz + across * corner.x + up * corner.y;
+    out.normal = cross(across, up);
+    out.uv = mix(in.w2.xy, in.w2.zw, vec2f(in.position.x + 0.5, 0.5 - in.position.y));
+    out.particle = vec4f(in.w3.rgb, in.w1.z);
+    out.additive = in.w3.w;
+    out.clip = m * vec4f(out.worldPosition, 1.0);
+    return out;
+}
+#else
 @vertex fn vs(in: VertexIn) -> Varyings {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
@@ -120,9 +162,13 @@ struct Varyings {
 #ifdef USE_TINT
     out.tint = in.tint;
 #endif
+#ifdef USE_VERTEX_COLORS
+    out.color = in.color;
+#endif
     out.clip = frame.viewProj * world;
     return out;
-}`;
+}
+#endif`;
 
 const FRAGMENT = `${PASS}
 struct Material {
@@ -225,6 +271,14 @@ fn environmentBRDF(f0: vec3f, roughness: f32, NoV: f32) -> vec3f {
 }
 #endif
 #endif
+#ifdef TOON_SHADING
+// Light in plain steps from 0 to 1 (see the GLSL twin)
+fn toonLight(light: f32, steps: f32, edge: f32) -> f32 {
+    let level = light * steps;
+    let border = clamp(edge * steps, 1e-4, 1.0);
+    return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
+}
+#endif
 #ifdef USE_SHADOW
 // 3x3 percentage-closer filtering on top of the hardware 2x2 comparison, so edges stay soft
 fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
@@ -289,6 +343,12 @@ struct FragmentIn {
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
+#ifdef USE_PARTICLES
+    @location(4) particle: vec4f, @location(5) additive: f32,
+#endif
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
+#endif
 };
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
@@ -316,6 +376,12 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
 #endif
+#ifdef USE_VERTEX_COLORS
+    base *= in.color;
+#endif
+#ifdef USE_PARTICLES
+    base *= in.particle;
+#endif
 #ifdef USE_MAP
 #ifdef PREMULTIPLIED_MAP
     // Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
@@ -337,6 +403,10 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     var emissive = material.emissive.rgb;
     var surfaceRoughness = material.surface.x;
     var surfaceMetalness = material.surface.y;
+#ifdef TOON_SHADING
+    let toonSteps = surfaceMetalness;
+    surfaceMetalness = 0.0;
+#endif
     var occlusion = 1.0;
 #ifdef USE_DETAIL_MAPS
     // The shadow map is read along the normal of the mesh: relief has no place in it
@@ -403,9 +473,16 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     color = lit;
 #else
     var irradiance = ambient;
+#ifdef TOON_SHADING
+    let toonEdge = length(fwidth(normal));
+#endif
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
-        irradiance += lights.dirColor[i].rgb * (max(dot(normal, lights.dirDirection[i].xyz), 0.0) * visibility);
+        var lambert = max(dot(normal, lights.dirDirection[i].xyz), 0.0);
+#ifdef TOON_SHADING
+        lambert = toonLight(lambert, toonSteps, toonEdge);
+#endif
+        irradiance += lights.dirColor[i].rgb * (lambert * visibility);
     }
     for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         let i = i32(material.lightSet[k >> 2u][k & 3]);
@@ -413,7 +490,11 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        irradiance += lights.punctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+        var lambert = max(dot(normal, toLight), 0.0);
+#ifdef TOON_SHADING
+        lambert = toonLight(lambert, toonSteps, toonEdge);
+#endif
+        irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
     color *= irradiance;
 #endif
@@ -426,12 +507,20 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
         if (fogMode < 1.5) { fog = clamp((dist - frame.fogParams.x) / max(frame.fogParams.y - frame.fogParams.x, 1e-4), 0.0, 1.0); }
         else if (fogMode < 2.5) { fog = 1.0 - exp(-frame.fogParams.z * dist); }
         else { fog = 1.0 - exp(-(frame.fogParams.z * dist) * (frame.fogParams.z * dist)); }
+#ifdef USE_PARTICLES
+        color = mix(color, frame.fogColor.rgb * (1.0 - in.additive), fog);
+#else
         color = mix(color, frame.fogColor.rgb, fog);
+#endif
     }
     color = toneMap(color * frame.cameraPosition.w, frame.fogParams.w);
     // Premultiplied output: sRGB-encoded for the canvas, linear for a render target (its storage encodes)
     let outColor = select(color, linearToSrgb(color), frame.timeParams.y > 0.5);
+#ifdef USE_PARTICLES
+    return vec4f(outColor * base.a, base.a * (1.0 - in.additive));
+#else
     return vec4f(outColor * base.a, base.a);
+#endif
 }`;
 
 /** Depth-only vertex shader of the shadow pass. @internal */
@@ -730,11 +819,14 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_FLAT) defines.add("FLAT_SHADED");
     if (features & FEATURE_ALPHA_TEST) defines.add("USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
+    if (features & FEATURE_TOON) defines.add("TOON_SHADING");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
+    if (features & FEATURE_VERTEX_COLORS) defines.add("USE_VERTEX_COLORS");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
+    if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
     if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
     if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
     if (hooks?.vertex && PARAMETERS_STRUCT.test(hooks.vertex)) defines.add("VERTEX_PARAMETERS");

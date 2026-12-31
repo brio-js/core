@@ -64,16 +64,16 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-10 snapshot with name table | Format v3 exists; restore after reload done through the save name table (C-05) | C-05 |
 | WP-11 contract v2 | Open | R-01 |
 | WP-12 culling | Sphere culling done; layer masks open | R-10 |
-| WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
+| WP-13 mesh and texture v2 | `filter`, `wrap`, vertex colors, mutable meshes, capsule and torus; the rest of the textures, tangents and a second UV set open | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
-| WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, not in snapshots | R-12 |
-| WP-17 standard material | Maps, alpha modes and glTF materials done; vertex colors, vertex tangents and toon open | R-03 |
+| WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
+| WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
 | WP-21, WP-22 shader API | `surface()` and `vertex()` hooks, `TIME`, parameters, hot reload | R-04 |
-| WP-23 canvas domain, shader lab | Open | T-01, X-04 |
+| WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
@@ -81,7 +81,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
-| WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
+| WP-39, WP-40 2D lights, particles | Particles done (T-03); 2D lights open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`joints` and `weights` only)
+#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2` and the texture options open)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -297,7 +297,16 @@ P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
 Accept: as in WP-13.
 
-#### R-03 Standard material maps and alpha blending `[~]` (vertex colors, vertex tangents and toon open)
+Done after v0.7.0: `colors`, `markAttributeDirty()`, `computeNormals()`, `createCapsule()`, `createTorus()` and `COLOR_0`
+(`joints` and `weights` came with A-03). Decisions:
+- `mesh.version` alone would make a second backend, or a mesh that was off screen, upload everything. The mesh remembers its
+  last 8 changes, so each GPU copy asks for the range that it missed.
+- The number of vertices and the triangles are fixed: another count needs other buffers, which is another mesh.
+- Colliders do not follow a mesh that changes: a collision mesh sorts its triangles once.
+- The capsule and the torus are written here from their formulas, on one lattice function, and not adapted from three.js.
+- `boundingSphere` stays inside the compositor, which measures it again when positions change.
+
+#### R-03 Standard material maps and alpha blending `[~]` (vertex tangents open)
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -308,8 +317,8 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
 
-Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0` and `TANGENT` wait for the
-vertex attributes of R-02, and `"toon"` is open. Decisions:
+Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0`
+and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02. Decisions:
 - One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
   would make sixteen programs of each material program.
 - Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image
@@ -320,10 +329,14 @@ vertex attributes of R-02, and `"toon"` is open. Decisions:
   material that are placed in different ways follow the first one, with a warning.
 - A glTF material without a metallic-roughness texture stays `"lambert"`: many files leave the factors out, whose default
   is a rough metal, which is dark without image-based lighting (R-05). The option `shading` overrides it.
+- `"toon"` has a number of steps instead of a ramp texture: it needs no image, no sampler and no uniform of its own (the
+  steps travel where `"standard"` has its metalness), and the borders can be smoothed by how fast the normal turns from pixel
+  to pixel. A ramp with colors of its own waits for the `light()` hook of R-04.
+- The light of a lamp still fades smoothly with the distance, and shadows keep their soft edge: only the angle has steps.
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
-#### R-04 Shader API completion and program cache `[ ]`
+#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material)
 
 P1, L. Depends on R-01. Design: WP-15, WP-21, WP-22. Decision DL-02 (confirmed) for the shader variants. Stones: new `shaders`, `rendering`, `assets`.
 
@@ -337,6 +350,10 @@ Remaining from the sprint, section S3, plus what this study adds:
 - Parallel compile with `KHR_parallel_shader_compile`, deferred status checks, `game.compileShaders()` warm-up with progress, a visible error material, program reference counting.
 
 Accept: as in WP-21, plus a test that a clip hook moves vertices and that a shadow pass honors `vertex()` and `clip()`.
+
+Done (2026-12-31): `shader.onCompile()`, with the hook and line of each error on both GPU backends, and a shader whose new
+source fails keeps drawing with the last one that compiled. Listeners run in a microtask, because WebGL2 compiles in the
+middle of a draw. The error material existed already. Everything else in the list is open.
 
 #### R-05 Environment lighting and sky `[ ]`
 
@@ -535,7 +552,7 @@ decoder, and re-encode the KayKit models of the showcase; an e2e test renders a 
 the original (and within tolerance with 8-bit octahedral normals). A test walks the imports of `src/index.ts` to
 check that the core never reaches the plugin.
 
-#### R-12 Lights at scale `[~]` (lights in snapshots open)
+#### R-12 Lights at scale `[x]`
 
 P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rendering`, `ecs`.
 
@@ -568,11 +585,19 @@ no program was added. Both acceptance tests are in `tests/rendering/LightSelecti
 Done (slice 2, 2026-12-31): `object.addLight()` and the import of `KHR_lights_punctual`. Decisions taken:
 
 - Lights stay facade objects instead of ECS entities. Following an object needs only its world matrix, and a scene has
-  tens of lights, not thousands. What the ECS would still add is lights in binary snapshots, which stays open: it needs
-  a new section of the format.
+  tens of lights, not thousands. What the ECS would still add is lights in the binary snapshot of a world; see slice 3.
 - A hidden object takes its lights with it. A scene whose only lights belong to hidden objects is dark; the default rig
   is only for scenes without any light.
 - `instantiate()` creates the lights of a file only when asked, so models that load today keep their look.
+
+Done (slice 3, 2026-12-31): checkpoints, saves, `useSnapshot()` and `restart()` hold the lights, which closes the package.
+Tests: `tests/game/LightSnapshots.test.ts`. Decisions taken:
+
+- Lights are written next to the ECS bytes, as the state objects keep outside the ECS is, and not in a new section of
+  snapshot format v3. The bytes alone (`BrioSerializer`) still have no lights.
+- Membership is restored too: lights added since are removed, and a light goes back to the object it had.
+- A save writes lights as JSON with their name, type, settings and object. A missing light is made again without a
+  warning, because it has no state besides its settings. The save format stays the same: `lights` is an optional field.
 
 #### R-13 Low-fidelity rendering kit `[ ]`
 
@@ -631,7 +656,7 @@ P1, L. Depends on A-03. Design: WP-26. Accept: as in WP-26.
 
 Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive layers, bone masks, events, `postPose`,
 bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
-and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
+and `maxKeyframes`. Morph target tracks came with A-06.
 
 #### A-05 State machine, blend spaces, root motion, attachments, update rate `[~]`
 
@@ -657,9 +682,24 @@ the option `blend` of a state, and idle, walk, run and jump by a state machine i
 
 Open: turning by root motion, 2D blend spaces, and a rate chosen by distance.
 
-#### A-06 Morph targets `[ ]`
+#### A-06 Morph targets `[x]`
 
 P2, M. Depends on A-04. Design: WP-28. Accept: as in WP-28.
+
+Done after v0.7.0. Decisions:
+- The vertices are mixed on the CPU, not read from a data texture as WP-28 asks. The mixed mesh is an ordinary mesh that
+  changes (R-02), so WebGL2, WebGPU, Canvas2D, shadows, skinning and custom shaders need no code of their own, and there is
+  no limit on the targets that act at once. The cost is paid only when a weight changes, and only for the vertices that the
+  active targets move: with 52 targets that move a fifth of the vertices each and 4 of them active, 0.06 ms for 4,225
+  vertices and 0.23 ms for 16,641 (Node 22 in a cloud container). A game with crowds of talking faces would want the
+  texture; it can come behind the same API.
+- Each object with weights has a copy of the vertices, so such objects are not drawn as instances of each other.
+- A weight animates as the `x` of a bone that no vertex follows. Fades, layers, masks, blend spaces and checkpoints work
+  without a second kind of track.
+- Bounds grow by the longest way that the active targets move a vertex, instead of being measured again.
+- glTF tangent deltas are not read: the engine has no vertex tangents yet (R-02).
+- The scenes of the browser tests are made in code and compare WebGPU with WebGL2; the Khronos `AnimatedMorphCube` file is not
+  in the repository.
 
 #### A-07 Authoring skeletons and clips in code `[x]`
 
@@ -905,7 +945,7 @@ which read every pixel. Decisions:
   for a game that needs it.
 - Tile maps and particles take no palette yet.
 
-#### T-03 Particles `[~]`
+#### T-03 Particles `[x]`
 
 P1, M. Depends on T-01 for 2D, R-08 for 3D. Design: WP-40. Tier: opt-in module. Stone: new `particles`.
 
@@ -933,8 +973,19 @@ Slice 1 (2D) done on 2026-12-31: `BrioParticleEmitter2D`. Decisions:
   Heap scenario `particles`: 141 B per frame on WebGL2, nothing per emitter.
 - Colors over life take hex and `rgb()` only: names need a canvas to be read, which a headless game does not have.
 
-Open: slice 2, `BrioParticleEmitter3D` (billboards in the vertex shader, the cone shape, bones, after the blended
-materials of R-03).
+Slice 2 (3D) done on 2026-12-31: `BrioParticleEmitter3D`, which closes the package. Tests:
+`tests/particles/BrioParticleEmitter3D.test.ts`, `e2e/particles3d.spec.ts` with its WebGPU twin (four cameras of one frame),
+and the heap scenario `particles3d`. Decisions:
+- One instanced draw per emitter. A particle is 16 floats in the place of the world matrix of an instance
+  (`SubmittedInstances.particles`), so the buffers and vertex arrays of `BrioInstancedMesh` serve it unchanged.
+- The shader reads the axes of the camera from the view-projection of the pass, so it needs no new uniform, and an
+  off-center frustum (an eye in XR) works. One buffer is written per frame, whatever the number of cameras.
+- Particles take no light. An emitter is sorted with the other transparent objects by the center of its particles; inside
+  it the order is that of birth, because sorting by depth would need a buffer per camera.
+- The sprites of one emitter must come from one image, so it stays one draw.
+- Fog fades additive particles out instead of adding its color.
+- 10,000 particles take 0.1 ms of CPU to move and 0.4 ms to write, in Chromium in a cloud container.
+- Soft particles, which read the depth of the scene, are left for the package that makes that depth readable (R-04).
 
 #### T-04 2D lights `[ ]`
 
@@ -1091,7 +1142,7 @@ SwiftShader: 28 scenes without antialiasing match WebGL2 but for at most 0.11% o
 textures); with 4x MSAA only edges differ. The examples differ from their WebGL2 goldens on at most 0.34% of the pixels.
 Open: hardware GPUs, Firefox and Safari, and the numbers of F-03 on hardware.
 
-#### G-04 Parity and custom shaders `[ ]`
+#### G-04 Parity and custom shaders `[x]`
 
 P1, M. Depends on G-03.
 
@@ -1102,8 +1153,13 @@ P1, M. Depends on G-03.
 Accept: the shader lab example shows both variants; the rule is covered by a test.
 
 Done: parity with the capability matrix, WGSL variants, the selection rule (`tests/game/BackendCascade.test.ts` and the
-browser tests), `?backend=` in both 3D examples, and `water.wgsl` in the Lantern Courtyard. Open: the shader lab example
-does not exist yet, so the package is not ticked.
+browser tests), `?backend=` in both 3D examples, and `water.wgsl` in the Lantern Courtyard.
+
+Closed on 2026-12-31 with `examples/3d-shader-lab`, which also closes WP-23: both variants side by side, compiled while
+typing, errors with their lines, and controls made from comments after the parameters. Tests: `e2e/shader-lab.spec.ts` and
+its WebGPU twin break a hook, check the line and the picture, and repair it. Decisions: a plain text area instead of the
+Monaco editor of the playground, so examples keep having no dependencies; the comments are read by the example, because
+parameter discovery in the engine belongs to R-04.
 
 #### G-05 Compatibility mode and WebGPU extras `[ ]`
 
@@ -1610,7 +1666,7 @@ Four examples, each with original or license-checked content recorded in its fol
 - `2d-action`: GPU 2D, mesh sprites reacting to the player, particles, 2D lights, a 3D prop between layers.
 - `2d-visual-novel`: DOM interface, dialogue, saves, touch.
 
-Plus the shader lab of WP-23.
+The shader lab of WP-23 came with G-04.
 
 #### X-05 Input injection and replay `[x]`
 

@@ -1,6 +1,6 @@
 import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioMaterial } from "../assets/BrioMaterial";
-import { BrioMesh } from "../assets/BrioMesh";
+import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
 import { ViewportRect } from "../core/BrioViewport";
@@ -50,10 +50,14 @@ import {
     FEATURE_KEY_SPAN,
     FEATURE_LIT,
     FEATURE_MAP,
+    FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
+    FEATURE_TOON,
+    secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
@@ -64,6 +68,7 @@ import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { GlslCompileError } from "./gpu/ShaderReport";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
@@ -158,6 +163,8 @@ const ATTR_WEIGHTS = 12;
  * for an instanced one.
  */
 const ATTR_SKIN_BASE = 13;
+/** Vertex attribute location of the color of a vertex. */
+const ATTR_COLOR = 14;
 /** Instance buffer layout (`INSTANCE_FLOATS` per instance): world matrix (16), then normal matrix (9). */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
 
@@ -180,6 +187,7 @@ export function buildShaderSources(
     if (features & FEATURE_FLAT) defines.push("#define FLAT_SHADED");
     if (features & FEATURE_ALPHA_TEST) defines.push("#define USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.push("#define STANDARD_SHADING");
+    if (features & FEATURE_TOON) defines.push("#define TOON_SHADING");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
@@ -187,10 +195,18 @@ export function buildShaderSources(
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
-    if (features & FEATURE_INSTANCED) {
+    if (features & FEATURE_PARTICLES) {
+        vertexDefines.push("#define USE_PARTICLES");
+        defines.push("#define USE_PARTICLES");
+    }
+    if (features & (FEATURE_INSTANCED | FEATURE_PARTICLES)) {
         vertexDefines.push("#define USE_INSTANCING");
         // The fragment stage multiplies the per-instance color
         defines.push("#define USE_INSTANCING");
+    }
+    if (features & FEATURE_VERTEX_COLORS) {
+        vertexDefines.push("#define USE_VERTEX_COLORS");
+        defines.push("#define USE_VERTEX_COLORS");
     }
     if (hooks?.vertex) {
         vertexDefines.push("#define USE_VERTEX_HOOK");
@@ -335,11 +351,19 @@ layout(location = ${ATTR_INSTANCE_WORLD}) in mat4 aWorld;
 layout(location = ${ATTR_INSTANCE_NORMAL}) in mat3 aNormalMatrix;
 layout(location = ${ATTR_INSTANCE_COLOR}) in vec3 aInstanceColor;
 out vec3 vInstanceColor;
+#ifdef USE_PARTICLES
+out vec4 vParticle;
+out float vAdditive;
+#endif
 #define uWorld aWorld
 #define uNormalMatrix aNormalMatrix
 #else
 uniform mat4 uWorld;
 uniform mat3 uNormalMatrix;
+#endif
+#ifdef USE_VERTEX_COLORS
+layout(location = ${ATTR_COLOR}) in vec4 aColor;
+out vec4 vColor;
 #endif
 out vec3 vNormal;
 out vec3 vWorldPosition;
@@ -359,6 +383,36 @@ ${SKINNING_GLSL}
 #define CAMERA_POSITION uCameraPosition.xyz
 ${VERTEX_HOOK_MARKER}
 #endif
+#ifdef USE_PARTICLES
+// The columns of aWorld hold a particle and not a matrix (SubmittedInstances.particles)
+void main() {
+    float turnCos = cos(aWorld[1].x);
+    float turnSin = sin(aWorld[1].x);
+    vec2 corner = aPosition.xy * vec2(1.0, aWorld[1].y) * aWorld[0].w;
+    corner = vec2(turnCos * corner.x - turnSin * corner.y, turnSin * corner.x + turnCos * corner.y);
+    // Axes of the camera from the matrix of the pass, so one set of particles serves every camera and eye. The last row
+    // points forward under perspective and is zero without it; the first may lean toward it in an off-center frustum
+    vec3 across = vec3(uViewProj[0].x, uViewProj[1].x, uViewProj[2].x);
+    vec3 forward = vec3(uViewProj[0].w, uViewProj[1].w, uViewProj[2].w);
+    vec3 up;
+    float size = dot(forward, forward);
+    if (size > 1e-12) {
+        forward *= inversesqrt(size);
+        across = normalize(across - forward * dot(across, forward));
+        up = cross(across, forward);
+    } else {
+        across = normalize(across);
+        up = normalize(vec3(uViewProj[0].y, uViewProj[1].y, uViewProj[2].y));
+    }
+    vWorldPosition = aWorld[0].xyz + across * corner.x + up * corner.y;
+    vNormal = cross(across, up);
+    vUv = mix(aWorld[2].xy, aWorld[2].zw, vec2(aPosition.x + 0.5, 0.5 - aPosition.y));
+    vInstanceColor = aInstanceColor;
+    vParticle = vec4(aWorld[3].rgb, aWorld[1].z);
+    vAdditive = aWorld[3].w;
+    gl_Position = uViewProj * vec4(vWorldPosition, 1.0);
+}
+#else
 void main() {
     vec3 position = aPosition;
     vec3 normal = aNormal;
@@ -372,11 +426,15 @@ void main() {
     vWorldPosition = worldPosition.xyz;
     vNormal = uNormalMatrix * normal;
     vUv = aUv;
+#ifdef USE_VERTEX_COLORS
+    vColor = aColor;
+#endif
 #ifdef USE_INSTANCING
     vInstanceColor = aInstanceColor;
 #endif
     gl_Position = uViewProj * worldPosition;
-}`;
+}
+#endif`;
 
 const FRAGMENT_SHADER = `
 precision highp float;
@@ -385,6 +443,13 @@ in vec3 vWorldPosition;
 in vec2 vUv;
 #ifdef USE_INSTANCING
 in vec3 vInstanceColor;
+#ifdef USE_PARTICLES
+in vec4 vParticle;
+in float vAdditive;
+#endif
+#endif
+#ifdef USE_VERTEX_COLORS
+in vec4 vColor;
 #endif
 uniform vec4 uColor;
 uniform sampler2D uMap;
@@ -517,6 +582,15 @@ vec3 environmentBRDF(vec3 f0, float roughness, float NoV) {
 #endif
 #endif
 
+#ifdef TOON_SHADING
+// Light in plain steps from 0 to 1. edge is the change of light from pixel to pixel, which smooths the border
+float toonLight(float light, float steps, float edge) {
+    float level = light * steps;
+    float border = clamp(edge * steps, 1e-4, 1.0);
+    return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
+}
+#endif
+
 #ifdef USE_SHADOW
 // Fraction of light reaching this fragment from the shadow-casting light: 3x3 percentage-closer filtering on top of
 // the hardware 2x2 comparison (LINEAR + COMPARE_REF_TO_TEXTURE), so edges stay soft
@@ -600,6 +674,12 @@ void main() {
     // White (the constant attribute) unless a BrioInstancedMesh gives its instances colors
     base.rgb *= vInstanceColor;
 #endif
+#ifdef USE_VERTEX_COLORS
+    base *= vColor;
+#endif
+#ifdef USE_PARTICLES
+    base *= vParticle;
+#endif
 #ifdef USE_MAP
     // SRGB8_ALPHA8 storage: the sampler already returns linear values
     vec4 texel = texture(uMap, vUv);
@@ -618,6 +698,10 @@ void main() {
     vec3 emissive = uEmissive;
     float surfaceRoughness = uRoughnessMetalness.x;
     float surfaceMetalness = uRoughnessMetalness.y;
+#ifdef TOON_SHADING
+    float toonSteps = surfaceMetalness;
+    surfaceMetalness = 0.0;
+#endif
     float occlusion = 1.0;
 #ifdef USE_DETAIL_MAPS
     // The shadow map is read along the normal of the mesh: relief has no place in it
@@ -686,10 +770,16 @@ void main() {
     color = lit;
 #else
     vec3 irradiance = ambient;
+#ifdef TOON_SHADING
+    float toonEdge = length(fwidth(normal));
+#define DIFFUSE(light) toonLight(light, toonSteps, toonEdge)
+#else
+#define DIFFUSE(light) (light)
+#endif
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
         float visibility = i == shadowLight ? shadow : 1.0;
-        irradiance += uDirLightColor[i].rgb * (max(dot(normal, uDirLightDirection[i].xyz), 0.0) * visibility);
+        irradiance += uDirLightColor[i].rgb * (DIFFUSE(max(dot(normal, uDirLightDirection[i].xyz), 0.0)) * visibility);
     }
     for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         int i = int(uLightSet[k >> 2][k & 3]);
@@ -697,7 +787,7 @@ void main() {
         vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        float lambert = max(dot(normal, toLight), 0.0);
+        float lambert = DIFFUSE(max(dot(normal, toLight), 0.0));
         irradiance += uPunctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
     color *= irradiance;
@@ -712,13 +802,23 @@ void main() {
         if (fogMode < 1.5) fog = clamp((dist - uFogParams.x) / max(uFogParams.y - uFogParams.x, 1e-4), 0.0, 1.0);
         else if (fogMode < 2.5) fog = 1.0 - exp(-uFogParams.z * dist);
         else fog = 1.0 - exp(-(uFogParams.z * dist) * (uFogParams.z * dist));
+#ifdef USE_PARTICLES
+        // Added light fades out in fog; the color of the fog is behind it already
+        color = mix(color, uFogColor.rgb * (1.0 - vAdditive), fog);
+#else
         color = mix(color, uFogColor.rgb, fog);
+#endif
     }
     color = toneMap(color * uCameraPosition.w, uFogParams.w);
     // Premultiplied output, matching the canvas compositor and the ONE / ONE_MINUS_SRC_ALPHA blend. The canvas gets
     // sRGB-encoded values; a render target gets linear ones (its "srgba8" storage encodes them on write)
     vec3 outColor = uTimeParams.y > 0.5 ? linearToSrgb(color) : color;
+#ifdef USE_PARTICLES
+    // Without alpha, the blend adds the color to what is there
+    fragColor = vec4(outColor * base.a, base.a * (1.0 - vAdditive));
+#else
     fragColor = vec4(outColor * base.a, base.a);
+#endif
 }`;
 
 /** Removes `item` from `list` (swap with the last element; order is irrelevant for owned-resource lists). */
@@ -729,8 +829,19 @@ function removeItem<T>(list: T[], item: T): void {
     list.pop();
 }
 
+/** Arrays of a mesh that can change after the upload, by attribute location. */
+const MUTABLE_ATTRIBUTES: Readonly<Record<number, BrioMeshAttribute | undefined>> = {
+    [ATTR_POSITION]: "positions",
+    [ATTR_NORMAL]: "normals",
+    [ATTR_UV]: "uvs",
+    [ATTR_COLOR]: "colors",
+};
+
 /** GPU-resident buffers of one `BrioMesh`, uploaded once and reused every frame. */
 interface GpuGeometry {
+    /** `mesh.version` and `mesh.layoutVersion` the buffers hold. */
+    version: number;
+    layoutVersion: number;
     vao: WebGLVertexArrayObject;
     buffers: WebGLBuffer[];
     /** Vertex attributes the mesh supplies (location, components, buffer), replayed by the instanced vertex array. */
@@ -784,6 +895,7 @@ interface ProgramInfo {
     alphaCutoff: number;
     /** Last `uRoughnessMetalness`. */
     roughness: number;
+    /** Last `secondSurfaceParameter()`. */
     metalness: number;
     /** Last `uDetail`. */
     normalScale: number;
@@ -933,6 +1045,11 @@ export class WebGL2Backend implements RenderBackend {
     #gpuTime: number | undefined;
 
     #geometries = new WeakMap<BrioMesh, GpuGeometry>();
+    /** Frees the GPU copy of a garbage-collected mesh, such as the shape of a destroyed object with morph targets. */
+    readonly #geometryFinalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<GpuGeometry>((geometry) => this.#freeGeometry(geometry))
+            : undefined;
     #textures = new WeakMap<BrioTexture, WebGLTexture>();
     /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
     #linearTextures = new WeakMap<BrioTexture, WebGLTexture>();
@@ -1063,9 +1180,15 @@ export class WebGL2Backend implements RenderBackend {
     /** Contents of the `BrioPass` buffer on the GPU: a pass with the same camera and values skips the upload. */
     readonly #passUploaded = new Float32Array(PASS_FLOATS);
     /** `BrioShader.version` each custom shader's cached programs were built from. */
+    readonly #changedRange = { start: 0, end: 0 };
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
+    /**
+     * Programs of the last source of each custom shader that compiled, by program key, while a newer source is not known to
+     * be good.
+     */
+    readonly #lastPrograms = new Map<number, ProgramInfo>();
     readonly #emissiveScratch = new Float32Array(3);
 
     // Directional shadow (one map per pass, from the first shadow-casting directional light)
@@ -2063,6 +2186,12 @@ export class WebGL2Backend implements RenderBackend {
         const geometry = this.#geometries.get(mesh);
         if (!geometry) return;
         this.#geometries.delete(mesh);
+        this.#geometryFinalizer?.unregister(geometry);
+        this.#freeGeometry(geometry);
+    }
+
+    /** Deletes the buffers and vertex arrays of a mesh, unless the context was replaced since. */
+    #freeGeometry(geometry: GpuGeometry): void {
         this.#memory.remove("geometries", geometry);
         const gl = this.#gl;
         const buffers = geometry.wireBuffer
@@ -2072,12 +2201,15 @@ export class WebGL2Backend implements RenderBackend {
         if (geometry.wireVao) vaos.push(geometry.wireVao);
         if (geometry.instanceVao) vaos.push(geometry.instanceVao);
         for (const buffer of buffers) {
+            if (!this.#ownedBuffers.includes(buffer)) continue;
             removeItem(this.#ownedBuffers, buffer);
             if (gl && !this.#contextLost) gl.deleteBuffer(buffer);
         }
         for (const vao of vaos) {
+            if (!this.#ownedVaos.includes(vao)) continue;
             removeItem(this.#ownedVaos, vao);
             if (gl && !this.#contextLost) gl.deleteVertexArray(vao);
+            if (this.#currentVao === vao) this.#currentVao = null;
         }
     }
 
@@ -2112,6 +2244,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const texture of this.#ownedTextures) gl.deleteTexture(texture);
             for (const framebuffer of this.#ownedFramebuffers) gl.deleteFramebuffer(framebuffer);
             for (const info of this.#programs.values()) gl.deleteProgram(info.program);
+            for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
@@ -2211,6 +2344,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#planes.reset();
         this.#spriteRunOpen = false;
         this.#programs.clear();
+        this.#lastPrograms.clear();
         this.#lightsUbo = null;
         this.#lightsDirty = true;
         this.#passUbo = null;
@@ -2403,7 +2537,8 @@ export class WebGL2Backend implements RenderBackend {
         const info = this.#prepareDraw(gl, item, FEATURE_INSTANCED);
         if (!info) return;
         if (info === this.#errorProgram) {
-            this.#drawEachInstance(gl, item, instances);
+            // The records of particles are no matrices
+            if (!instances.particles) this.#drawEachInstance(gl, item, instances);
             return;
         }
         this.#drawSetRanges(gl, item, instances);
@@ -2668,12 +2803,13 @@ export class WebGL2Backend implements RenderBackend {
             this.#uploadEmissive(gl, info, material);
         }
         if (
-            (features & FEATURE_STANDARD) !== 0 &&
-            (info.roughness !== material.roughness || info.metalness !== material.metalness)
+            (features & (FEATURE_STANDARD | FEATURE_TOON)) !== 0 &&
+            (info.roughness !== material.roughness ||
+                info.metalness !== secondSurfaceParameter(material))
         ) {
-            gl.uniform2f(info.uRoughnessMetalness, material.roughness, material.metalness);
             info.roughness = material.roughness;
-            info.metalness = material.metalness;
+            info.metalness = secondSurfaceParameter(material);
+            gl.uniform2f(info.uRoughnessMetalness, info.roughness, info.metalness);
         }
         if (
             (features & FEATURE_LIT) !== 0 &&
@@ -2790,7 +2926,35 @@ export class WebGL2Backend implements RenderBackend {
     #geometryFor(gl: WebGL2RenderingContext, mesh: BrioMesh): GpuGeometry {
         // The upload lives in its own method: its closure captures `gl`, which makes V8 allocate a context on every
         // call of the function that holds it, cache hits included
-        return this.#geometries.get(mesh) ?? this.#uploadGeometry(gl, mesh);
+        const geometry = this.#geometries.get(mesh);
+        if (!geometry) return this.#uploadGeometry(gl, mesh);
+        if (geometry.version !== mesh.version) return this.#refreshGeometry(gl, mesh, geometry);
+        return geometry;
+    }
+
+    /** Writes the vertices of `mesh` that changed since the buffers were filled (`mesh.markAttributeDirty()`). */
+    #refreshGeometry(
+        gl: WebGL2RenderingContext,
+        mesh: BrioMesh,
+        geometry: GpuGeometry,
+    ): GpuGeometry {
+        if (geometry.layoutVersion !== mesh.layoutVersion) {
+            this.releaseMesh(mesh);
+            return this.#uploadGeometry(gl, mesh);
+        }
+        const range = this.#changedRange;
+        for (const { location, size, buffer } of geometry.layout) {
+            const attribute = MUTABLE_ATTRIBUTES[location];
+            if (!attribute || !mesh.changedSince(attribute, geometry.version, range)) continue;
+            const data = mesh[attribute];
+            if (!data) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            const { start, end } = range;
+            const length = (end - start) * size;
+            gl.bufferSubData(gl.ARRAY_BUFFER, start * size * 4, data, start * size, length);
+        }
+        geometry.version = mesh.version;
+        return geometry;
     }
 
     /** Uploads the buffers and VAO of `mesh` and caches them (first draw of the mesh). */
@@ -2819,6 +2983,7 @@ export class WebGL2Backend implements RenderBackend {
         upload(ATTR_POSITION, mesh.positions, 3);
         upload(ATTR_NORMAL, mesh.normals, 3);
         upload(ATTR_UV, mesh.uvs, 2);
+        if (mesh.colors) upload(ATTR_COLOR, mesh.colors, 4);
         if (mesh.joints && mesh.weights) {
             upload(ATTR_JOINTS, mesh.joints, 4, gl.UNSIGNED_SHORT);
             upload(ATTR_WEIGHTS, mesh.weights, 4);
@@ -2831,6 +2996,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#ownedBuffers.push(...buffers);
 
         const geometry: GpuGeometry = {
+            version: mesh.version,
+            layoutVersion: mesh.layoutVersion,
             vao,
             buffers,
             layout,
@@ -2841,6 +3008,7 @@ export class WebGL2Backend implements RenderBackend {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#geometryFinalizer?.register(mesh, geometry, geometry);
         this.#memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
@@ -2900,7 +3068,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#bindVao(gl, vao);
         for (const attribute of geometry.layout) {
             // Lines need the position and, for a skinned mesh, what bends it
-            if (attribute.location === ATTR_NORMAL || attribute.location === ATTR_UV) continue;
+            const { location } = attribute;
+            if (location === ATTR_NORMAL || location === ATTR_UV || location === ATTR_COLOR)
+                continue;
             gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
             gl.enableVertexAttribArray(attribute.location);
             gl.vertexAttribPointer(attribute.location, attribute.size, attribute.type, false, 0, 0);
@@ -2982,20 +3152,17 @@ export class WebGL2Backend implements RenderBackend {
         if (shader) {
             // A new source (hot reload) drops the programs built from the previous one
             if (this.#shaderVersions.get(shader.id) !== shader.version) {
-                this.#forgetShaderPrograms(gl, shader);
+                this.#retireShaderPrograms(gl, shader);
                 this.#shaderVersions.set(shader.id, shader.version);
             }
         }
         const key = shader ? features + FEATURE_KEY_SPAN * shader.id : features;
         const cached = this.#programs.get(key);
         if (cached) return cached;
-        // A failed custom shader falls back to the built-in program of the same features, and a failed built-in
-        // program to the error material
-        if (this.#failedPrograms.has(key))
-            return shader ? this.#programFor(gl, features) : this.#errorProgramFor(gl);
+        if (this.#failedPrograms.has(key)) return this.#substituteFor(gl, key, features, shader);
 
         // A shader error must never throw from a draw (D-07): log it once with the driver's message and draw that
-        // variant with the built-in shader (custom shaders) or the error material, so the rest of the frame renders
+        // variant with what replaces it, so the rest of the frame renders
         let program: WebGLProgram | undefined;
         try {
             program = this.#linkProgram(gl, features, shader);
@@ -3004,11 +3171,26 @@ export class WebGL2Backend implements RenderBackend {
             BrioConsole.report(
                 "error",
                 shader
-                    ? `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its materials use the built-in shader. In the driver message, line numbers of source 1 are lines of the hook.`
+                    ? `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its materials keep the last source that compiled, or the built-in shader. In the driver message, line numbers of source 1 are lines of the hook.`
                     : `BrioJS WebGL2Backend: shader program (features ${features}) failed; its meshes are drawn with the magenta error material.`,
                 err,
             );
-            return shader ? this.#programFor(gl, features) : this.#errorProgramFor(gl);
+            shader?.reportCompile({
+                backend: "webgl2",
+                version: shader.version,
+                ok: false,
+                errors: err instanceof GlslCompileError ? err.errors : [{ message: String(err) }],
+            });
+            return this.#substituteFor(gl, key, features, shader);
+        }
+        if (shader) {
+            this.#dropLastPrograms(gl, shader);
+            shader.reportCompile({
+                backend: "webgl2",
+                version: shader.version,
+                ok: true,
+                errors: [],
+            });
         }
 
         const info = this.#programInfo(gl, program, shader !== undefined);
@@ -3109,12 +3291,44 @@ export class WebGL2Backend implements RenderBackend {
         return info;
     }
 
-    /** Deletes the cached programs of `shader` (every feature combination) and forgets its failures. */
-    #forgetShaderPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
+    /**
+     * What draws in place of a failed program: the last good source of a custom shader or else the built-in program of the
+     * same features, and the error material for a built-in program.
+     */
+    #substituteFor(
+        gl: WebGL2RenderingContext,
+        key: number,
+        features: number,
+        shader: BrioShader | undefined,
+    ): ProgramInfo | undefined {
+        if (!shader) return this.#errorProgramFor(gl);
+        return this.#lastPrograms.get(key) ?? this.#programFor(gl, features);
+    }
+
+    #deleteProgram(gl: WebGL2RenderingContext, info: ProgramInfo): void {
+        if (!this.#contextLost) gl.deleteProgram(info.program);
+        if (this.#currentProgram === info.program) this.#currentProgram = null;
+    }
+
+    /** Deletes the programs kept from an earlier source of `shader`. */
+    #dropLastPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
+        for (const [key, info] of this.#lastPrograms) {
+            if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
+            this.#deleteProgram(gl, info);
+            this.#lastPrograms.delete(key);
+        }
+    }
+
+    /**
+     * Sets the programs of `shader` (every feature combination) aside, for the case that its new source fails, and forgets
+     * its failures.
+     */
+    #retireShaderPrograms(gl: WebGL2RenderingContext, shader: BrioShader): void {
         for (const [key, info] of this.#programs) {
             if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
-            if (!this.#contextLost) gl.deleteProgram(info.program);
-            if (this.#currentProgram === info.program) this.#currentProgram = null;
+            const older = this.#lastPrograms.get(key);
+            if (older) this.#deleteProgram(gl, older);
+            this.#lastPrograms.set(key, info);
             this.#programs.delete(key);
         }
         for (const key of this.#failedPrograms) {
@@ -3389,7 +3603,10 @@ export class WebGL2Backend implements RenderBackend {
         if (!linked(gl, program)) {
             const log = gl.getProgramInfoLog(program);
             gl.deleteProgram(program);
-            throw new Error(`WebGL2Backend: program link failed (features ${features}): ${log}`);
+            throw new GlslCompileError(
+                `WebGL2Backend: program link failed (features ${features}): ${log}`,
+                log,
+            );
         }
         return program;
     }
@@ -3403,7 +3620,11 @@ export class WebGL2Backend implements RenderBackend {
         if (!compiled(gl, shader)) {
             const log = gl.getShaderInfoLog(shader);
             gl.deleteShader(shader);
-            throw new Error(`WebGL2Backend: shader compilation failed: ${log}`);
+            throw new GlslCompileError(
+                `WebGL2Backend: shader compilation failed: ${log}`,
+                log,
+                type === gl.VERTEX_SHADER ? "vertex" : "fragment",
+            );
         }
         return shader;
     }

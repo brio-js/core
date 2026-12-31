@@ -37,6 +37,13 @@ const EXAMPLES: readonly Example[] = [
         webgl2: "../lantern-courtyard.spec.ts-snapshots/courtyard-chromium-linux.png",
     },
     {
+        name: "shader-lab",
+        path: "/examples/3d-shader-lab/",
+        frames: 30,
+        hide: false,
+        webgl2: "../shader-lab.spec.ts-snapshots/lab-chromium-linux.png",
+    },
+    {
         name: "tile-platformer",
         path: "/examples/2d-tile-platformer/",
         frames: 30,

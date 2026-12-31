@@ -1,8 +1,13 @@
-import type { BrioShader } from "../../assets/BrioShader";
+import type { BrioShader, BrioShaderError } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
-import { type CompilerWatch, compilerErrors, createModule } from "./CompilerWatch";
+import { type CompilerWatch, compilerErrors, createModule, describeErrors } from "./CompilerWatch";
 import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
-import { FEATURE_DETAIL_MAPS, FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
+import {
+    FEATURE_DETAIL_MAPS,
+    FEATURE_KEY_SPAN,
+    FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
+} from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
 import {
     buildWgslSources,
@@ -51,8 +56,12 @@ export interface PassTarget {
 export interface ShaderVariant {
     readonly features: number;
     readonly shader: BrioShader | undefined;
+    /** `shader.version` it was built from. */
+    readonly version: number;
     /** Set when the compiler rejected it; draws then use what replaces it. */
     failed: boolean;
+    /** Set when the compiler accepted it. */
+    compiled: boolean;
     readonly vertex: GPUShaderModule;
     readonly fragment: GPUShaderModule;
     readonly vertexParameters: readonly ParameterField[];
@@ -68,6 +77,12 @@ const VERTEX_LAYOUT: readonly GPUVertexBufferLayout[] = [
     { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: "float32x3" }] },
     { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }] },
 ];
+/** Vertex buffer slot of the colors of a mesh. @internal */
+export const COLOR_SLOT = 7;
+const COLOR_LAYOUT: GPUVertexBufferLayout = {
+    arrayStride: 16,
+    attributes: [{ shaderLocation: 14, offset: 0, format: "float32x4" }],
+};
 const WORLD_ATTRIBUTES: readonly GPUVertexAttribute[] = [
     { shaderLocation: 3, offset: 0, format: "float32x4" },
     { shaderLocation: 4, offset: 16, format: "float32x4" },
@@ -152,6 +167,8 @@ export class WebGPUPipelines {
     readonly #skinnedDepthLayout: GPUPipelineLayout;
     /** Variants by feature bits plus `FEATURE_KEY_SPAN` times the shader id. */
     readonly #variants = new Map<number, ShaderVariant>();
+    /** Variants of the last source of each shader that compiled, by key, while a newer one is not known to be good. */
+    readonly #lastVariants = new Map<number, ShaderVariant>();
     readonly #shaderVersions = new Map<number, number>();
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
@@ -229,9 +246,11 @@ export class WebGPUPipelines {
      */
     public variant(features: number, shader: BrioShader | undefined): ShaderVariant | undefined {
         if (shader && this.#shaderVersions.get(shader.id) !== shader.version) {
-            // A new source (hot reload) drops the variants of the previous one, and its failures
-            for (const key of this.#variants.keys()) {
-                if (Math.floor(key / FEATURE_KEY_SPAN) === shader.id) this.#variants.delete(key);
+            // A new source (hot reload) sets the good variants of the previous one aside, and forgets its failures
+            for (const [key, variant] of this.#variants) {
+                if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
+                if (variant.compiled && !variant.failed) this.#lastVariants.set(key, variant);
+                this.#variants.delete(key);
             }
             this.#shaderVersions.set(shader.id, shader.version);
         }
@@ -242,7 +261,7 @@ export class WebGPUPipelines {
             this.#variants.set(key, variant);
         }
         if (!variant.failed) return variant;
-        if (shader) return this.variant(features, undefined);
+        if (shader) return this.#lastVariants.get(key) ?? this.variant(features, undefined);
         const error = (this.#errorVariant ??= this.#createErrorVariant());
         return error.failed ? undefined : error;
     }
@@ -260,13 +279,16 @@ export class WebGPUPipelines {
             failed = true;
             // Never drawn, but its modules must exist
             sources = buildWgslSources(features);
-            this.#report(features, shader, err instanceof Error ? err.message : String(err));
+            const message = err instanceof Error ? err.message : String(err);
+            this.#report(features, shader, shader?.version ?? 0, [{ message }]);
         }
         const device = this.#device;
         const variant: ShaderVariant = {
             features,
             shader,
+            version: shader?.version ?? 0,
             failed,
+            compiled: false,
             vertex: createModule(device, sources.vertex),
             fragment: createModule(device, sources.fragment),
             vertexParameters,
@@ -282,7 +304,9 @@ export class WebGPUPipelines {
         return {
             features: 0,
             shader: undefined,
+            version: 0,
             failed: false,
+            compiled: false,
             vertex: module,
             fragment: module,
             vertexParameters: [],
@@ -317,6 +341,10 @@ export class WebGPUPipelines {
         if (variant.features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
         else if (skinned) buffers.push(null);
         if (skinned) buffers.push(...SKIN_LAYOUTS);
+        if (variant.features & FEATURE_VERTEX_COLORS) {
+            while (buffers.length < COLOR_SLOT) buffers.push(null);
+            buffers.push(COLOR_LAYOUT);
+        }
         device.pushErrorScope("validation");
         const pipeline = device.createRenderPipeline({
             layout: this.#layoutOf(variant.features),
@@ -340,7 +368,11 @@ export class WebGPUPipelines {
                 : undefined,
             multisample: { count: target.samples },
         });
-        this.#compiler.follow(device.popErrorScope(), (error) => this.#fail(variant, error));
+        this.#compiler.follow(
+            device.popErrorScope(),
+            (error) => this.#fail(variant, error),
+            () => this.#accept(variant),
+        );
         variant.pipelines[target.id * STATE_SPAN + state] = pipeline;
         this.#count++;
         return pipeline;
@@ -354,6 +386,21 @@ export class WebGPUPipelines {
         return skinned ? this.#skinnedDrawLayout : this.#drawLayout;
     }
 
+    /** Marks `variant` as good, and reports it once if it has a custom shader. */
+    #accept(variant: ShaderVariant): void {
+        if (variant.compiled || variant.failed) return;
+        variant.compiled = true;
+        const { shader, version } = variant;
+        if (!shader) return;
+        if (shader.version === version) {
+            for (const key of this.#lastVariants.keys()) {
+                if (Math.floor(key / FEATURE_KEY_SPAN) === shader.id)
+                    this.#lastVariants.delete(key);
+            }
+        }
+        shader.reportCompile({ backend: "webgpu", version, ok: true, errors: [] });
+    }
+
     /** Marks `variant` as failed and reports the compiler messages, once per variant. */
     async #fail(variant: ShaderVariant, error: GPUError): Promise<void> {
         if (variant.failed) return;
@@ -365,23 +412,29 @@ export class WebGPUPipelines {
                 ? []
                 : await compilerErrors(variant.fragment, "fragment", sources?.fragmentHookOffset)),
         ];
-        const detail = messages.length > 0 ? messages.join("\n") : error.message;
+        const errors = messages.length > 0 ? messages : [{ message: error.message }];
         if (variant === this.#errorVariant) {
             BrioConsole.report(
                 "error",
                 "BrioJS WebGPUBackend: the error material failed too; meshes of failed shaders are not drawn.",
-                detail,
+                describeErrors(errors),
             );
-        } else this.#report(variant.features, variant.shader, detail);
+        } else this.#report(variant.features, variant.shader, variant.version, errors);
     }
 
-    #report(features: number, shader: BrioShader | undefined, detail: string): void {
+    #report(
+        features: number,
+        shader: BrioShader | undefined,
+        version: number,
+        errors: readonly BrioShaderError[],
+    ): void {
+        shader?.reportCompile({ backend: "webgpu", version, ok: false, errors });
         BrioConsole.report(
             "error",
             shader
-                ? `BrioJS WebGPUBackend: BrioShader '${shader.name}' failed to compile; its materials use the built-in shader. "hook" line numbers are lines of the WGSL hook.`
+                ? `BrioJS WebGPUBackend: BrioShader '${shader.name}' failed to compile; its materials keep the last source that compiled, or the built-in shader. "hook" line numbers are lines of the WGSL hook.`
                 : `BrioJS WebGPUBackend: shader variant (features ${features}) failed; its meshes are drawn with the magenta error material.`,
-            detail,
+            describeErrors(errors),
         );
     }
 

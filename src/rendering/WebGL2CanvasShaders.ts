@@ -2,6 +2,7 @@ import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioShader, BrioShaderHooks } from "../assets/BrioShader";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { glslErrors } from "./gpu/ShaderReport";
 import type { ParameterLocations } from "./WebGL2ShaderParameters";
 
 /** Built-ins of both hooks. The engine names start with `brio_`, which hooks may not use. */
@@ -95,7 +96,7 @@ export interface CanvasProgram {
     readonly parameters: ParameterLocations;
 }
 
-/** What was built from one version of a shader; `program` is `undefined` when it failed. */
+/** What was built from one version of a shader; when it failed, `program` is that of the last good version, if any. */
 interface BuiltShader {
     readonly version: number;
     readonly program: CanvasProgram | undefined;
@@ -112,7 +113,7 @@ export class WebGL2CanvasShaders {
     /**
      * The program that draws the sprites of `material`.
      *
-     * @returns `undefined` when they are drawn plain: no usable shader, or one that failed (reported once)
+     * @returns `undefined` when they are drawn plain: no usable shader, or one that never compiled (reported once)
      */
     public programOf(
         gl: WebGL2RenderingContext,
@@ -122,8 +123,9 @@ export class WebGL2CanvasShaders {
         if (!shader || !(shader.fragment || shader.vertex)) return undefined;
         const built = this.#built.get(shader.id);
         if (built?.version === shader.version) return built.program;
-        if (built?.program) gl.deleteProgram(built.program.program);
-        const program = this.#link(gl, shader);
+        const linked = this.#link(gl, shader);
+        if (linked && built?.program) gl.deleteProgram(built.program.program);
+        const program = linked ?? built?.program;
         this.#built.set(shader.id, { version: shader.version, program });
         return program;
     }
@@ -154,27 +156,34 @@ export class WebGL2CanvasShaders {
         gl.linkProgram(program);
         const linked: unknown = gl.getProgramParameter(program, gl.LINK_STATUS);
         if (linked !== true) {
-            const log = [
-                gl.getShaderInfoLog(vs),
-                gl.getShaderInfoLog(fs),
-                gl.getProgramInfoLog(program),
-            ]
-                .filter(Boolean)
-                .join("\n");
+            const vertexLog = gl.getShaderInfoLog(vs);
+            const fragmentLog = gl.getShaderInfoLog(fs);
+            const programLog = gl.getProgramInfoLog(program);
             gl.deleteShader(vs);
             gl.deleteShader(fs);
             gl.deleteProgram(program);
             if (!gl.isContextLost()) {
                 BrioConsole.report(
                     "error",
-                    `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its 2D objects are drawn without it. In the driver message, line numbers of source 1 are lines of the hook.`,
-                    log,
+                    `BrioJS WebGL2Backend: BrioShader '${shader.name}' failed to compile; its 2D objects keep the last source that compiled, or are drawn without it. In the driver message, line numbers of source 1 are lines of the hook.`,
+                    [vertexLog, fragmentLog, programLog].filter(Boolean).join("\n"),
                 );
+                const errors = [
+                    ...glslErrors(vertexLog, "vertex"),
+                    ...glslErrors(fragmentLog, "fragment"),
+                ];
+                shader.reportCompile({
+                    backend: "webgl2",
+                    version: shader.version,
+                    ok: false,
+                    errors: errors.length > 0 ? errors : glslErrors(programLog),
+                });
             }
             return undefined;
         }
         gl.deleteShader(vs);
         gl.deleteShader(fs);
+        shader.reportCompile({ backend: "webgl2", version: shader.version, ok: true, errors: [] });
         gl.useProgram(program);
         gl.uniform1i(gl.getUniformLocation(program, "brio_image"), 0);
         return {

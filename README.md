@@ -111,7 +111,7 @@ Safari) and works with any bundler (Vite, esbuild, webpack, Rollup) or directly 
 
 ```html
 <script type="module">
-    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.7/dist/index.js";
+    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.8/dist/index.js";
 </script>
 ```
 
@@ -198,6 +198,7 @@ The [`examples/`](./examples/README.md) folder has five complete, runnable proje
 | **Visual Novel** | 2D | A dialogue script with a choice and flags, text revealed over game time with inline markup, an interface in a DOM root with focus navigation, a backlog, and saving in the middle of a line. |
 | **Orbit Gallery** | 3D | Procedural meshes, lights, an orbit camera, and mouse picking; add `?backend=webgpu`, `webgl2` or `canvas2d` to choose the renderer. |
 | **Lantern Courtyard** | 3D | Physically based materials, point and spot lights, shadows, fog, tone mapping, and a water pool written as a custom shader in GLSL and WGSL. |
+| **Shader Lab** | 3D | A shader editor: change the GLSL or the WGSL of a `BrioShader` and see it while you type, with the lines of the errors. |
 
 To run them locally:
 
@@ -253,7 +254,7 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 
 | Concept | What it does |
 | --- | --- |
-| **Save states** | `game.createCheckpoint()` / `restoreCheckpoint()` / `restart()` restore every object (transforms, sprites, colliders, text, hierarchy, tile maps), the active scene, and `game.random`; binary snapshots (`BrioSerializer`, format v3) stay readable across versions. |
+| **Save states** | `game.createCheckpoint()` / `restoreCheckpoint()` / `restart()` restore every object (transforms, sprites, colliders, text, hierarchy, tile maps, lights since v0.8), the active scene, and `game.random`; binary snapshots (`BrioSerializer`, format v3) stay readable across versions. |
 | **Determinism** | `game.random` is a seeded `BrioRandom` (`seed` option); `game.step(dt)` advances frames manually for tests and tools. |
 
 </details>
@@ -263,7 +264,7 @@ API reference with `npm run doc`.
 
 ## Status
 
-BrioJS is at **v0.7**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
+BrioJS is at **v0.8**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
 versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 
 | Area | Status |
@@ -275,17 +276,16 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |
 | 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes since v0.7 |
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
-| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters are planned |
+| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters (`BrioParticleEmitter3D`) since v0.8 |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
-| Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3) |
-| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`), rigs made in code, normal, metallic-roughness, occlusion and emissive maps and blended textures since v0.7 |
+| Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3); toon shading since v0.8 |
+| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`), rigs made in code, normal, metallic-roughness, occlusion and emissive maps and blended textures since v0.7; vertex colors, morph targets and meshes that change while they are drawn since v0.8 |
 | Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3); reverb zones and sounds muffled behind walls since v0.7 |
 | WebGPU backend | Implemented and compared with WebGL2 pixel by pixel in Chromium with a software GPU; still to be measured on hardware and in Firefox and Safari |
 | Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, since v0.6; inverse kinematics, look-at and spring bones (`@brio-js/core/procedural`) and `BrioSpring` since v0.7 |
 | Tools | Systems with frame phases, a profiler with a stats overlay, frame capture, and input injection, recording and replay (since v0.3) |
 | Storage | `state`, `session`, `local`, and IndexedDB in v0.2; per-game namespaces, OPFS files, file export and import, and quota handling since v0.3 |
 | Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets and the React package are planned |
-| Particles | Planned |
 
 Known issues and the roadmap are tracked in [`docs/ROADMAP.md`](./docs/ROADMAP.md); release notes are in
 [`CHANGELOG.md`](./CHANGELOG.md).
