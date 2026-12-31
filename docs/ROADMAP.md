@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.6.0).
+Last updated: 2026-12-31 (v0.7.0).
 
 ## Known issues
 
@@ -67,9 +67,9 @@ Last updated: 2026-12-31 (v0.6.0).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
-## Done on `develop` (unreleased)
+## Done in v0.7.0
 
-The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+The details are under `[0.7.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - Several scenes at once (`game.scenes`): additive loads, unloads, pause menus over a level.
 - Scene transitions with a fade, a wipe, an iris or a drawing of the game, and loading scenes.

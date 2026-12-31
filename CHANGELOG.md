@@ -6,6 +6,11 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+Most code written for 0.6 needs no change; read "Changed" if a game uses glTF models, changes `game.scenes` directly, or
+preloads assets twice under one name. `@brio-js/xr` needs 0.1.0-beta.4 or later with this version.
+
 ### Added
 
 - **Procedural animation** (A-09), in a separate entry, `@brio-js/core/procedural`, whose solvers edit the pose after the
@@ -899,7 +904,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1

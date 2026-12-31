@@ -111,7 +111,7 @@ Safari) and works with any bundler (Vite, esbuild, webpack, Rollup) or directly 
 
 ```html
 <script type="module">
-    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.6/dist/index.js";
+    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.7/dist/index.js";
 </script>
 ```
 
@@ -216,8 +216,8 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | --- | --- |
 | **Lifecycle** | `preload()` loads assets asynchronously, `load()` creates the initial content, and `update()` runs every frame. `fixedUpdate()` runs simulation at a fixed rate (`fixedTimestep`, with optional render `interpolate`). |
 | **Presets** | `dimension: "2d"` (no 3D memory), `"3d"`, or `"hybrid"` (2D layers and 3D passes in one frame; `camera.layerOrder` sets who is above). |
-| **Scenes** | `new BrioScene(name).preload(...).load(...)`, then `game.addScene()` / `game.setScene()`. `scene.restart()` returns to the state right after `load()`. In the next release, `game.scenes.load(name, { mode: "additive" })` streams scenes in while the game runs, `unload()` frees them, and `push()` / `pop()` open and close a pause menu. |
-| **Assets** | `game.onLoadProgress()` drives loading bars; `game.unloadAsset()` and `game.removeScene()` free memory, scenes keep only what another owner still uses. In the next release, `game.loading` follows every file with retries, placeholders and URL changes, and `game.loadAssets()` / `game.releaseAssets(owner)` load and free assets while the game runs. |
+| **Scenes** | `new BrioScene(name).preload(...).load(...)`, then `game.addScene()` / `game.setScene()`. `scene.restart()` returns to the state right after `load()`. Since v0.7, `game.scenes.load(name, { mode: "additive" })` streams scenes in while the game runs, `unload()` frees them, and `push()` / `pop()` open and close a pause menu. |
+| **Assets** | `game.onLoadProgress()` drives loading bars; `game.unloadAsset()` and `game.removeScene()` free memory, scenes keep only what another owner still uses. Since v0.7, `game.loading` follows every file with retries, placeholders and URL changes, and `game.loadAssets()` / `game.releaseAssets(owner)` load and free assets while the game runs. |
 
 </details>
 
@@ -227,10 +227,10 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | Concept | What it does |
 | --- | --- |
 | **Text** | `BrioText` draws text (font, size, color, alignment, wrapping, outline, shadow) as a regular 2D object, in the world or on a `"ui"` layer. |
-| **Panels and shapes** | In the next release: `BrioNineSlice` for panels of any size, `BrioRepeatedSprite` for scrolling backgrounds, `BrioShape2D` for rectangles, circles, lines and polygons, and `BrioFont` for font files. |
-| **Collisions** | Colliders (`BrioCollision.addRectangle` / `addCircle`) raise `onCollisionEnter` / `onCollisionStay` / `onCollisionExit` once per frame; `BrioCollision.resolveCollision()` separates solid objects. In 3D, boxes, spheres, and in the next release capsules, turned boxes and whole level meshes (`object.addMeshCollider()`). |
+| **Panels and shapes** | Since v0.7: `BrioNineSlice` for panels of any size, `BrioRepeatedSprite` for scrolling backgrounds, `BrioShape2D` for rectangles, circles, lines and polygons, `BrioFont` for font files, `BrioBitmapText` for fonts made of an image, and `BrioPalette` to swap the colors of an image. |
+| **Collisions** | Colliders (`BrioCollision.addRectangle` / `addCircle`) raise `onCollisionEnter` / `onCollisionStay` / `onCollisionExit` once per frame; `BrioCollision.resolveCollision()` separates solid objects. In 3D, boxes, spheres, and since v0.7 capsules, turned boxes and whole level meshes (`object.addMeshCollider()`). |
 | **Input** | `game.input` maps actions to keys, mouse buttons, gamepad buttons and sticks, and touch; bindings can be changed and saved at runtime. |
-| **Tile maps** | `BrioTileMap` (hand-made grids, CSV or Tiled JSON) renders from one or more `BrioSpriteSheet` in cached chunks and builds merged colliders. In the next release, tiles can be turned and animated. |
+| **Tile maps** | `BrioTileMap` (hand-made grids, CSV or Tiled JSON) renders from one or more `BrioSpriteSheet` in cached chunks and builds merged colliders. Since v0.7, tiles can be turned and animated. |
 | **Audio** | `BrioAudio` plays through `BrioAudioMixer` buses (`master`, `bgm`, `sfx`, and your own with `addBus`) and unlocks on the first click or key press. A voice budget keeps the loudest sounds playing and the rest virtual. |
 
 </details>
@@ -240,7 +240,7 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 
 | Concept | What it does |
 | --- | --- |
-| **Screen** | `pixelRatio` keeps the game sharp on high-DPI screens; `game.useFullScreen("fit")` scales a fixed logical resolution to the window. In the next release, `"integer"` keeps pixel art even, and `game.rendering.renderScale` draws 3D with fewer pixels under a sharp interface. |
+| **Screen** | `pixelRatio` keeps the game sharp on high-DPI screens; `game.useFullScreen("fit")` scales a fixed logical resolution to the window. Since v0.7, `"integer"` keeps pixel art even, and `game.rendering.renderScale` draws 3D with fewer pixels under a sharp interface. |
 | **Layers and cameras** | `BrioLayer` planes (`static` cached, `parallax`, `dynamic` culled, `ui` in screen space); one pass per `BrioCamera2D` / `BrioCamera3D` viewport for split-screen and minimaps. |
 | **Rendering backends** | The cascade picks WebGPU when available, then WebGL2, and moves to the next backend if one fails to initialize, ending with the Canvas2D rasterizer. `renderBackend` chooses where it starts. |
 | **Lights** | `BrioLight` (`directional`, `ambient`, `hemisphere`, `point` and `spot`) per game or scene; without lights a default sky-and-sun rig is used. |
@@ -263,25 +263,25 @@ API reference with `npm run doc`.
 
 ## Status
 
-BrioJS is at **v0.6**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
+BrioJS is at **v0.7**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
 versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 
 | Area | Status |
 | --- | --- |
 | ECS core, pooling, generational handles, binary snapshots | Stable |
-| Scenes, fixed timestep, seeded randomness | Stable; several scenes at once and transitions between them in the next release |
+| Scenes, fixed timestep, seeded randomness | Stable; several scenes at once and transitions between them since v0.7 |
 | 2D layers, multi-viewport cameras, sprites, animations, 2D collisions and collision events | Stable |
 | WebGL2 3D renderer and Canvas2D fallback | Stable, with per-object frustum culling and context-loss recovery (tested in browsers); render contract v2 and render targets in v0.4 |
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |
-| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes in the next release |
+| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes since v0.7 |
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
 | Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters are planned |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
 | Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3) |
-| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`) and rigs made in code since v0.6; normal, metallic-roughness, occlusion and emissive maps and blended textures in the next release |
-| Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3); reverb zones and sounds muffled behind walls in the next release |
+| glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`), rigs made in code, normal, metallic-roughness, occlusion and emissive maps and blended textures since v0.7 |
+| Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3); reverb zones and sounds muffled behind walls since v0.7 |
 | WebGPU backend | Implemented and compared with WebGL2 pixel by pixel in Chromium with a software GPU; still to be measured on hardware and in Firefox and Safari |
-| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, since v0.6; inverse kinematics, look-at and spring bones (`@brio-js/core/procedural`) and `BrioSpring` in the next release |
+| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, since v0.6; inverse kinematics, look-at and spring bones (`@brio-js/core/procedural`) and `BrioSpring` since v0.7 |
 | Tools | Systems with frame phases, a profiler with a stats overlay, frame capture, and input injection, recording and replay (since v0.3) |
 | Storage | `state`, `session`, `local`, and IndexedDB in v0.2; per-game namespaces, OPFS files, file export and import, and quota handling since v0.3 |
 | Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets and the React package are planned |
