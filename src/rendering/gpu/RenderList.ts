@@ -51,15 +51,16 @@ function compareOpaque(a: RenderItem, b: RenderItem): number {
     if (a.meshKey !== b.meshKey) return a.meshKey - b.meshKey;
     // Items without a mesh key do not merge, so their lights do not matter to the order
     if (a.meshKey !== 0) {
-        if (a.lightsLow !== b.lightsLow) return a.lightsLow - b.lightsLow;
-        if (a.lightsHigh !== b.lightsHigh) return a.lightsHigh - b.lightsHigh;
+        if (a.lightsLow !== b.lightsLow) return a.lightsLow < b.lightsLow ? -1 : 1;
+        if (a.lightsHigh !== b.lightsHigh) return a.lightsHigh < b.lightsHigh ? -1 : 1;
     }
-    return a.depth - b.depth;
+    // A sign, not the difference: V8 boxes a fractional result for every comparison
+    return a.depth < b.depth ? -1 : a.depth > b.depth ? 1 : 0;
 }
 
 /** Transparent: back-to-front, so blending composes correctly. */
 function compareTransparent(a: RenderItem, b: RenderItem): number {
-    return b.depth - a.depth;
+    return a.depth > b.depth ? -1 : a.depth < b.depth ? 1 : 0;
 }
 
 /**

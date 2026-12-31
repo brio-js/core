@@ -253,8 +253,12 @@ _Avoid_: Loader Plugin, Codec (for the handler)
 ## Physics & Collision
 
 **Collider**:
-A spatial volume (2D rectangle, square, circle, or 3D box, sphere) attached to an object for intersection testing and physical resolution.
+A spatial volume (2D rectangle, square, circle, or 3D box, sphere, capsule) or a **Collision Mesh** attached to an object for intersection testing and physical resolution.
 _Avoid_: Mask, Hitbox, BoundingBox
+
+**Collision Mesh (`BrioCollisionMesh`)**:
+The triangles of a piece of level geometry, sorted so that a query tests only the few near it, used as the collider of an object that other colliders walk or land on.
+_Avoid_: Trimesh, Navmesh (a different thing), Physics Mesh
 
 **Solid**:
 A collider mode that enforces physical obstruction by calculating the minimum translation vector and resolving penetration between colliding objects.

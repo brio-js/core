@@ -12,30 +12,43 @@ import {
 } from "../ecs/ComponentStorage";
 import { CollisionListener, CollisionListeners } from "../physics/BrioCollisionEvents";
 import { Vec3 } from "../math/vec3";
+import type { BrioCollisionMesh } from "../math/BrioCollisionMesh";
 import { captureBody, CollisionColliderType } from "./BrioObject2D";
 import { BrioRigidBody, type BrioRigidBodyState } from "../physics/BrioRigidBody";
 import type { BrioLight } from "./BrioLight";
 import { BrioTransform3D } from "./BrioTransform3D";
 
 /**
- * Geometric primitive shapes supported by 3D collision detection.
+ * Shapes supported by 3D collision detection: three simple volumes, and the triangles of a `BrioCollisionMesh`.
  */
-export type CollisionShape3DType = "box" | "sphere";
+export type CollisionShape3DType = "box" | "sphere" | "capsule" | "mesh";
 
 /**
- * Represents a 3D collision volume (`"box"` or `"sphere"`) attached to a `BrioObject3D`.
+ * Represents a 3D collision shape attached to a `BrioObject3D`.
  */
 export interface Collision3DType {
     /** Controls whether 3D collision detection is active for this collider. */
     enabled: boolean;
     /** Physical interaction behavior (`"solid"` blocks movement, `"trigger"` detects overlap without physical blocking). */
     colliderType: CollisionColliderType;
-    /** 3D geometric primitive (`"box"` or `"sphere"`). */
+    /** Shape of the collider. */
     shape: CollisionShape3DType;
-    /** Local offset `{ x, y, z }` relative to `transform.position`. */
+    /**
+     * Smallest corner of the shape's box, `{ x, y, z }`, relative to `transform.position` (not used by `"mesh"`).
+     */
     pos: Vec3;
-    /** Dimensions `{ x, y, z }` of the collider (for `"sphere"`, `size.x` stores the diameter). */
+    /**
+     * Dimensions `{ x, y, z }` of the collider, not used by `"mesh"`. For `"sphere"`, `x` is the diameter; for `"capsule"`,
+     * `x` is the diameter and `y` the whole height, round ends included.
+     */
     size: Vec3;
+    /**
+     * Whether a box, sphere or capsule turns with the object, around `transform.position` (defaults to `false`: it stays
+     * upright). Neither takes the object's scale. A `"mesh"` always follows rotation and scale.
+     */
+    oriented?: boolean;
+    /** Triangles of a `"mesh"` collider, shared and not copied. */
+    mesh?: BrioCollisionMesh;
     /**
      * Collision groups this collider belongs to, as bit flags (defaults to `1` when omitted). Queries such as
      * `game.physics.raycast3D` only report colliders that share a bit with their `groups` option.
@@ -76,6 +89,8 @@ function copyCollision3D(collision: Collision3DType | undefined): Collision3DTyp
         colliderType: collision.colliderType,
         pos: { x: collision.pos.x, y: collision.pos.y, z: collision.pos.z },
         size: { x: collision.size.x, y: collision.size.y, z: collision.size.z },
+        ...(collision.oriented !== undefined ? { oriented: collision.oriented } : {}),
+        ...(collision.mesh !== undefined ? { mesh: collision.mesh } : {}),
         ...(collision.groups !== undefined ? { groups: collision.groups } : {}),
     };
 }
@@ -471,19 +486,21 @@ export class BrioObject3D implements VisualSlotOwner {
     }
 
     /**
-     * Attaches a 3D collider (`"box"` or `"sphere"`) to this `BrioObject3D`.
+     * Attaches a simple 3D collider to this `BrioObject3D`. Set `collision.oriented` afterwards for one that turns with
+     * the object, and use `addMeshCollider` for level geometry.
      *
-     * @param shape 3D collider shape (`"box"` or `"sphere"`)
+     * @param shape 3D collider shape (`"box"`, `"sphere"` or `"capsule"`)
      * @param colliderType Interaction mode (`"solid"` or `"trigger"`)
      * @param pos Local offset `{ x, y, z }` from `transform.position`
-     * @param size Extents `{ x, y, z }` (or diameter on `x` for `"sphere"`)
+     * @param size Extents `{ x, y, z }` (diameter on `x` for `"sphere"`; diameter on `x` and height on `y` for
+     * `"capsule"`)
      * @example
      * ```ts
      * sphereObj.addCollider3D("sphere", "trigger", { x: 0, y: 0, z: 0 }, { x: 4, y: 4, z: 4 });
      * ```
      */
     public addCollider3D(
-        shape: CollisionShape3DType = "box",
+        shape: Exclude<CollisionShape3DType, "mesh"> = "box",
         colliderType: CollisionColliderType = "solid",
         pos: Vec3 = { x: 0, y: 0, z: 0 },
         size: Vec3 = { x: 1, y: 1, z: 1 },
@@ -494,6 +511,32 @@ export class BrioObject3D implements VisualSlotOwner {
             colliderType,
             pos: { x: pos.x, y: pos.y, z: pos.z },
             size: { x: size.x, y: size.y, z: size.z },
+        };
+    }
+
+    /**
+     * Attaches the triangles of a piece of level geometry as this object's collider. They follow the object's position,
+     * rotation and scale.
+     *
+     * @param mesh Triangles to collide with
+     * @param colliderType Interaction mode (`"solid"` or `"trigger"`)
+     * @example
+     * ```ts
+     * ground.addMeshCollider(BrioCollisionMesh.fromModel(levelModel));
+     * ```
+     */
+    public addMeshCollider(
+        mesh: BrioCollisionMesh,
+        colliderType: CollisionColliderType = "solid",
+    ): void {
+        const { min, max } = mesh;
+        this.collision = {
+            enabled: true,
+            shape: "mesh",
+            colliderType,
+            pos: min,
+            size: { x: max.x - min.x, y: max.y - min.y, z: max.z - min.z },
+            mesh,
         };
     }
 

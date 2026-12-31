@@ -63,7 +63,8 @@ function dilateTriangle(tri: ProjectedTriangle, amount: number): void {
 
 /** Back-to-front comparator for the Painter's Algorithm (module-level to avoid per-frame closures). */
 function compareTriangleDepth(a: ProjectedTriangle, b: ProjectedTriangle): number {
-    return b.depth - a.depth;
+    // A sign, not the difference: V8 boxes a fractional result for every comparison
+    return a.depth > b.depth ? -1 : a.depth < b.depth ? 1 : 0;
 }
 
 /** Writes the clip-space position `m * (x, y, z, 1)` into `out[offset .. offset + 3]`. */

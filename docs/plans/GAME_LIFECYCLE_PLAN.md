@@ -87,7 +87,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-43 canvas scaling | DPR and `"fit"` done; integer scale and render scale open | Q-01 |
 | WP-44 camera controllers | Pointer Lock done; controllers, follow, shake, render-target camera open | P-05 |
 | WP-45 input | Input map, injection and virtual controls done | U-02 for canvas-widget controls |
-| WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); colliders in the buffer, controller open | P-01 to P-04 |
+| WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
 | WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02) done; effects open | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
 | WP-49 to WP-51 demos | Lantern Courtyard and the showcase games exist; the three target demos do not | X-04 |
@@ -1359,13 +1359,26 @@ Done: `BrioCharacterBody2D` and `BrioCharacterBody3D` (`src/physics/BrioCharacte
 - A moving floor carries the character by the floor's displacement since the last move, read from its position, so platforms need no velocity of their own.
 - The body writes positions into the ECS slot, as the physics step does, and passes numbers between its parts through fields: a move allocates nothing once warm. It runs once per frame, so the JIT optimizes it later than per-object code; the heap scenario warms it up for 2400 frames.
 
-#### P-04 Static mesh colliders `[ ]`
+#### P-04 Static mesh colliders `[x]`
 
 P2, L. Depends on P-02.
 
 - Triangle mesh colliders for level geometry with a bounding volume hierarchy built at load; capsule and oriented boxes; queries and the character controller work against them.
 
 Accept: a character walks on an imported level mesh.
+
+Done on 2026-12-31: `BrioCollisionMesh` and `object.addMeshCollider()`, the shape `"capsule"`, `collision.oriented` and
+`capsuleCast3D`. `tests/physics/MeshColliders.test.ts` walks a capsule over a level read from a GLB file (ramp, ledge, thin
+wall) and compares the queries with a test of every triangle; `ground3d` in `e2e/heap.spec.ts` holds the budget. On 100,000
+triangles, building took 0.3 s and a query 0.2 to 6 microseconds (Node, on the development machine). Decisions:
+- One pair of functions covers every pair of shapes: a simple shape is a box, segment or point grown by a radius, measured
+  by GJK when apart and by separating axes when not. Upright boxes and spheres keep their shorter code, and the tests hold
+  the two to the same answers.
+- A mesh is a surface with two solid sides, without an inside. Two meshes never touch.
+- A model gives one mesh for its root object, because queries see root objects only.
+- `collision.oriented` is off by default, so existing colliders of turned objects do not change.
+- A save keeps the name of the mesh, not its triangles.
+- Not in this package: joints, which `ROADMAP.md` listed under this number without a design here.
 
 #### P-05 Camera controllers `[~]`
 

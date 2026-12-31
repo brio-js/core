@@ -25,6 +25,7 @@ export type Scenario =
     | "levels3d"
     | "props3d"
     | "physics"
+    | "ground3d"
     | "particles";
 
 /**
@@ -61,8 +62,16 @@ export async function engineBytesPerFrame(
             const mixed = scenario === "mixed2d" || shaded;
             // Turning billboards between two 2D layers, in the pixels of a moving 2D camera (T-07)
             const props = scenario === "props3d";
+            // Balls and turned capsules that roll in a valley of triangles, a capsule character and queries (P-04)
+            const ground = scenario === "ground3d";
             const is3D =
-                props || scenario === "boxes3d" || shadows || instanced || skinned || levels;
+                props ||
+                scenario === "boxes3d" ||
+                shadows ||
+                instanced ||
+                skinned ||
+                levels ||
+                ground;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
                 encodeURIComponent(
@@ -174,6 +183,27 @@ export async function engineBytesPerFrame(
             )[] = [];
             // A character that walks back and forth over the floor and a one-way ledge (P-03)
             const hero = new B.BrioObject2D("hero");
+            const climber = new B.BrioObject3D("climber");
+            const valley = (): InstanceType<typeof B.BrioObject3D> => {
+                const cells = 40;
+                const at = (i: number) => (i - cells / 2) * 1.5;
+                const height = (x: number, z: number) =>
+                    (x * x + z * z) / 90 + 0.3 * Math.sin(x) * Math.cos(z);
+                const positions: number[] = [];
+                const indices: number[] = [];
+                for (let i = 0; i <= cells; i++) {
+                    for (let j = 0; j <= cells; j++) {
+                        positions.push(at(j), height(at(j), at(i)), at(i));
+                        if (i === cells || j === cells) continue;
+                        const a = i * (cells + 1) + j;
+                        indices.push(a, a + cells + 1, a + 1, a + 1, a + cells + 1, a + cells + 2);
+                    }
+                }
+                const object = new B.BrioObject3D("valley");
+                object.addMeshCollider(new B.BrioCollisionMesh("valley", positions, indices));
+                object.transform.position = { x: 0, y: -2, z: 0 };
+                return object;
+            };
             let floor: InstanceType<typeof B.BrioRasterPlane> | undefined;
             let pan: InstanceType<typeof B.BrioCamera3D> | undefined;
             let view2D: InstanceType<typeof B.BrioCamera2D> | undefined;
@@ -289,6 +319,22 @@ export async function engineBytesPerFrame(
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
                         cube.transform.position.z = -Math.floor(i / 20) * 2;
+                        if (ground) {
+                            const round = i % 2 === 0;
+                            cube.addCollider3D(
+                                round ? "sphere" : "capsule",
+                                "solid",
+                                { x: -0.3, y: round ? -0.3 : -0.5, z: -0.3 },
+                                { x: 0.6, y: 1, z: 0.6 },
+                            );
+                            if (!round) window.__must(cube.collision, "collision").oriented = true;
+                            cube.transform.position.y = 4.5;
+                            cube.body = new B.BrioRigidBody({
+                                gravity: { x: 0, y: -9.5, z: 0 },
+                                restitution: 0.3,
+                                friction: 0.2,
+                            });
+                        }
                         out.push(cube);
                         moving.push(cube);
                     } else if (scenario === "particles") {
@@ -366,6 +412,16 @@ export async function engineBytesPerFrame(
                         moving.push(object);
                     }
                 }
+                if (ground) {
+                    climber.addCollider3D(
+                        "capsule",
+                        "solid",
+                        { x: -0.3, y: 0, z: -0.3 },
+                        { x: 0.6, y: 1.7, z: 0.6 },
+                    );
+                    climber.transform.position = { x: 0.5, y: 2.5, z: 12.5 };
+                    out.push(valley(), climber);
+                }
                 if (scenario === "physics") {
                     const floor = new B.BrioObject2D("floor");
                     B.BrioCollision.addRectangle({
@@ -423,7 +479,22 @@ export async function engineBytesPerFrame(
                 physics.circleCast2D(origin, 8, down, 300);
                 physics.rectCast2D(origin, { x: 16, y: 16 }, right, 640);
             };
+            const legs = new B.BrioCharacterBody3D(climber, game.physics, { stepHeight: 0.3 });
+            const above = { x: 0.5, y: 9.5, z: 12.5 };
+            const under = { x: 0.1, y: -1, z: 0.1 };
+            const head = { x: 0.5, y: 8.5, z: 12.5 };
+            const climb = () => {
+                legs.velocity.x = frame++ % 240 < 120 ? 3.5 : -3.5;
+                legs.velocity.y = (legs.isOnFloor ? 0 : legs.velocity.y) - 9.5 / 60;
+                legs.moveAndSlide(1 / 60);
+                const physics = game.physics;
+                physics.raycast3D(above, under);
+                physics.sphereCast3D(above, 0.5, under, 50);
+                physics.capsuleCast3D(above, head, 0.5, under, 50);
+                physics.overlapSphere3D(above, 9);
+            };
             const move = () => {
+                if (ground) climb();
                 if (pan) {
                     const x = Math.sin(frame++ * 0.02) * 30;
                     if (levels) pan.position.z = 30 + x * 0.5;
@@ -467,7 +538,7 @@ export async function engineBytesPerFrame(
                 window.__run,
                 "window.__run",
             )(
-                scenario === "physics" || shadows || skinned || levels || props || mixed
+                scenario === "physics" || ground || shadows || skinned || levels || props || mixed
                     ? 2400
                     : 1200,
             );

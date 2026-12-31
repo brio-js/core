@@ -1,4 +1,5 @@
 import { BrioObject3D } from "../objects/BrioObject3D";
+import { readBounds } from "../math/shapes3D";
 import { collectPairs, GridBuckets, SpatialKeys } from "./GridBuckets";
 
 /**
@@ -24,6 +25,7 @@ export class SpatialHash3D {
     readonly #indices = new Map<BrioObject3D, number>();
     /** Numeric pair keys already emitted by `getPotentialPairs`; reused between calls. */
     readonly #seenPairs = new Set<number>();
+    readonly #bounds = new Float64Array(6);
 
     /**
      * Creates a new `SpatialHash3D` instance.
@@ -57,20 +59,14 @@ export class SpatialHash3D {
         if (!object.collision || !object.collision.enabled) return;
         if (!this.#indices.has(object)) this.#indices.set(object, this.#indices.size);
 
-        const minX = object.transform.position.x + object.collision.pos.x;
-        const minY = object.transform.position.y + object.collision.pos.y;
-        const minZ = object.transform.position.z + object.collision.pos.z;
-
-        const sx = object.collision.size.x;
-        const sy = object.collision.shape === "sphere" ? sx : object.collision.size.y;
-        const sz = object.collision.shape === "sphere" ? sx : object.collision.size.z;
-
-        const x0 = Math.floor(minX * this.#invCellSize);
-        const x1 = Math.floor((minX + sx) * this.#invCellSize);
-        const y0 = Math.floor(minY * this.#invCellSize);
-        const y1 = Math.floor((minY + sy) * this.#invCellSize);
-        const z0 = Math.floor(minZ * this.#invCellSize);
-        const z1 = Math.floor((minZ + sz) * this.#invCellSize);
+        const bounds = this.#bounds;
+        readBounds(object, object.collision, bounds);
+        const x0 = Math.floor(bounds[0] * this.#invCellSize);
+        const x1 = Math.floor(bounds[3] * this.#invCellSize);
+        const y0 = Math.floor(bounds[1] * this.#invCellSize);
+        const y1 = Math.floor(bounds[4] * this.#invCellSize);
+        const z0 = Math.floor(bounds[2] * this.#invCellSize);
+        const z1 = Math.floor(bounds[5] * this.#invCellSize);
 
         const cells = this.#cells;
         for (let cx = x0; cx <= x1; cx++) {

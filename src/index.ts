@@ -82,6 +82,7 @@ import {
     ModelLimitError,
 } from "./assets/loaders/limits";
 import { BrioCollision as Collision } from "./math/BrioCollision";
+import { BrioCollisionMesh as CollisionMesh } from "./math/BrioCollisionMesh";
 import { BrioSaveFileError } from "./storage/BrioSaveFile";
 import { BrioProfiler } from "./debugging/BrioProfiler";
 import { BrioRigidBody as RigidBody } from "./physics/BrioRigidBody";
@@ -382,6 +383,7 @@ export type {
     SquareCollisionType,
     CircleCollisionType,
 } from "./math/BrioCollision";
+export type { BrioCollisionMeshModelOptions } from "./math/BrioCollisionMesh";
 export type { BrioRigidBodyOptions, BrioRigidBodyState } from "./physics/BrioRigidBody";
 export type {
     BrioPhysics,
@@ -551,6 +553,7 @@ export {
     BrioModelLimitError,
     ModelLimitError,
     Collision as BrioCollision,
+    CollisionMesh as BrioCollisionMesh,
     RigidBody as BrioRigidBody,
     BrioCharacterBody2D,
     BrioCharacterBody3D,
@@ -665,6 +668,7 @@ const Brio = {
     Spring,
     Spring3,
     Collision,
+    CollisionMesh,
     RigidBody,
     SpatialHash2D,
     SpatialHash3D,

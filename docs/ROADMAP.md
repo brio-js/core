@@ -61,7 +61,7 @@ Last updated: 2026-12-31 (v0.6.0).
 
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
-- Mesh colliders and joints (P-04).
+- Joints between bodies.
 - Scene manager and scene transitions.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
@@ -72,6 +72,7 @@ Last updated: 2026-12-31 (v0.6.0).
 
 The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
+- Level meshes, capsules and turned boxes as 3D colliders (`object.addMeshCollider()`, `collision.oriented`).
 - Models saved as glTF (`model.toGLB()`), and rigs made in code (`BrioSkinBinder`).
 - Procedural animation: two-bone inverse kinematics, look-at, spring bones and `BrioSpring`.
 

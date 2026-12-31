@@ -58,6 +58,9 @@ export interface PersistedObject2D {
     extra?: unknown;
 }
 
+/** A 3D collider whose triangle mesh is named instead of contained. */
+type PersistedCollision3D = Omit<Collision3DType, "mesh"> & { mesh?: string };
+
 /** A 3D object or part of a persisted world. */
 export interface PersistedObject3D {
     name: string;
@@ -65,7 +68,8 @@ export interface PersistedObject3D {
     mesh: string;
     material: string;
     tag: string;
-    collision?: Collision3DType;
+    /** The collider; a triangle mesh is kept by its name. */
+    collision?: PersistedCollision3D;
     /** The rigid body's gravity, when the object has a body. */
     body?: PersistedBody;
     /** Names of its child parts. */
@@ -144,6 +148,29 @@ function resolveBody(
 const bytesOf = (array: Uint32Array): Uint8Array =>
     new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
 
+/** Writes a 3D collider with the name of its triangle mesh. */
+function persistCollision(collision: Collision3DType): PersistedCollision3D {
+    const { mesh, ...rest } = collision;
+    return mesh ? { ...rest, mesh: mesh.name } : rest;
+}
+
+/** Gives a saved 3D collider the triangle mesh that the object has now, which must be the one it was saved with. */
+function resolveCollision(
+    saved: PersistedCollision3D | undefined,
+    object: BrioObject3D,
+    warnings: string[],
+): Collision3DType | undefined {
+    if (!saved) return undefined;
+    const { mesh: name, ...rest } = saved;
+    if (rest.shape !== "mesh") return rest;
+    const mesh = object.collision?.mesh;
+    if (mesh && mesh.name === name) return { ...rest, mesh };
+    warnings.push(
+        `'${object.name}' was saved with the collision mesh '${name}', which it does not have now; kept its collider.`,
+    );
+    return object.collision;
+}
+
 /**
  * Writes a captured world as a `PersistedWorld`, appending its binary data to `sections`.
  *
@@ -159,7 +186,7 @@ export function persistWorld(world: CapturedWorld, sections: Uint8Array[]): Pers
         mesh: entry.state.mesh,
         material: entry.state.material,
         tag: entry.state.tag,
-        ...(entry.state.collision ? { collision: entry.state.collision } : {}),
+        ...(entry.state.collision ? { collision: persistCollision(entry.state.collision) } : {}),
         ...(entry.state.body ? { body: persistBody(entry.state.body) } : {}),
         children: entry.state.children.map((child) => child.name),
     });
@@ -278,7 +305,7 @@ export function resolveWorld(
             mesh: text(entry.mesh, `the mesh of '${name}'`),
             material: text(entry.material, `the material of '${name}'`),
             tag: text(entry.tag, `the tag of '${name}'`),
-            collision: entry.collision,
+            collision: resolveCollision(entry.collision, object, warnings),
             body: resolveBody(entry.body, object, name),
             children: list<string>(entry.children, `the children of '${name}'`).flatMap((child) => {
                 const part = resolved3D.get(child) ?? lookup.object3D(child);

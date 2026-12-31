@@ -66,6 +66,7 @@ import {
     type SaveReferences,
 } from "./BrioSaves";
 import { BrioCollision } from "../math/BrioCollision";
+import { isShaped, readBounds } from "../math/shapes3D";
 import { CollisionEventSystem } from "../physics/BrioCollisionEvents";
 import { PhysicsStep } from "../physics/PhysicsStep";
 import { ScratchVec2 } from "../math/scratch";
@@ -420,10 +421,19 @@ function colliderExtent2D(object: BrioObject2D, out: { minX: number; maxX: numbe
     return true;
 }
 
+/** Scratch bounds of `colliderExtent3D`. */
+const EXTENT_BOUNDS = new Float64Array(6);
+
 /** X extent of an enabled 3D collider (sweep of the collision event pass). */
 function colliderExtent3D(object: BrioObject3D, out: { minX: number; maxX: number }): boolean {
     const collision = object.collision;
     if (!collision || !collision.enabled || object.entityId < 0) return false;
+    if (isShaped(collision)) {
+        readBounds(object, collision, EXTENT_BOUNDS);
+        out.minX = EXTENT_BOUNDS[0];
+        out.maxX = EXTENT_BOUNDS[3];
+        return true;
+    }
     out.minX = object.transform.position.x + collision.pos.x;
     out.maxX = out.minX + collision.size.x;
     return true;

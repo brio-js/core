@@ -14,6 +14,11 @@ While the major version is `0`, minor releases may include breaking changes.
     `normal` that tilts a foot to the ground.
   - `BrioLookAt` turns a bone to a world point within `maxYaw` and `maxPitch`, with a soft start and stop.
   - `BrioSpringBones` swings a chain of bones behind the movement of the character, for hair, tails and antennas.
+- **Level meshes as colliders** (P-04): `object.addMeshCollider(BrioCollisionMesh.fromModel(model))` makes rays, casts,
+  overlaps, `BrioCharacterBody3D` and bodies meet the triangles of a level, with its position, rotation and scale. The
+  triangles are sorted into a bounding volume hierarchy, so a query tests the few near it.
+- **Capsules and turned boxes** (P-04): the collider shape `"capsule"`, `collision.oriented` for boxes, spheres and capsules
+  that turn with their object, and `game.physics.capsuleCast3D()`. `BrioCharacterBody3D` takes a capsule.
 - **Models written as glTF** (A-10): `await model.toGLB()` gives the bytes of a `.glb` file with the nodes, meshes, materials
   and textures, skins, clips, lights and levels of detail of a model. Loading it gives the same data, with the events,
   `loop` and `duration` of clips too.
@@ -28,6 +33,9 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Fixed
 
+- A character body with a sphere or circle collider climbs ledges within `stepHeight`. Its round foot met the edge at a slant
+  and took it for a wall.
+- Sorting 3D objects by depth made garbage for every comparison.
 - `pose.updateWorld()` inside `animator.postPose()` gave the matrices of the previous frame.
 
 ## [0.6.0] - 2026-12-31
