@@ -50,6 +50,11 @@
             "import": "./dist/assets/plugins/meshopt.js",
             "default": "./dist/assets/plugins/meshopt.js"
         },
+        "./procedural": {
+            "types": "./dist/animation/procedural.d.ts",
+            "import": "./dist/animation/procedural.js",
+            "default": "./dist/animation/procedural.js"
+        },
         "./package.json": "./package.json"
     },
     "files": [

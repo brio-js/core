@@ -6,6 +6,23 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Procedural animation** (A-09), in a separate entry, `@brio-js/core/procedural`, whose solvers edit the pose after the
+  clips from `animator.postPose()`:
+  - `BrioTwoBoneIK` bends a limb so its end reaches a world point, with a `pole` for the knee or elbow, a `weight`, and a
+    `normal` that tilts a foot to the ground.
+  - `BrioLookAt` turns a bone to a world point within `maxYaw` and `maxPitch`, with a soft start and stop.
+  - `BrioSpringBones` swings a chain of bones behind the movement of the character, for hair, tails and antennas.
+- `BrioSpring` and `BrioSpring3`: a number or a point that follows a target like a mass on a damped spring. The motion is
+  exact for any time step.
+- `animator.postPose()` functions also receive the seconds since their last call.
+- Example `3d-uneven-steps`: a robot whose feet land on blocks of different heights and slopes.
+
+### Fixed
+
+- `pose.updateWorld()` inside `animator.postPose()` gave the matrices of the previous frame.
+
 ## [0.6.0] - 2026-12-31
 
 Code written for 0.5 needs no change, unless it registers its own decoder for `KHR_lights_punctual`, which is now built

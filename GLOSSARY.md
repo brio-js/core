@@ -268,6 +268,19 @@ _Avoid_: Blend Tree, Mixer
 Movement of a character that comes from its clip: a bone's movement is taken from the pose and moves the object.
 _Avoid_: Baked Movement
 
+**Post-Pose Edit (`animator.postPose()`)**:
+A function that changes the pose of a character after its clips are mixed and before it is drawn. The solvers of
+`@brio-js/core/procedural` run there.
+_Avoid_: Pose Hook, IK Pass
+
+**Pole (`BrioTwoBoneIK.pole`)**:
+World point that the joint in the middle of a limb, a knee or an elbow, points to while the limb reaches its target.
+_Avoid_: Hint, Knee Target
+
+**Spring (`BrioSpring`)**:
+A value that follows a target like a mass on a damped spring, given by its frequency and its damping ratio.
+_Avoid_: Smoothing, Lerp
+
 **Trigger**:
 A collider mode (`colliderType: "trigger"`) that detects spatial overlap without obstructing physical movement.
 Overlaps raise collision events like solid colliders do; a trigger makes `BrioCollision.resolveCollision` skip displacement.

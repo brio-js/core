@@ -70,7 +70,9 @@ Last updated: 2026-12-31 (v0.6.0).
 
 ## Done on `develop` (unreleased)
 
-Nothing yet: the details of each change go under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- Procedural animation: two-bone inverse kinematics, look-at, spring bones and `BrioSpring`.
 
 ## Done in v0.6.0
 

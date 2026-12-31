@@ -701,7 +701,7 @@ BrioSkinBinder.normalize(skinned); BrioSkinBinder.mirror(skinned, "x");
 
 Engine: the binder and utilities. Developer or tool: judging the result. Accept: a cylinder bound to a three-bone chain bends without collapsing in a golden test; weights always sum to one.
 
-#### A-09 Procedural animation: inverse kinematics and springs `[ ]`
+#### A-09 Procedural animation: inverse kinematics and springs `[x]`
 
 P2, M. Depends on A-04. Tier: opt-in module. Design reference: Godot's two-bone IK and spring bone nodes, named in the earlier backlog; check `COPYRIGHT.txt` before porting.
 
@@ -710,6 +710,15 @@ P2, M. Depends on A-04. Tier: opt-in module. Design reference: Godot's two-bone 
 - `BrioSpring` in `math`: a damped spring for scalars and vectors, stepped with a fixed `dt`, deterministic. Also used by T-05 and P-05.
 
 Accept: a foot-placement example; solver results are deterministic under `game.step`.
+
+Done on 2026-12-31: `BrioTwoBoneIK`, `BrioLookAt` and `BrioSpringBones` in `@brio-js/core/procedural`, `BrioSpring` and
+`BrioSpring3` in `math`, and the example `3d-uneven-steps`. Written from the geometry, nothing was ported. Decisions:
+- Targets are world points, since that is what a game has (ground height, an enemy). The solvers convert them.
+- The solvers are plain objects called from `postPose()`, not registered in the animator: the order is the order of the calls.
+- `BrioSpring` uses the exact solution of the damped oscillator, so its motion does not depend on the time step. Spring
+  bones are stepped at 60 Hz or finer, because each bone hangs from one that moves.
+- `postPose()` functions receive the seconds since their last call, which with `updateRate` is more than one frame.
+- Spring bones do not collide with the body. Limits per joint are only in `BrioLookAt`.
 
 #### A-10 glTF writer `[ ]`
 

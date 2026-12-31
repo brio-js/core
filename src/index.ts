@@ -74,6 +74,7 @@ import { BrioDialogue as Dialogue } from "./ui/BrioDialogue";
 import { BrioTextReveal as TextReveal } from "./ui/BrioTextReveal";
 import { parseTextMarkup } from "./ui/BrioTextMarkup";
 import { BrioRandom as Random } from "./math/BrioRandom";
+import { BrioSpring as Spring, BrioSpring3 as Spring3 } from "./math/BrioSpring";
 import {
     configureModelLoaderLimits,
     getModelLoaderLimits,
@@ -238,6 +239,7 @@ export type {
 } from "./ui/BrioStateStore";
 export type { LightingEnvironment } from "./rendering/lighting";
 export type { BrioRandomSeed } from "./math/BrioRandom";
+export type { BrioSpringOptions } from "./math/BrioSpring";
 export type { RandomSource } from "./math/BrioMath";
 export type { ModelLoaderLimits } from "./assets/loaders/limits";
 export type { BrioModelDocument, BrioModelExtensionHandler } from "./assets/loaders/extensions";
@@ -541,6 +543,8 @@ export {
     parseTextMarkup,
     Light as BrioLight,
     Random as BrioRandom,
+    Spring as BrioSpring,
+    Spring3 as BrioSpring3,
     configureModelLoaderLimits,
     getModelLoaderLimits,
     BrioModelLimitError,
@@ -657,6 +661,8 @@ const Brio = {
     parseTextMarkup,
     Light,
     Random,
+    Spring,
+    Spring3,
     Collision,
     RigidBody,
     SpatialHash2D,

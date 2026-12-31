@@ -16,6 +16,7 @@ original work under the repository's MIT license.
 | [`3d-skeleton-parade`](./3d-skeleton-parade/)     | Skeletal animation: a GLB with 17 bones and 6 clips, built in code and read by the normal loader, a `BrioAnimationStateMachine` for idle, walk, run and a jump written in code, `BrioAnimator` cross-fades, masked arm layers, clip events for footsteps, `postPose`, a banner attached to a hand, and a dancing crowd (`?dancers=`)                                                  |
 | [`3d-lod-forest`](./3d-lod-forest/)               | 4,000 trees (`?trees=`) with three levels of detail (`BrioLOD` on `BrioInstancedMesh`), grass with a `cullDistance`, colors that show the levels, and a map camera with its own markers (`renderLayers`, `cullingMask`)                                                                                                                                                               |
 | [`3d-sector-museum`](./3d-sector-museum/)         | Nine rooms with sliding doors, of which only the ones in sight are drawn: `BrioSectors` with volumes, `connect` / `disconnect` as doors move, a map that follows the visitor's sector (`camera.sector`), `layerCullDistances` for small plates, and lamps moved to the rooms in sight                                                                                                 |
+| [`3d-uneven-steps`](./3d-uneven-steps/)           | A robot walks over blocks of different heights and slopes: `BrioTwoBoneIK` puts its feet on them, `BrioLookAt` turns its head to a light, `BrioSpringBones` swings its antenna and a `BrioSpring` moves its body with the ground; each can be turned off                                                                                                                              |
 
 The WebXR example is in [`brio-js/xr`](https://github.com/brio-js/xr/tree/main/examples/3d-vr-gallery).
 
@@ -40,6 +41,7 @@ Then open:
 - http://localhost:8080/examples/3d-skeleton-parade/
 - http://localhost:8080/examples/3d-lod-forest/
 - http://localhost:8080/examples/3d-sector-museum/
+- http://localhost:8080/examples/3d-uneven-steps/
 
 Browsers keep audio muted until the first click or key press (autoplay policy); `BrioAudioMixer` resumes it
 automatically on that first interaction.
