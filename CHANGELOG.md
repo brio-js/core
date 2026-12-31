@@ -44,6 +44,8 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Visibility** (part of R-10): `object.cullDistance`, `object.renderLayers` and `camera.cullingMask`, and
   `game.rendering.layerCullDistances`, a default cull distance per render layer. `renderStats` gains `objects3DTooFar`,
   `objects3DMasked` and `lodLevels`.
+- glTF files with `MSFT_lod` on their nodes (R-09): the levels become a `BrioLOD`, with `MSFT_screencoverage` as the
+  sizes they switch at. The extension is built in, so `BrioModel.registerExtension()` refuses that name.
 - **Sectors** (part of R-10): `game.sectors` and `scene.sectors` (`BrioSectors`) say which rooms can be seen from which;
   a camera skips the objects of the others (`object.sector`). The camera's sector comes from box and sphere volumes or
   from `camera.sector`, and `connect` / `disconnect` follow doors. `renderStats.objects3DHiddenBySector` counts what was

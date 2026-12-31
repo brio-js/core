@@ -345,6 +345,92 @@ describe("levels of detail in glTF files", () => {
         expect(root.children[1].lod).toBeUndefined();
     });
 
+    /** Three nodes over one triangle each; the first lists the others as its levels. */
+    async function instantiateLevels(edit: (json: GLTFFixture) => void): Promise<{
+        root: BrioObject3D;
+        warnings: string;
+    }> {
+        const { bin, views } = packBuffers([new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])]);
+        const names = ["high", "mid", "low"];
+        const json: GLTFFixture = {
+            asset: { version: "2.0" },
+            extensionsUsed: ["MSFT_lod"],
+            extensionsRequired: ["MSFT_lod"],
+            buffers: [{ byteLength: bin.byteLength }],
+            bufferViews: views,
+            accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }],
+            meshes: names.map((name) => ({ name, primitives: [{ attributes: { POSITION: 0 } }] })),
+            nodes: [
+                {
+                    name: "rock",
+                    mesh: 0,
+                    extensions: { MSFT_lod: { ids: [1, 2] } },
+                    extras: { MSFT_screencoverage: [0.5, 0.2, 0.01] },
+                },
+                { name: "rock_mid", mesh: 1 },
+                { name: "rock_low", mesh: 2 },
+            ],
+            scenes: [{ nodes: [0] }],
+        };
+        edit(json);
+        globalThis.fetch = () => Promise.resolve(new Response(buildGLB(json, bin)));
+        const model = await new BrioModel("mod", "levels.glb").load();
+        return { root: model.instantiate("obj"), warnings: model.warnings.join("\n") };
+    }
+
+    it("reads the levels and screen coverage of MSFT_lod", async () => {
+        const { root, warnings } = await instantiateLevels(() => {});
+        expect(root.children.map((c) => c.name)).toEqual(["obj/rock"]);
+        const levels = must(root.children[0].lod).levels;
+        expect(levels.map((level) => level.screenSize)).toEqual([0.5, 0.2, 0.01]);
+        expect(levels.map((level) => level.mesh)).toEqual(
+            ["high", "mid", "low"].map((name) => expect.stringContaining(name)),
+        );
+        expect(warnings).toBe("");
+    });
+
+    it("uses default sizes for invalid coverage, and never draws a level on its own", async () => {
+        for (const coverage of [undefined, [0.5, 0.2], [0.2, 0.5, 0.01], [0.5, "a", 0], "x"]) {
+            const { root } = await instantiateLevels((json) => {
+                must(json.nodes)[0].extras = { MSFT_screencoverage: coverage };
+                // Some exporters list the levels in the scene too
+                must(json.scenes)[0].nodes = [0, 1, 2];
+            });
+            expect(root.children).toHaveLength(1);
+            const levels = must(root.children[0].lod).levels;
+            expect(levels[0].screenSize).toBe(0.25);
+            expect(levels[2].screenSize).toBe(0);
+        }
+    });
+
+    it("draws only the detailed mesh when the levels cannot be swapped", async () => {
+        const cases: [string, (nodes: NonNullable<GLTFFixture["nodes"]>) => void][] = [
+            ["another transform", (nodes) => (nodes[1].translation = [1, 0, 0])],
+            ["level 2 has no mesh", (nodes) => delete nodes[2].mesh],
+            ["level 1 has children", (nodes) => (nodes[1].children = [2])],
+            [
+                "does not name another node",
+                (nodes) => (nodes[0].extensions = { MSFT_lod: { ids: [0, 99, "x"] } }),
+            ],
+        ];
+        for (const [reason, edit] of cases) {
+            const { root, warnings } = await instantiateLevels((json) => edit(must(json.nodes)));
+            expect(warnings).toContain(reason);
+            const drawn = root.children[0] ?? root;
+            expect(drawn.mesh).toContain("high");
+            expect(drawn.lod).toBeUndefined();
+        }
+    });
+
+    it("keeps at most eight levels", async () => {
+        const { root } = await instantiateLevels((json) => {
+            const nodes = must(json.nodes);
+            for (let i = 3; i < 12; i++) nodes.push({ name: `n${i}`, mesh: 2 });
+            nodes[0].extensions = { MSFT_lod: { ids: nodes.map((_, i) => i).slice(1) } };
+        });
+        expect(must(root.children[0].lod).levels).toHaveLength(8);
+    });
+
     it("keeps nodes apart when a level is missing", async () => {
         const root = await instantiate(["rock_LOD0", "rock_LOD2", "far_LOD1"]);
         expect(root.children).toHaveLength(3);

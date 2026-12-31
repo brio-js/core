@@ -151,6 +151,7 @@ export type { BrioModelOptions, ModelFormat, ModelBoundingBox } from "./assets/B
 export type {
     ParsedModelData,
     ParsedModelNode,
+    ParsedModelLevels,
     OBJLoaderOptions,
 } from "./assets/loaders/OBJLoader";
 export type {
