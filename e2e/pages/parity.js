@@ -414,6 +414,169 @@ fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) {
         },
     });
 
+const artCanvas = new OffscreenCanvas(art.width, art.height);
+artCanvas.getContext("2d").drawImage(art, 0, 0);
+/** The image of `art` as a file, for sprites. */
+const artUrl = await new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    void artCanvas.convertToBlob().then((blob) => reader.readAsDataURL(blob));
+});
+
+const sprite = (name, sourceRect) => new B.BrioSprite(name, artUrl, sourceRect);
+
+/** `BrioSprite3D` in every billboard mode, in front of and behind a box, seen from above. */
+const sprites = {
+    preload: () => [
+        B.BrioMesh.createPlane("mesh_floor", 8, 8),
+        B.BrioMesh.createBox("mesh_box", 1, 1, 1),
+        new B.BrioMaterial("mat", { color: "#808890", shading: "standard" }),
+        sprite("spr_art"),
+        sprite("spr_cell", { x: 0, y: 0, width: 32, height: 16 }),
+    ],
+    load: () => {
+        const add = (name, x, y, z, options, image = "spr_art") =>
+            place(new B.BrioSprite3D(name, image, options), x, y, z);
+        const small = { pixelsPerUnit: 32 };
+        const wall = add("wall", 0.6, 0.6, 0.55, {
+            billboard: "none",
+            pixelsPerUnit: 64,
+            filter: "nearest",
+        });
+        const mirrored = add("mirrored", -2.4, 1.6, -1, { ...small, filter: "nearest" });
+        mirrored.flipX = true;
+        const faded = add("faded", 1.6, 1.4, 1.6, small, "spr_cell");
+        faded.transform.opacity = 0.5;
+        const standing = { ...small, billboard: "cylindrical", anchor: { x: 0.5, y: 1 } };
+        return [
+            camera(),
+            ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_floor", "mat"),
+            place(new B.BrioObject3D("box", "mesh_box", "mat"), 0.6, 0.5, 0),
+            add("behind", 0, 0, -1.4, standing),
+            add("lit", -1.6, 0, 1.4, { ...standing, lit: true }, "spr_cell"),
+            wall,
+            mirrored,
+            faded,
+        ];
+    },
+};
+
+/** A 3D prop between two 2D layers, in the pixels of a 2D camera that is moved, zoomed and turned. */
+const layers = {
+    dimension: "hybrid",
+    preload: () => [
+        B.BrioMesh.createBox("mesh_box", 1, 1, 1),
+        new B.BrioMaterial("mat", { color: "#d08040", shading: "unlit" }),
+        sprite("spr_art"),
+    ],
+    load: (game) => {
+        const camera2D = new B.BrioCamera2D("cam_2d");
+        camera2D.position = { x: 20, y: 10 };
+        camera2D.zoom = 1.25;
+        camera2D.rotation = 0.2;
+        game.addLayer(new B.BrioLayer({ name: "back", order: 0 }));
+        game.addLayer(new B.BrioLayer({ name: "front", order: 10 }));
+        const image = (name, x, y, width, height) => {
+            const object = new B.BrioObject2D(name, "spr_art");
+            object.transform.position = { x, y };
+            object.transform.size = { x: width, y: height };
+            return object;
+        };
+        game.addObject(image("backdrop", 40, 30, 128, 64), "back");
+        game.addObject(image("cover", 100, 80, 32, 64), "front");
+        const prop = new B.BrioObject3D("prop", "mesh_box", "mat");
+        prop.transform.position = { x: 100, y: -80, z: 0 };
+        prop.transform.scale = { x: 40, y: 40, z: 40 };
+        return [
+            camera2D,
+            new B.BrioCamera3D("cam_props", { pixelCamera: camera2D, layerOrder: 5 }),
+            prop,
+        ];
+    },
+};
+
+/** Tinted and additive sprites over a dark picture, on a layer sorted by the feet of its objects. */
+const tints = {
+    dimension: "hybrid",
+    preload: () => [sprite("spr_art"), sprite("spr_cell", { x: 0, y: 0, width: 32, height: 16 })],
+    load: (game) => {
+        game.addLayer(new B.BrioLayer({ name: "world", order: 1, ySort: true }));
+        const add = (name, x, y, width, height, options = {}, image = "spr_art") => {
+            const object = new B.BrioObject2D(name, image, options.depth ?? 1);
+            object.transform.position = { x, y };
+            object.transform.size = { x: width, y: height };
+            object.tint = options.tint ?? "";
+            object.blendMode = options.blendMode ?? "normal";
+            object.transform.rotation = options.rotation ?? 0;
+            game.addObject(object, "world");
+        };
+        add("wall", 0, 0, 240, 180, { depth: 0, tint: "#203040" });
+        // The first one is lower, so it covers the second
+        add("near", 40, 50, 64, 64, { tint: "#ff8040" });
+        add("far", 72, 20, 64, 64, { tint: "#40ff80" });
+        add("glow", 110, 70, 64, 64, { blendMode: "additive", tint: "#8080ff" });
+        add("cell", 150, 30, 64, 32, { tint: "#ffff00", rotation: 0.3 }, "spr_cell");
+        return [new B.BrioCamera2D("cam_2d")];
+    },
+};
+
+/** Light over smoke over a dark picture, both stopped at one moment of the lives of their particles. */
+const particles = {
+    dimension: "hybrid",
+    preload: () => [
+        sprite("spr_art"),
+        // One color each, so only the edges of the particles are antialiased
+        ...["#fff", "#223040"].map((color, i) => {
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="${color}"/></svg>`;
+            return new B.BrioSprite(
+                i ? "spr_dark" : "spr_white",
+                `data:image/svg+xml,${encodeURIComponent(svg)}`,
+            );
+        }),
+    ],
+    load: (game) => {
+        const wall = new B.BrioObject2D("wall", "spr_dark", 0);
+        wall.transform.size = { x: 200, y: 180 };
+        game.addObject(wall);
+        const smoke = new B.BrioParticleEmitter2D("smoke", {
+            sprite: ["spr_white", "spr_art"],
+            seed: 7,
+            lifetime: [1, 2],
+            speed: [30, 90],
+            size: [16, 40],
+            sizeOverLife: [0.5, 2],
+            colorOverLife: ["#ffffff", "#4060ff"],
+            opacityOverLife: [1, 0.2],
+            rotation: [0, 3],
+        });
+        smoke.transform.position = { x: 90, y: 80 };
+        const sparks = new B.BrioParticleEmitter2D("sparks", {
+            sprite: "spr_white",
+            seed: 9,
+            speed: [20, 60],
+            size: 24,
+            colorOverLife: ["#ff8020"],
+            opacityOverLife: [0.7],
+            blend: "additive",
+            space: "local",
+            shape: { type: "box", width: 80, height: 40 },
+            depth: 2,
+        });
+        sparks.transform.position = { x: 110, y: 90 };
+        sparks.transform.rotation = 0.4;
+        smoke.emit(16);
+        sparks.emit(12);
+        const random = new B.BrioRandom(1);
+        for (const emitter of [smoke, sparks]) {
+            emitter.advance([0], random);
+            emitter.advance([0.6], random);
+            game.addObject(emitter);
+        }
+        return [new B.BrioCamera2D("cam_2d")];
+    },
+};
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
@@ -460,6 +623,10 @@ export const scenes = {
     instances,
     skinning,
     levels,
+    sprites,
+    layers,
+    particles,
+    tints,
     split: split(240),
     "split-odd": split(241),
 };
@@ -516,13 +683,13 @@ export async function start(scene, backend) {
         width,
         height,
         container,
-        dimension: "3d",
+        dimension: scene.dimension ?? "3d",
         renderBackend: backend,
         pixelRatio: 1,
         pauseWhenHidden: false,
     });
     game.preload(scene.preload);
-    game.load(scene.load);
+    game.load(() => scene.load(game));
     await game.ready();
     const actual = game.renderBackend?.backendType;
     if (actual !== backend) throw new Error(`expected ${backend}, the game runs on ${actual}`);

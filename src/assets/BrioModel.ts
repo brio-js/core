@@ -7,6 +7,7 @@ import type { BrioAnimationClip } from "../animation/BrioAnimationClip";
 import { BrioAnimator } from "../animation/BrioAnimator";
 import { BrioPose, type BrioSkeleton, type BrioSkin } from "../animation/BrioSkeleton";
 import { bendVertices } from "../animation/skinning";
+import { BrioLight } from "../objects/BrioLight";
 import { BrioObject3D } from "../objects/BrioObject3D";
 import { BrioSkinnedMesh } from "../objects/BrioSkinnedMesh";
 import type { ParsedModelData, ParsedModelNode } from "./loaders/OBJLoader";
@@ -34,6 +35,16 @@ export interface BrioModelOptions {
      * builds one flat object (defaults to `false`). See `GLTFLoadOptions.bake`.
      */
     bake?: boolean;
+}
+
+/**
+ * What `BrioModel.instantiate()` creates besides the meshes.
+ */
+export interface BrioInstantiateOptions {
+    /** Whether to create the lights of the file (glTF `KHR_lights_punctual`); `false` by default. */
+    lights?: boolean;
+    /** Multiplies the intensity of those lights (`1` by default). */
+    lightScale?: number;
 }
 
 /**
@@ -383,17 +394,23 @@ export class BrioModel {
      * `BrioLOD`, and so does a glTF node with the `MSFT_lod` extension, whose `MSFT_screencoverage` values become the
      * `screenSize` of the levels. Assign another to `object.lod` to change the sizes the levels switch at.
      *
+     * The lights of a glTF file (`KHR_lights_punctual`) are left out unless `options.lights` asks for them: once a
+     * scene has lights of its own, the default ones are gone. They belong to the object of their node.
+     *
      * Models without a tree (OBJ, `fromData`, glTF with `bake: true`) give the root the mesh when there is one, or
      * one child per mesh (named `<objectName>_part_<index>`).
      *
      * @param objectName Unique entity name
+     * @param options What to bring along with the meshes
      * @returns Instantiated `BrioObject3D` root entity
      * @example
      * ```ts
      * const ship = shipModel.instantiate("obj_ship");
+     * // Lights exported in physical units are often too strong for a scene without exposure control
+     * const street = streetModel.instantiate("obj_street", { lights: true, lightScale: 0.01 });
      * ```
      */
-    public instantiate(objectName: string): BrioObject3D {
+    public instantiate(objectName: string, options: BrioInstantiateOptions = {}): BrioObject3D {
         const meshesArr = Array.from(this.#meshes.values());
         if (meshesArr.length === 0) {
             return new BrioObject3D(objectName);
@@ -417,7 +434,12 @@ export class BrioModel {
         if (kept === 1) {
             const only = nodes[keep.indexOf(true)];
             const rigid = only.bone === undefined && !this.#skins[only.skin ?? -1] && !only.lod;
-            if (only.parent < 0 && rigid && isIdentityTransform(only)) {
+            if (
+                only.parent < 0 &&
+                rigid &&
+                isIdentityTransform(only) &&
+                !(options.lights && only.light)
+            ) {
                 const parts = only.meshes.map((i) => meshesArr[i]).filter((m) => m !== undefined);
                 return this.#instantiateFlat(objectName, parts, meshesArr);
             }
@@ -462,6 +484,17 @@ export class BrioModel {
             object.transform.quaternion = node.rotation;
             object.transform.scale = node.scale;
             (objects[node.parent] ?? root).addChild(object);
+            if (options.lights && node.light) {
+                const { type, intensity, ...settings } = node.light;
+                object.addLight(
+                    new BrioLight(`${name}_light`, type, {
+                        ...settings,
+                        intensity: intensity * (options.lightScale ?? 1),
+                        position: { x: 0, y: 0, z: 0 },
+                        direction: { x: 0, y: 0, z: -1 },
+                    }),
+                );
+            }
             objects[i] = object;
             const coarser = node.lod?.meshes ?? levels.of.get(i)?.map((n) => nodes[n].meshes[0]);
             if (coarser) {

@@ -289,7 +289,7 @@ export class Canvas2DBackend implements RenderBackend {
             }
             return;
         }
-        this.beginFrame(pass.viewport, pass.clearColor);
+        this.#beginFrame(pass.viewport, pass.clearColor, pass.keepColor === true);
         this.#viewProjection = pass.viewProjection;
     }
 
@@ -374,6 +374,10 @@ export class Canvas2DBackend implements RenderBackend {
      * @deprecated Since 0.3: use `beginPass()`.
      */
     public beginFrame(viewport: ViewportRect, clearColor?: string): void {
+        this.#beginFrame(viewport, clearColor, false);
+    }
+
+    #beginFrame(viewport: ViewportRect, clearColor: string | undefined, keepColor: boolean): void {
         this.#triangleCount = 0;
         if (!this.#ctx || !this.#surface) return;
         this.#activeViewport = viewport;
@@ -392,6 +396,7 @@ export class Canvas2DBackend implements RenderBackend {
         this.#ctx.rect(vx, vy, vw, vh);
         this.#ctx.clip();
 
+        if (keepColor) return;
         if (clearColor) {
             this.#ctx.fillStyle = clearColor;
             this.#ctx.fillRect(vx, vy, vw, vh);

@@ -9,6 +9,7 @@ import { BrioAtlas as Atlas } from "./assets/BrioAtlas";
 import { BrioTexture as Texture, TextureRegistry } from "./assets/BrioTexture";
 import { BrioSpriteSheet as SpriteSheet } from "./assets/BrioSpriteSheet";
 import { BrioAnimation as Animation } from "./assets/BrioAnimation";
+import { BrioAnimationStateMachine as AnimationStateMachine } from "./animation/BrioAnimationStateMachine";
 import { BrioSpriteAnimator as SpriteAnimator } from "./animation/BrioSpriteAnimator";
 import { BrioTween as Tween } from "./animation/BrioTween";
 import { BrioAnimationClip as AnimationClip } from "./animation/BrioAnimationClip";
@@ -32,6 +33,8 @@ import { BrioInstancedMesh as InstancedMesh } from "./objects/BrioInstancedMesh"
 import { BrioLOD as LOD } from "./assets/BrioLOD";
 import { BrioRasterPlane as RasterPlane } from "./objects/BrioRasterPlane";
 import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
+import { BrioParticleEmitter2D as ParticleEmitter2D } from "./particles/BrioParticleEmitter2D";
+import { BrioSprite3D as Sprite3D } from "./objects/BrioSprite3D";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
@@ -147,13 +150,19 @@ export type {
     BrioShaderVariant,
 } from "./assets/BrioShader";
 export type { BrioShadowOptions } from "./objects/BrioLight";
-export type { BrioModelOptions, ModelFormat, ModelBoundingBox } from "./assets/BrioModel";
+export type {
+    BrioInstantiateOptions,
+    BrioModelOptions,
+    ModelFormat,
+    ModelBoundingBox,
+} from "./assets/BrioModel";
 export type {
     ParsedModelData,
     ParsedModelNode,
     ParsedModelLevels,
     OBJLoaderOptions,
 } from "./assets/loaders/OBJLoader";
+export type { ParsedModelLight } from "./assets/loaders/gltfLights";
 export type {
     StartingTime,
     IterationTypes,
@@ -240,7 +249,7 @@ export type {
     CollisionShapeType,
 } from "./objects/BrioObject2D";
 export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject3D";
-export type { BrioObject2DState } from "./objects/BrioObject2D";
+export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
 export type {
@@ -312,8 +321,28 @@ export type {
     BrioFileHooks,
 } from "./storage/BrioFileStorage";
 export type { BrioAnimationOptions } from "./assets/BrioAnimation";
-export type { BrioSpriteAnimatorPlayOptions } from "./animation/BrioSpriteAnimator";
 export type {
+    BrioParticleEmitter2DOptions,
+    ParticleBurst,
+    ParticleRange,
+    ParticleShape2D,
+} from "./particles/BrioParticleEmitter2D";
+export type {
+    AnimationCondition,
+    AnimationParameter,
+    AnimationState,
+    AnimationStateMachineDefinition,
+    AnimationStateMachineState,
+    AnimationStatePlayer,
+    AnimationTransition,
+} from "./animation/BrioAnimationStateMachine";
+export type { BrioSprite3DOptions, SpriteBillboard } from "./objects/BrioSprite3D";
+export type {
+    BrioSpriteAnimatorPlayOptions,
+    SpriteAnimatorTarget,
+} from "./animation/BrioSpriteAnimator";
+export type {
+    BrioAnimationClipData,
     BrioAnimationClipOptions,
     BrioAnimationTrack,
     BrioClipEvent,
@@ -324,6 +353,8 @@ export type {
 export type {
     BrioAnimatorEventListener,
     BrioAnimatorLayerOptions,
+    BrioBlendSpacePoint,
+    BrioRootMotionOptions,
     BrioAnimatorPlayOptions,
     BrioAnimatorState,
     BrioAnimatorUpdateMode,
@@ -472,6 +503,9 @@ export {
     LOD as BrioLOD,
     RasterPlane as BrioRasterPlane,
     SkinnedMesh as BrioSkinnedMesh,
+    Sprite3D as BrioSprite3D,
+    AnimationStateMachine as BrioAnimationStateMachine,
+    ParticleEmitter2D as BrioParticleEmitter2D,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
     Transform2D as BrioTransform2D,
@@ -590,6 +624,9 @@ const Brio = {
     LOD,
     RasterPlane,
     SkinnedMesh,
+    Sprite3D,
+    AnimationStateMachine,
+    ParticleEmitter2D,
     StaticBatch,
     Text,
     Transform2D,

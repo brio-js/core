@@ -20,8 +20,10 @@ export interface Comparison {
 /** A scene of `e2e/pages/parity.js`. */
 export interface ParityScene {
     size?: [number, number];
+    /** `"3d"` by default. */
+    dimension?: "3d" | "hybrid";
     preload: Parameters<BrioGame["preload"]>[0];
-    load: Parameters<BrioGame["load"]>[0];
+    load: (game: BrioGame) => ReturnType<Parameters<BrioGame["load"]>[0]>;
 }
 
 /** Module `e2e/pages/parity.js`, imported inside the page. */

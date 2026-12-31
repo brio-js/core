@@ -23,7 +23,9 @@ export type Scenario =
     | "instances3d"
     | "skinned3d"
     | "levels3d"
-    | "physics";
+    | "props3d"
+    | "physics"
+    | "particles";
 
 /**
  * Bytes per frame that engine code allocates in `scenario` with `count` objects.
@@ -57,7 +59,10 @@ export async function engineBytesPerFrame(
             // "shaded2d" gives them custom shaders
             const shaded = scenario === "shaded2d";
             const mixed = scenario === "mixed2d" || shaded;
-            const is3D = scenario === "boxes3d" || shadows || instanced || skinned || levels;
+            // Turning billboards between two 2D layers, in the pixels of a moving 2D camera (T-07)
+            const props = scenario === "props3d";
+            const is3D =
+                props || scenario === "boxes3d" || shadows || instanced || skinned || levels;
             const svg = (w: number, h: number) =>
                 "data:image/svg+xml," +
                 encodeURIComponent(
@@ -72,7 +77,7 @@ export async function engineBytesPerFrame(
                     document.getElementById("game"),
                     'document.getElementById("game")',
                 ),
-                dimension: is3D ? "3d" : "2d",
+                dimension: props ? "hybrid" : is3D ? "3d" : "2d",
                 pixelRatio: 1,
                 pauseWhenHidden: false,
             });
@@ -96,6 +101,13 @@ export async function engineBytesPerFrame(
                 [0, 1, 2],
                 [0, 0, 0, 1, 0, 0, 0.38268, 0.92388, 0, 0, 0, 1],
             );
+            // Root motion there and back, mixed with the sway in a blend space (A-05). Posed in every frame: with an
+            // `updateRate` the JIT sees half the calls and would need a longer warm-up
+            const step = new B.BrioAnimationClip("step").translation(
+                "root",
+                [0, 0.5, 1],
+                [0, 0, 0, 0, 0, 0.1, 0, 0, 0],
+            );
             const character = (name: string) => {
                 const object = new B.BrioSkinnedMesh(
                     name,
@@ -104,8 +116,14 @@ export async function engineBytesPerFrame(
                     new B.BrioPose(skeleton),
                     skin,
                 );
-                object.animator = new B.BrioAnimator(object, object.pose, [sway]);
-                object.animator.play("sway");
+                const animator = new B.BrioAnimator(object, object.pose, [sway, step]);
+                object.animator = animator;
+                animator.addBlendSpace("mix", [
+                    { clip: "sway", at: 0 },
+                    { clip: "step", at: 1 },
+                ]);
+                animator.setRootMotion({ bone: "root" }).play("mix");
+                animator.setBlend("mix", 0.4);
                 return object;
             };
             const sheet = new B.BrioSpriteSheet("sht", svg(64, 16), 16, 16, 4, 1);
@@ -115,6 +133,7 @@ export async function engineBytesPerFrame(
                           skinned ? bent : B.BrioMesh.createBox("box"),
                           B.BrioMesh.createBox("far"),
                           new B.BrioMaterial("mat", { color: "#f80" }),
+                          ...(props ? [new B.BrioSprite("spr", svg(16, 16))] : []),
                       ]
                     : [
                           new B.BrioSprite("spr", svg(16, 16)),
@@ -154,6 +173,7 @@ export async function engineBytesPerFrame(
             const hero = new B.BrioObject2D("hero");
             let floor: InstanceType<typeof B.BrioRasterPlane> | undefined;
             let pan: InstanceType<typeof B.BrioCamera3D> | undefined;
+            let view2D: InstanceType<typeof B.BrioCamera2D> | undefined;
             let field: InstanceType<typeof B.BrioObject3D> | undefined;
             game.load(() => {
                 const out: unknown[] = [];
@@ -179,7 +199,13 @@ export async function engineBytesPerFrame(
                     });
                     return [pan, sun, field] as never[];
                 }
-                const ui = new B.BrioLayer({ name: "objects", order: 1, policy: "dynamic" });
+                const ui = new B.BrioLayer({
+                    name: "objects",
+                    order: 1,
+                    policy: "dynamic",
+                    // Moving objects change their order all the time (T-02)
+                    ySort: mixed,
+                });
                 out.push(ui);
                 if (mixed) {
                     floor = new B.BrioRasterPlane("floor", new B.BrioSprite("spr3", svg(64, 64)), {
@@ -194,6 +220,15 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
+                            if (props) {
+                                view2D = new B.BrioCamera2D("cam2d");
+                                cam.pixelCamera = view2D;
+                                cam.layerOrder = 2;
+                                const front = new B.BrioLayer({ name: "front", order: 3 });
+                                ui.addObject(new B.BrioObject2D("below", "spr"));
+                                front.addObject(new B.BrioObject2D("above", "spr"));
+                                out.push(view2D, front);
+                            }
                             if (levels) {
                                 pan = cam;
                                 // The camera passes in and out of the only volume
@@ -223,19 +258,57 @@ export async function engineBytesPerFrame(
                         }
                         const cube = skinned
                             ? character(`b${i}`)
-                            : new B.BrioObject3D(`b${i}`, "box", "mat");
+                            : props
+                              ? new B.BrioSprite3D(`b${i}`, "spr", {
+                                    billboard: (["none", "spherical", "cylindrical"] as const)[
+                                        i % 3
+                                    ],
+                                    pixelsPerUnit: 1,
+                                    lit: i % 2 === 0,
+                                })
+                              : new B.BrioObject3D(`b${i}`, "box", "mat");
                         if (levels) {
                             cube.lod = lod;
                             if (i % 3 === 0) cube.cullDistance = 40;
                             cube.sector = i % 2 === 0 ? "near" : "far";
                             // One layer, or one of two combinations in turn
                             cube.renderLayers = i % 4 === 0 ? 1 : i % 8 === 2 ? 3 : 5;
+                            // Lights that turn with their object
+                            if (i % 10 === 0) {
+                                cube.addLight(
+                                    new B.BrioLight(`own${i}`, "spot", {
+                                        position: { x: 0.5, y: 0.5, z: 0 },
+                                        range: 5.5,
+                                    }),
+                                );
+                            }
                         }
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
                         cube.transform.position.z = -Math.floor(i / 20) * 2;
                         out.push(cube);
                         moving.push(cube);
+                    } else if (scenario === "particles") {
+                        // Emitters that move, each with a steady stream of births and deaths (T-03)
+                        const emitter = new B.BrioParticleEmitter2D(`e${i}`, {
+                            sprite: "spr",
+                            capacity: 64,
+                            rate: 30,
+                            lifetime: [0.5, 1.5],
+                            speed: [10, 60],
+                            gravity: { x: 0, y: 80 },
+                            drag: 0.5,
+                            sizeOverLife: [1, 0.2],
+                            colorOverLife: ["#fff", "#f40"],
+                            opacityOverLife: [1, 0],
+                            spin: [-2, 2],
+                            blend: i % 2 ? "additive" : "normal",
+                            space: i % 3 ? "world" : "local",
+                        });
+                        emitter.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
+                        ui.addObject(emitter);
+                        out.push(emitter);
+                        moving.push(emitter);
                     } else if (scenario === "tilemap") {
                         const map = new B.BrioTileMap(
                             `map${i}`,
@@ -259,6 +332,8 @@ export async function engineBytesPerFrame(
                                   );
                         object.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
                         // Two materials between plain sprites and texts: every sprite is a batch
+                        if (mixed && i % 3 === 0) object.tint = "#ff8040";
+                        if (mixed && i % 5 === 0) object.blendMode = "additive";
                         if (shaded && i % 4 > 0) object.material = `mat${1 + (i % 2)}`;
                         if (scenario === "collisions") {
                             B.BrioCollision.addRectangle({
@@ -354,6 +429,10 @@ export async function engineBytesPerFrame(
                     }
                 }
                 if (floor) floor.angle += 0.01;
+                if (view2D) {
+                    view2D.position.x = Math.sin(frame++ * 0.02) * 30;
+                    view2D.rotation = Math.sin(frame * 0.01) * 0.2;
+                }
                 if (field) field.transform.position.y = Math.sin(frame * 0.05) * 0.1;
                 for (let i = 0; i < moving.length; i++) {
                     const t = moving[i].transform;
@@ -383,7 +462,11 @@ export async function engineBytesPerFrame(
             window.__must(
                 window.__run,
                 "window.__run",
-            )(scenario === "physics" || shadows || skinned || levels || mixed ? 2400 : 1200);
+            )(
+                scenario === "physics" || shadows || skinned || levels || props || mixed
+                    ? 2400
+                    : 1200,
+            );
         },
         { scenario, count, backend },
     );

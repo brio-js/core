@@ -2,6 +2,9 @@ import type { BrioTileMap } from "../assets/BrioTileMap";
 import { BrioVec2, Vec2 } from "../math/vec2";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import type { BrioRasterPlane } from "../objects/BrioRasterPlane";
+import { applyParentFrame } from "../objects/objectFrame";
+import { Affine2D } from "../rendering/gpu/Affine2D";
+import { sortInPlace } from "../tools/sort";
 import type { LayerProjection2D } from "../cameras/layerView";
 
 /**
@@ -22,6 +25,28 @@ export type LayerFilter = "smooth" | "pixelated";
 /** Module-level comparator so in-place sorting never allocates a closure per frame. */
 function compareDepth(a: BrioObject2D, b: BrioObject2D): number {
     return a.transform.depth - b.transform.depth;
+}
+
+/** Compares as integers: a comparator that returns a double allocates a heap number per call. */
+function compareFeet(a: BrioObject2D, b: BrioObject2D): number {
+    const depthA = a.transform.depth;
+    const depthB = b.transform.depth;
+    if (depthA !== depthB) return depthA < depthB ? -1 : 1;
+    return a.sortY < b.sortY ? -1 : a.sortY > b.sortY ? 1 : 0;
+}
+
+const feetFrame = new Affine2D();
+
+/** World `y` of the bottom edge of `object`, plus its `ySortOffset`. */
+function feetOf(object: BrioObject2D): number {
+    const transform = object.transform;
+    const size = transform.renderSize;
+    const y = transform.position.y + size.y + object.ySortOffset;
+    const parent = transform.parent;
+    if (!parent) return y;
+    const m = feetFrame.set(1, 0, 0, 1, 0, 0);
+    applyParentFrame(m, parent);
+    return m.b * (transform.position.x + size.x * 0.5) + m.d * y + m.f;
 }
 
 /**
@@ -58,6 +83,8 @@ export interface BrioLayerOptions {
     filter?: LayerFilter;
     /** Whether this layer is visible (defaults to `true`). */
     visible?: boolean;
+    /** Whether objects of one `depth` are drawn from top to bottom, by their feet (defaults to `false`). */
+    ySort?: boolean;
 }
 
 /**
@@ -85,6 +112,8 @@ export class BrioLayer implements LayerProjection2D {
     #zoomFactor: number = 1;
     #filter: LayerFilter | undefined;
     #visible: boolean;
+    #ySort: boolean;
+    readonly #sortScratch: (BrioObject2D | undefined)[] = [];
     #dirty: boolean = true;
     #orderDirty: boolean = false;
     readonly #objects: BrioObject2D[] = [];
@@ -119,6 +148,7 @@ export class BrioLayer implements LayerProjection2D {
         this.#zoomFactor = options.zoomFactor ?? 1;
         this.#filter = options.filter;
         this.#visible = options.visible ?? true;
+        this.#ySort = options.ySort ?? false;
     }
 
     /** Unique name of the layer. */
@@ -205,6 +235,19 @@ export class BrioLayer implements LayerProjection2D {
     public set filter(value: LayerFilter | undefined) {
         this.#filter = value;
         this.#dirty = true;
+    }
+
+    /**
+     * Whether objects of the same `transform.depth` are drawn by the place of their bottom edge in the world, the lower
+     * ones in front: characters walk behind and in front of trees in a game seen from above. The size of the object
+     * counts, its rotation does not. `object.ySortOffset` moves the line.
+     */
+    public get ySort(): boolean {
+        return this.#ySort;
+    }
+    public set ySort(value: boolean) {
+        this.#ySort = value;
+        this.markOrderDirty();
     }
 
     /** Controls whether this layer is rendered. */
@@ -418,6 +461,7 @@ export class BrioLayer implements LayerProjection2D {
      */
     public getSortedObjects(): readonly BrioObject2D[] {
         const objects = this.#objects;
+        if (this.#ySort) return this.#sortByFeet();
         if (!this.#orderDirty) {
             for (let i = 1; i < objects.length; i++) {
                 if (objects[i - 1].transform.depth > objects[i].transform.depth) {
@@ -431,6 +475,23 @@ export class BrioLayer implements LayerProjection2D {
             this.#orderDirty = false;
             this.#dirty = true;
         }
+        return objects;
+    }
+
+    /** Sorts by depth, then by the bottom edge. Runs in every frame, so it takes the edges once and allocates nothing. */
+    #sortByFeet(): readonly BrioObject2D[] {
+        const objects = this.#objects;
+        let sorted = true;
+        for (let i = 0; i < objects.length; i++) {
+            const object = objects[i];
+            object.sortY = feetOf(object);
+            if (sorted && i > 0 && compareFeet(objects[i - 1], object) > 0) sorted = false;
+        }
+        if (!sorted) {
+            sortInPlace(objects, objects.length, compareFeet, this.#sortScratch);
+            this.#dirty = true;
+        }
+        this.#orderDirty = false;
         return objects;
     }
 

@@ -44,9 +44,32 @@ export interface BrioAnimatorLayerOptions {
     mask?: Float32Array;
 }
 
+/** One clip of a blend space and the value where it plays alone. */
+export interface BrioBlendSpacePoint {
+    /** Name of the clip. */
+    readonly clip: string;
+    /** Value of the blend space at which only this clip plays, such as a speed in units per second. */
+    readonly at: number;
+}
+
+/** Options of `BrioAnimator.setRootMotion()`. */
+export interface BrioRootMotionOptions {
+    /** Bone whose movement moves the character, usually the hips or a root bone above them. */
+    readonly bone: string;
+    /** Axes taken from the clip, in the space of the character (defaults to `"xz"`, the ground). */
+    readonly axes?: "x" | "y" | "z" | "xy" | "xz" | "yz" | "xyz";
+    /**
+     * Whether the animator moves the character object itself (defaults to `true`). With `false`, read `rootDelta` after
+     * each update, for example to turn it into the velocity of a body.
+     */
+    readonly apply?: boolean;
+}
+
 /** Playback captured by `BrioAnimator.captureState()`. */
 export interface BrioAnimatorState {
     readonly speed: number;
+    /** Value of each blend space by name; omitted without blend spaces. */
+    readonly blends?: Readonly<Record<string, number>>;
     readonly layers: readonly {
         readonly name: string;
         readonly weight: number;
@@ -74,10 +97,32 @@ interface BoundClip {
     readonly reference: Float32Array;
 }
 
-/** One clip playing on a layer. */
+/** Clips along one value; the two around it play mixed, at the same part of their length. */
+interface BlendSpace {
+    readonly clips: readonly BrioAnimationClip[];
+    readonly at: Float64Array;
+    /**
+     * The value, the share of the upper clip, the length of the mix at this value, and the length the time of an action is
+     * counted in, which is the one of the longest clip (`BLEND_*`). In an array, so none of them is boxed.
+     */
+    readonly mix: Float64Array;
+    /** Clip below the value; the next one, if any, is above it. */
+    lower: number;
+}
+
+const BLEND_VALUE = 0;
+const BLEND_SHARE = 1;
+const BLEND_LENGTH = 2;
+const BLEND_TOTAL = 3;
+
+/** One clip, or one blend space, playing on a layer. */
 interface Action {
-    bound: BoundClip;
-    readonly cursors: Uint32Array;
+    readonly name: string;
+    readonly space: BlendSpace | undefined;
+    /** The clip, or every clip of the space. */
+    readonly bounds: readonly BoundClip[];
+    /** One cursor list per clip. */
+    readonly cursors: readonly Uint32Array[];
     time: number;
     speed: number;
     loop: boolean;
@@ -95,6 +140,30 @@ interface Layer {
     /** Clips playing, the newest last; the others are fading out. */
     readonly actions: Action[];
 }
+
+/** Root motion of an animator (`setRootMotion()`). */
+interface RootMotion {
+    readonly bone: number;
+    /** `1` for each axis of the character the clips move it along. */
+    readonly axes: readonly [number, number, number];
+    readonly apply: boolean;
+    /** Column-major 3x3 from the space of the bone's translation to the space of the character, and back. */
+    readonly toModel: Float64Array;
+    readonly toBone: Float64Array;
+}
+
+/** Slots of `#clock` after the ones of the sampler: position in the clip and weight handed to `#mixClip()`. */
+const CLIP_TIME = 3;
+const CLIP_WEIGHT = 4;
+/** Slots of `#travel`: position before and after an advance, and the rounds completed (negative backward). */
+const FROM = 0;
+const TO = 1;
+const ROUNDS = 2;
+/** Slots of `#travel` for the length an action counts in and the length of what it plays at this moment. */
+const LENGTH = 3;
+const MIXED = 4;
+/** Spreads the evaluations of animators with an `updateRate` over the frames (golden ratio). */
+let spread = 0;
 
 interface Attachment {
     readonly object: BrioObject3D;
@@ -156,7 +225,22 @@ export class BrioAnimator {
     readonly #animated: Uint8Array;
     readonly #sample = new Float32Array(4);
     /** Scratch numbers handed to the sampler: time, interpolation fraction, blend amount. */
-    readonly #clock = new Float64Array(3);
+    readonly #clock = new Float64Array(5);
+    readonly #spaces = new Map<string, BlendSpace>();
+    #rootMotion: RootMotion | undefined;
+    readonly #travel = new Float64Array(5);
+    readonly #rootCursors = new Uint32Array(4);
+    /** Samples of the root bone at the start and end of the step and of the clip (4 floats each). */
+    readonly #rootSamples = new Float32Array(16);
+    /** Part of the wait for the next evaluation that has passed (`updateRate`). */
+    readonly #wait = new Float64Array(1);
+    /** Whether the next update computes the pose whatever `updateRate` says. */
+    #fresh: boolean = true;
+    /**
+     * Movement of the root bone in the last update, in the space of the character (x, y, z), when `setRootMotion()` is
+     * on. The array is reused: read it, do not keep it.
+     */
+    public readonly rootDelta: Float32Array = new Float32Array(3);
     /** Scaled time of the update, in an array for the same reason. */
     readonly #step = new Float64Array(1);
     /** Events and finished clips of the update, reported once the pose is complete. */
@@ -179,6 +263,12 @@ export class BrioAnimator {
      * again one frame after it comes back into view.
      */
     public updateOffscreen: boolean = true;
+    /**
+     * Times per second the pose is computed (`0`, the default, computes it in every update). Clocks, events, fades and
+     * root motion still advance in every update. A far character at `15` costs a fraction of one posed in every frame,
+     * and animators with a rate share the work over different frames. The pose does not move between evaluations.
+     */
+    public updateRate: number = 0;
 
     /**
      * Creates an animator.
@@ -195,6 +285,7 @@ export class BrioAnimator {
         this.#mixWeight = new Float32Array(bones * 3);
         this.#animated = new Uint8Array(bones);
         for (const clip of clips) this.#clips.set(clip.name, clip);
+        this.#wait[0] = (spread += 0.6180339887498949) % 1;
     }
 
     /** Pose the clips move. Edit it from `postPose()`, or freely while no clip plays. */
@@ -224,6 +315,15 @@ export class BrioAnimator {
     }
 
     /**
+     * A copy of the pose as it is now, for `BrioAnimationClip.fromPoses()` or to compare with later.
+     *
+     * @returns A pose that the animator does not touch
+     */
+    public capturePose(): BrioPose {
+        return this.#pose.clone();
+    }
+
+    /**
      * The clip called `name`.
      *
      * @param name Clip name
@@ -242,7 +342,7 @@ export class BrioAnimator {
     public current(layer: string = "base"): string | undefined {
         const actions = this.#layer(layer).actions;
         const action = actions[actions.length - 1];
-        return action && action.fadeTo > 0 ? action.bound.clip.name : undefined;
+        return action && action.fadeTo > 0 ? action.name : undefined;
     }
 
     /**
@@ -287,17 +387,13 @@ export class BrioAnimator {
      */
     public crossFade(name: string, seconds: number, options: BrioAnimatorPlayOptions = {}): this {
         const layer = this.#layer(options.layer ?? "base");
-        const clip = this.#clips.get(name);
-        if (!clip) {
-            throw new Error(
-                `BrioAnimator of '${this.#root.name}' has no clip '${name}' (it has: ${this.clipNames.join(", ") || "none"}).`,
-            );
-        }
+        const space = this.#spaces.get(name);
+        const clip = space ? undefined : this.#clipOrThrow(name);
         const speed = options.speed ?? 1;
-        const loop = options.loop ?? clip.loop;
+        const loop = options.loop ?? clip?.loop ?? true;
         const actions = layer.actions;
         const current = actions[actions.length - 1];
-        if (current && current.bound.clip === clip && current.fadeTo > 0 && !options.restart) {
+        if (current && current.name === name && current.fadeTo > 0 && !options.restart) {
             current.speed = speed;
             current.loop = loop;
             if (options.time !== undefined) current.time = options.time;
@@ -313,11 +409,11 @@ export class BrioAnimator {
         }
         // A fade with nothing below it on the base layer would only blend with the rest pose: it starts whole
         const whole = fade === 0 || (actions.length === 0 && layer === this.#layers[0]);
-        const bound = this.#bind(clip);
+        if (whole) this.#fresh = true;
         actions.push({
-            bound,
-            cursors: new Uint32Array(clip.tracks.length),
-            time: options.time ?? (speed < 0 ? clip.duration : 0),
+            ...this.#source(name),
+            time:
+                options.time ?? (speed < 0 ? (space?.mix[BLEND_TOTAL] ?? clip?.duration ?? 0) : 0),
             speed,
             loop,
             weight: whole ? 1 : 0,
@@ -325,6 +421,124 @@ export class BrioAnimator {
             fadeRate: fade,
             finished: false,
         });
+        return this;
+    }
+
+    /**
+     * Length of a clip or a blend space, in seconds at normal speed.
+     *
+     * @param name Name of a clip or a blend space
+     * @returns The length (the one of its longest clip, for a blend space), or `undefined` when there is no such name
+     */
+    public duration(name: string): number | undefined {
+        return this.#spaces.get(name)?.mix[BLEND_TOTAL] ?? this.#clips.get(name)?.duration;
+    }
+
+    /**
+     * Adds a blend space: clips placed along one value, such as idle, walk and run along the speed. It is played by its
+     * name like a clip, and `setBlend()` moves the value. The two clips around the value are mixed at the same part of
+     * their length, so the feet of a walk and a run stay together when both start with the same foot.
+     *
+     * Only the clip with the larger share reports its events. The time of a blend space counts in its longest clip.
+     *
+     * @param name Name for `play()`, `crossFade()` and `setBlend()`
+     * @param points At least two clips, each with its own value, in any order
+     * @returns This animator
+     * @throws {Error} When the name is taken, a clip does not exist, or two clips share a value
+     * @example
+     * ```ts
+     * animator
+     *     .addBlendSpace("Move", [
+     *         { clip: "Idle", at: 0 },
+     *         { clip: "Walk", at: 1.5 },
+     *         { clip: "Run", at: 4.5 },
+     *     ])
+     *     .play("Move");
+     * // Every frame
+     * animator.setBlend("Move", speed);
+     * ```
+     */
+    public addBlendSpace(name: string, points: readonly BrioBlendSpacePoint[]): this {
+        const where = `BrioAnimator of '${this.#root.name}': blend space '${name}'`;
+        if (this.#spaces.has(name) || this.#clips.has(name)) {
+            throw new Error(`${where}: the name is already used.`);
+        }
+        const sorted = [...points].sort((a, b) => a.at - b.at);
+        if (sorted.length < 2 || sorted.some(({ at }, i) => !(i === 0 || at > sorted[i - 1].at))) {
+            throw new Error(`${where} needs two or more clips, each at a value of its own.`);
+        }
+        const clips = sorted.map(({ clip }) => this.#clipOrThrow(clip));
+        const space: BlendSpace = {
+            clips,
+            at: Float64Array.from(sorted, ({ at }) => at),
+            mix: Float64Array.of(sorted[0].at, 0, 0, Math.max(...clips.map((c) => c.duration))),
+            lower: 0,
+        };
+        locate(space);
+        this.#spaces.set(name, space);
+        return this;
+    }
+
+    /**
+     * Moves the value of a blend space. Values beyond the first and last clip play that clip alone.
+     *
+     * @param name Name of the blend space
+     * @param value New value
+     * @returns This animator
+     * @throws {Error} When the animator has no such blend space
+     */
+    public setBlend(name: string, value: number): this {
+        const space = this.#spaces.get(name);
+        if (!space) {
+            throw new Error(`BrioAnimator of '${this.#root.name}' has no blend space '${name}'.`);
+        }
+        if (space.mix[BLEND_VALUE] === value) return this;
+        space.mix[BLEND_VALUE] = value;
+        locate(space);
+        return this;
+    }
+
+    /**
+     * Lets the clips move the character (root motion): the movement of one bone is taken out of the pose and moves the
+     * object instead, so the feet do not slide and a lunge ends where the clip puts it. The clips of the base layer
+     * count, by their weights. Turning is not taken: the bone keeps its rotation in the pose.
+     *
+     * The bone stays at its rest position along the taken axes. The bones above it are expected not to move.
+     *
+     * @param options Bone, axes and who moves the object; `undefined` turns root motion off
+     * @returns This animator
+     * @throws {Error} When the skeleton has no such bone
+     * @example
+     * ```ts
+     * animator.setRootMotion({ bone: "Hips" }).play("Walk");
+     * ```
+     */
+    public setRootMotion(options: BrioRootMotionOptions | undefined): this {
+        this.rootDelta.fill(0);
+        this.#rootMotion = undefined;
+        if (!options) return this;
+        const bone = this.#boneOrThrow(options.bone);
+        const axes = options.axes ?? "xz";
+        const parent = this.skeleton.parents[bone];
+        const toModel = Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        if (parent >= 0) {
+            const rest = new BrioPose(this.skeleton);
+            rest.updateWorld();
+            for (let i = 0; i < 9; i++) {
+                toModel[i] = rest.world[parent * 16 + ((i / 3) | 0) * 4 + (i % 3)];
+            }
+        }
+        this.#rootMotion = {
+            bone,
+            axes: [
+                Number(axes.includes("x")),
+                Number(axes.includes("y")),
+                Number(axes.includes("z")),
+            ],
+            apply: options.apply ?? true,
+            toModel,
+            toBone: invert3(toModel),
+        };
         return this;
     }
 
@@ -516,12 +730,18 @@ export class BrioAnimator {
      */
     public update(deltaTime: number): void {
         this.#step[0] = deltaTime * this.speed;
+        this.rootDelta.fill(0);
         const layers = this.#layers;
         let playing = false;
         for (let l = 0; l < layers.length; l++) {
             const layer = layers[l];
             this.#advance(layer);
             if (layer.actions.length > 0) playing = true;
+        }
+        if (this.#rootMotion?.apply) this.#moveRoot();
+        if (!this.#isDue(deltaTime)) {
+            if (this.#fired > 0 || this.#finishedCount > 0) this.#report();
+            return;
         }
         const pose = this.#pose;
         const seen = pose.takeSeen();
@@ -540,13 +760,16 @@ export class BrioAnimator {
      * @returns Plain data: clip names, times and weights
      */
     public captureState(): BrioAnimatorState {
+        const blends: Record<string, number> = {};
+        for (const [name, space] of this.#spaces) blends[name] = space.mix[BLEND_VALUE];
         return {
             speed: this.speed,
+            ...(this.#spaces.size > 0 && { blends }),
             layers: this.#layers.map((layer) => ({
                 name: layer.name,
                 weight: layer.weight,
                 actions: layer.actions.map((action) => ({
-                    clip: action.bound.clip.name,
+                    clip: action.name,
                     time: action.time,
                     speed: action.speed,
                     loop: action.loop,
@@ -567,17 +790,18 @@ export class BrioAnimator {
      */
     public restoreState(state: BrioAnimatorState): void {
         this.speed = state.speed;
+        for (const [name, value] of Object.entries(state.blends ?? {})) {
+            if (this.#spaces.has(name)) this.setBlend(name, value);
+        }
         for (const layer of this.#layers) {
             layer.actions.length = 0;
             const saved = state.layers.find((entry) => entry.name === layer.name);
             if (!saved) continue;
             layer.weight = saved.weight;
             for (const action of saved.actions) {
-                const clip = this.#clips.get(action.clip);
-                if (!clip) continue;
+                if (this.duration(action.clip) === undefined) continue;
                 layer.actions.push({
-                    bound: this.#bind(clip),
-                    cursors: new Uint32Array(clip.tracks.length),
+                    ...this.#source(action.clip),
                     time: action.time,
                     speed: action.speed,
                     loop: action.loop,
@@ -589,6 +813,7 @@ export class BrioAnimator {
             }
         }
         this.#pose.markSeen();
+        this.#fresh = true;
         if (this.#layers.some((layer) => layer.actions.length > 0)) this.update(0);
         else {
             this.#pose.reset();
@@ -614,6 +839,11 @@ export class BrioAnimator {
         const copy = new BrioAnimator(root, pose, this.#clips.values());
         copy.updateMode = this.updateMode;
         copy.updateOffscreen = this.updateOffscreen;
+        copy.updateRate = this.updateRate;
+        copy.#rootMotion = this.#rootMotion;
+        for (const [name, space] of this.#spaces) {
+            copy.#spaces.set(name, { ...space, mix: space.mix.slice() });
+        }
         for (const layer of this.#layers.slice(1)) {
             copy.addLayer(layer.name, {
                 mode: layer.additive ? "additive" : "override",
@@ -633,6 +863,40 @@ export class BrioAnimator {
         copy.speed = state.speed;
         if (state.layers.some((layer) => layer.actions.length > 0)) copy.restoreState(state);
         return copy;
+    }
+
+    #clipOrThrow(name: string): BrioAnimationClip {
+        const clip = this.#clips.get(name);
+        if (clip) return clip;
+        const names = [...this.clipNames, ...this.#spaces.keys()].join(", ") || "none";
+        throw new Error(
+            `BrioAnimator of '${this.#root.name}' has no clip '${name}' (it has: ${names}).`,
+        );
+    }
+
+    /** What an action plays, bound to this skeleton. The name is known to exist. */
+    #source(name: string): Pick<Action, "name" | "space" | "bounds" | "cursors"> {
+        const space = this.#spaces.get(name);
+        const clips = space?.clips ?? [this.#clipOrThrow(name)];
+        return {
+            name,
+            space,
+            bounds: clips.map((clip) => this.#bind(clip)),
+            cursors: clips.map((clip) => new Uint32Array(clip.tracks.length)),
+        };
+    }
+
+    /** Whether this update computes the pose, under `updateRate`. */
+    #isDue(deltaTime: number): boolean {
+        const wait = this.#wait;
+        if (this.updateRate > 0) {
+            wait[0] += Math.abs(deltaTime) * this.updateRate;
+            // A little early rather than a frame late when the frames add up to just under the wait
+            if (wait[0] < 1 - 1e-6 && !this.#fresh) return false;
+            wait[0] = Math.max(0, wait[0] - Math.floor(wait[0] + 1e-6));
+        }
+        this.#fresh = false;
+        return true;
     }
 
     #layer(name: string): Layer {
@@ -669,7 +933,8 @@ export class BrioAnimator {
                 known !== undefined && skeleton.boneNames[known] === track.bone
                     ? known
                     : skeleton.boneIndex(track.bone);
-            sampleTrack(track, this.#clock, cursor, 0, reference, i * 4);
+            if (track.reference) reference.set(track.reference, i * 4);
+            else sampleTrack(track, this.#clock, cursor, 0, reference, i * 4);
         }
         const bound: BoundClip = { clip, trackCount: tracks.length, bones, reference };
         this.#bound.set(clip, bound);
@@ -680,7 +945,9 @@ export class BrioAnimator {
     #advance(layer: Layer): void {
         const elapsed = Math.abs(this.#step[0]);
         const actions = layer.actions;
+        const motion = layer === this.#layers[0] ? this.#rootMotion : undefined;
         let kept = 0;
+        let total = 0;
         for (let i = 0; i < actions.length; i++) {
             const action = actions[i];
             if (action.weight !== action.fadeTo) {
@@ -694,17 +961,39 @@ export class BrioAnimator {
             if (action.weight <= 0 && action.fadeTo <= 0) continue;
             actions[kept++] = action;
             this.#advanceClock(layer, action);
+            total += action.weight;
+            if (motion) this.#travelRoot(action, motion);
+        }
+        // The weights of three clips fading at once can add up to more than one, and the pose averages them too
+        if (motion && total > 1) {
+            for (let c = 0; c < 3; c++) this.rootDelta[c] /= total;
         }
         if (kept < actions.length) actions.length = kept;
     }
 
     #advanceClock(layer: Layer, action: Action): void {
-        const clip = action.bound.clip;
-        const duration = clip.duration;
-        const delta = this.#step[0] * action.speed;
+        const space = action.space;
+        // A blend space counts in its longest clip and runs faster when the mix of this moment is shorter
+        const heavier =
+            space && space.mix[BLEND_SHARE] > 0.5 ? space.lower + 1 : (space?.lower ?? 0);
+        const clip = action.bounds[heavier].clip;
+        const travel = this.#travel;
+        // Through the array: a value that is a field on one path and an array element on the other gets boxed
+        travel[LENGTH] = travel[MIXED] = clip.duration;
+        if (space) {
+            travel[LENGTH] = space.mix[BLEND_TOTAL];
+            travel[MIXED] = space.mix[BLEND_LENGTH];
+        }
+        const duration = travel[LENGTH];
+        const mixed = travel[MIXED];
+        const delta = mixed > 0 ? (this.#step[0] * action.speed * duration) / mixed : 0;
+        travel[FROM] = travel[TO] = action.time;
+        travel[ROUNDS] = 0;
         if (action.finished || delta === 0 || !(duration > 0)) return;
         // Only the clip fading in (or playing whole) reports events
         const events = clip.events.length > 0 && action.fadeTo > 0;
+        // From the time of the action to the time of the clip that reports
+        const scale = clip.duration / duration;
         let from = action.time;
         let to = from + delta;
         if (!action.loop) {
@@ -716,25 +1005,104 @@ export class BrioAnimator {
                     this.#finishedLayers[this.#finishedCount++] = layer.name;
                 }
             }
-            if (events) this.#collect(clip, from, to, action.finished);
-            action.time = to;
+            if (events) this.#collect(clip, from * scale, to * scale, action.finished);
+            action.time = travel[TO] = to;
             return;
         }
         for (let wraps = 0; wraps < MAX_WRAPS; wraps++) {
             if (to >= duration) {
-                if (events) this.#collect(clip, from, duration, true);
+                if (events) this.#collect(clip, from * scale, clip.duration, true);
                 to -= duration;
                 from = 0;
             } else if (to < 0) {
-                if (events) this.#collect(clip, from, 0, true);
+                if (events) this.#collect(clip, from * scale, 0, true);
                 to += duration;
                 from = duration;
             } else break;
         }
         // A step longer than the wraps above: only the position is kept
         if (to >= duration || to < 0) to = ((to % duration) + duration) % duration;
-        if (events) this.#collect(clip, from, to, false);
-        action.time = to;
+        if (events) this.#collect(clip, from * scale, to * scale, false);
+        travel[ROUNDS] = Math.round((travel[FROM] + delta - to) / duration);
+        action.time = travel[TO] = to;
+    }
+
+    /** Adds the way the root bone went in this step of `action` to `rootDelta`, by the weight of the action. */
+    #travelRoot(action: Action, motion: RootMotion): void {
+        const { space, bounds } = action;
+        const clock = this.#clock;
+        const travel = this.#travel;
+        const samples = this.#rootSamples;
+        const cursors = this.#rootCursors;
+        const lower = space ? space.lower : 0;
+        const share = space ? space.mix[BLEND_SHARE] : 0;
+        for (let part = 0; part < 2; part++) {
+            const weight = (part === 0 ? 1 - share : share) * action.weight;
+            if (weight <= 0) continue;
+            const bound = bounds[lower + part];
+            const at = rootTrack(bound, motion.bone);
+            if (at < 0) continue;
+            const track = bound.clip.tracks[at];
+            const length = bound.clip.duration;
+            const scale = space ? length / space.mix[BLEND_TOTAL] : 1;
+            clock[0] = travel[FROM] * scale;
+            sampleTrack(track, clock, cursors, 0, samples, 0);
+            clock[0] = travel[TO] * scale;
+            sampleTrack(track, clock, cursors, 1, samples, 4);
+            clock[0] = 0;
+            sampleTrack(track, clock, cursors, 2, samples, 8);
+            clock[0] = length;
+            sampleTrack(track, clock, cursors, 3, samples, 12);
+            const m = motion.toModel;
+            for (let c = 0; c < 3; c++) {
+                const moved =
+                    samples[4 + c] -
+                    samples[c] +
+                    travel[ROUNDS] * (samples[12 + c] - samples[8 + c]);
+                for (let r = 0; r < 3; r++) {
+                    this.rootDelta[r] += m[c * 3 + r] * moved * weight * motion.axes[r];
+                }
+            }
+        }
+    }
+
+    /** Moves the character object by `rootDelta`, turned and scaled like the object. */
+    #moveRoot(): void {
+        const d = this.rootDelta;
+        if (d[0] === 0 && d[1] === 0 && d[2] === 0) return;
+        const transform = this.#root.transform;
+        // The matrix holds the turn, the scale and the position, and reading it boxes nothing
+        const m = transform.localMatrix;
+        const buffer = transform.ecsBuffer;
+        if (buffer) {
+            // Straight into the slot of the object, like physics does: the setter would box three numbers
+            const o = transform.ecsOffset;
+            for (let r = 0; r < 3; r++) {
+                buffer[o + r] += m[r] * d[0] + m[4 + r] * d[1] + m[8 + r] * d[2];
+            }
+            transform.positionWritten();
+            return;
+        }
+        T.x = m[12] + m[0] * d[0] + m[4] * d[1] + m[8] * d[2];
+        T.y = m[13] + m[1] * d[0] + m[5] * d[1] + m[9] * d[2];
+        T.z = m[14] + m[2] * d[0] + m[6] * d[1] + m[10] * d[2];
+        transform.position = T;
+    }
+
+    /** Puts the root bone back to its rest position along the axes that move the character. */
+    #holdRoot(motion: RootMotion, local: Float32Array): void {
+        const rest = this.skeleton.rest;
+        const { bone, axes, toModel, toBone } = motion;
+        const o = bone * BONE_FLOATS;
+        const x = local[o] - rest[o];
+        const y = local[o + 1] - rest[o + 1];
+        const z = local[o + 2] - rest[o + 2];
+        for (let c = 0; c < 3; c++) local[o + c] = rest[o + c];
+        for (let r = 0; r < 3; r++) {
+            if (axes[r] === 1) continue;
+            const kept = toModel[r] * x + toModel[3 + r] * y + toModel[6 + r] * z;
+            for (let c = 0; c < 3; c++) local[o + c] += toBone[r * 3 + c] * kept;
+        }
     }
 
     /** Records the events crossed between two times: `[from, to)` forward, `(to, from]` backward. */
@@ -770,7 +1138,7 @@ export class BrioAnimator {
             this.#finished[i] = undefined;
             if (!action) continue;
             for (const listener of this.#finishListeners) {
-                listener(action.bound.clip.name, this.#finishedLayers[i]);
+                listener(action.name, this.#finishedLayers[i]);
             }
         }
     }
@@ -790,36 +1158,66 @@ export class BrioAnimator {
             }
             this.#applyLayer(layer, local);
         }
+        if (this.#rootMotion) this.#holdRoot(this.#rootMotion, local);
     }
 
-    /** Adds the sample of one clip to the layer mix, as a running weighted average per bone channel. */
+    /** Adds what an action plays to the layer mix. */
     #accumulate(action: Action, additive: boolean): void {
         if (action.weight <= 0) return;
-        const { clip, bones, reference } = action.bound;
+        const { space, bounds, cursors } = action;
+        const clock = this.#clock;
+        if (!space) {
+            clock[CLIP_TIME] = action.time;
+            clock[CLIP_WEIGHT] = action.weight;
+            this.#mixClip(bounds[0], cursors[0], additive);
+            return;
+        }
+        const share = space.mix[BLEND_SHARE];
+        for (let part = 0; part < 2; part++) {
+            const weight = part === 0 ? 1 - share : share;
+            if (weight <= 0) continue;
+            const at = space.lower + part;
+            clock[CLIP_TIME] =
+                space.mix[BLEND_TOTAL] > 0
+                    ? (action.time / space.mix[BLEND_TOTAL]) * bounds[at].clip.duration
+                    : 0;
+            clock[CLIP_WEIGHT] = action.weight * weight;
+            this.#mixClip(bounds[at], cursors[at], additive);
+        }
+    }
+
+    /**
+     * Adds the sample of one clip to the layer mix, as a running weighted average per bone channel. The time and weight
+     * travel in `#clock` (`CLIP_*`).
+     */
+    #mixClip(bound: BoundClip, cursors: Uint32Array, additive: boolean): void {
+        const { clip, bones, reference } = bound;
         const tracks = clip.tracks;
         const sample = this.#sample;
         const clock = this.#clock;
         const mix = this.#mix;
         const weights = this.#mixWeight;
+        const time = clock[CLIP_TIME];
+        const weight = clock[CLIP_WEIGHT];
         const count = Math.min(tracks.length, bones.length);
         for (let i = 0; i < count; i++) {
             const bone = bones[i];
             if (bone < 0) continue;
             const track = tracks[i];
-            clock[0] = action.time;
-            sampleTrack(track, clock, action.cursors, i, sample, 0);
+            clock[0] = time;
+            sampleTrack(track, clock, cursors, i, sample, 0);
             if (additive) toDelta(sample, reference, i * 4, track.path);
             const o = bone * BONE_FLOATS + CHANNEL_OFFSET[track.path];
             const w = bone * 3 + CHANNEL_INDEX[track.path];
             const before = weights[w];
-            const total = before + action.weight;
+            const total = before + weight;
             weights[w] = total;
             const rotation = track.path === "rotation";
             if (before === 0) {
                 for (let c = 0; c < (rotation ? 4 : 3); c++) mix[o + c] = sample[c];
                 continue;
             }
-            const k = action.weight / total;
+            const k = weight / total;
             if (rotation) {
                 clock[2] = k;
                 slerpInto(mix, o, sample, 0, clock, 2);
@@ -898,6 +1296,50 @@ export class BrioAnimator {
         decompose(this.#pose.world, attachment.bone * 16);
         writeTransform(attachment.object);
     }
+}
+
+/** Finds the clips around the value of a blend space, the share of the upper one and the length of their mix. */
+function locate(space: BlendSpace): void {
+    const { at, clips, mix } = space;
+    const value = mix[BLEND_VALUE];
+    let lower = 0;
+    while (lower < at.length - 2 && value >= at[lower + 1]) lower++;
+    const share = Math.min(1, Math.max(0, (value - at[lower]) / (at[lower + 1] - at[lower])));
+    space.lower = lower;
+    mix[BLEND_SHARE] = share;
+    const a = clips[lower].duration;
+    const b = clips[lower + 1].duration;
+    // A clip without a length (a still pose) follows the rhythm of the other
+    mix[BLEND_LENGTH] = a > 0 && b > 0 ? a + (b - a) * share : Math.max(a, b);
+}
+
+/** Track of `bound` that moves `bone`, or `-1`. */
+function rootTrack(bound: BoundClip, bone: number): number {
+    const { bones, clip } = bound;
+    for (let i = 0; i < bones.length; i++) {
+        if (bones[i] === bone && clip.tracks[i].path === "translation") return i;
+    }
+    return -1;
+}
+
+/** Inverse of a column-major 3x3 matrix. */
+function invert3(m: Float64Array): Float64Array {
+    const [a, b, c, d, e, f, g, h, i] = m;
+    const A = e * i - f * h;
+    const B = f * g - d * i;
+    const C = d * h - e * g;
+    const k = 1 / (a * A + b * B + c * C);
+    return Float64Array.of(
+        A * k,
+        (c * h - b * i) * k,
+        (b * f - c * e) * k,
+        B * k,
+        (a * i - c * g) * k,
+        (c * d - a * f) * k,
+        C * k,
+        (b * g - a * h) * k,
+        (a * e - b * d) * k,
+    );
 }
 
 /** Writes the scratch transform (`T`, `Q`, `S`) into an object. */

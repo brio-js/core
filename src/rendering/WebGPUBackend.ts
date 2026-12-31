@@ -282,6 +282,8 @@ export class WebGPUBackend implements RenderBackend {
     #height: number = 0;
     readonly #clearValue = new Float32Array(4);
     #opaqueClear: boolean = false;
+    /** Whether the current pass draws over the picture (`RenderPassDescriptor.keepColor`). */
+    #keepColor = false;
     #reuseShadowMap: boolean = false;
 
     readonly #draws = new CommandList();
@@ -572,6 +574,7 @@ export class WebGPUBackend implements RenderBackend {
             pass.clearColor,
             target !== undefined,
         );
+        this.#keepColor = pass.keepColor === true && !target;
 
         const data = this.#passData;
         packPassParameters(data, parameters, this.#colors);
@@ -673,7 +676,13 @@ export class WebGPUBackend implements RenderBackend {
         stats.programs = state.pipelines.count;
         if (!this.#target) {
             this.#canvasStale = false;
-            this.#passes.add(this.#x, this.#y, this.#width, this.#height, !this.#opaqueClear);
+            this.#passes.add(
+                this.#x,
+                this.#y,
+                this.#width,
+                this.#height,
+                !this.#opaqueClear && !this.#keepColor,
+            );
         }
         this.#target = undefined;
     }
@@ -1070,11 +1079,12 @@ export class WebGPUBackend implements RenderBackend {
         clearOffset: number,
     ): void {
         const full = this.#width === this.#targetWidth && this.#height === this.#targetHeight;
+        const keep = this.#keepColor;
         const color: GPURenderPassColorAttachment = {
             view: target ? target.colors[0].view : this.#canvasView(state),
             // A clear covers the whole attachment, so a partial viewport is filled by a draw instead
-            clearValue: full ? this.#clearValue : [0, 0, 0, 0],
-            loadOp: full || (!target && this.#canvasStale) ? "clear" : "load",
+            clearValue: full && !keep ? this.#clearValue : [0, 0, 0, 0],
+            loadOp: (full && !keep) || (!target && this.#canvasStale) ? "clear" : "load",
             storeOp: "store",
         };
         if (!target && this.#sampleCount > 1 && state.colorView) {
@@ -1105,7 +1115,7 @@ export class WebGPUBackend implements RenderBackend {
         });
         pass.setViewport(this.#x, this.#y, this.#width, this.#height, 0, 1);
         pass.setScissorRect(this.#x, this.#y, this.#width, this.#height);
-        if (!full && state.colorGroup) {
+        if (!full && !keep && state.colorGroup) {
             pass.setPipeline(state.pipelines.fillPipeline(passTarget));
             pass.setBindGroup(0, state.colorGroup, [clearOffset]);
             pass.draw(3);

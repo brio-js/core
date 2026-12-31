@@ -377,7 +377,7 @@ describe("WebGL2Backend sprite runs", () => {
         // The slot of each sprite travels in its last float
         const [, data] = gl.callsOf("bufferData").at(-1) ?? [];
         const values = data as Float32Array;
-        expect([11, 23, 35, 47].map((i) => values[i])).toEqual([0, 1, 1, 0]);
+        expect([11, 24, 37, 50].map((i) => values[i])).toEqual([0, 1, 1, 0]);
 
         gl.clear();
         backend.beginSprites(0, 0, 320, 240);
@@ -511,9 +511,11 @@ describe("WebGL2Backend sprite runs", () => {
         const [, data, usage, offset, length] = gl.callsOf("bufferData").at(-1) ?? [];
         expect(usage).toBe(GL.STREAM_DRAW);
         expect(offset).toBe(0);
-        expect(length).toBe(12);
+        expect(length).toBe(13);
         const values = Array.from((data as Float32Array).subarray(0, 11));
         expect(values).toEqual([0, 0, 16, 0, 0, 8, 0.25, 0.25, 0.5, 0.5, 0.5]);
+        // Untinted
+        expect((data as Float32Array)[12]).toBe(0xffffff);
         // Nearest sampling for "pixelated" games
         expect(gl.callsOf("texParameteri")).toContainEqual([
             GL.TEXTURE_2D,

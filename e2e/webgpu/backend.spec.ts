@@ -111,7 +111,7 @@ test.describe("backend cascade", () => {
                     pixelRatio: 1,
                 });
                 game.preload(scenes.standard.preload);
-                game.load(scenes.standard.load);
+                game.load(() => scenes.standard.load(game));
                 await game.ready();
                 game.renderFrame();
                 const reference = await start(scenes.standard, "webgl2");

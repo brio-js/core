@@ -1,6 +1,7 @@
 import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { SpriteDraw, SpriteImage } from "./contracts/RenderBackend";
 import {
+    ADDITIVE_SLOT,
     FLOATS_PER_SPRITE,
     imageHeight,
     imageWidth,
@@ -20,26 +21,30 @@ layout(location = 0) in vec2 aOrigin;
 layout(location = 1) in vec4 aEdges;
 layout(location = 2) in vec4 aUv;
 layout(location = 3) in vec2 aLook;
+layout(location = 4) in float aTint;
 uniform vec2 uInvSize;
 uniform vec2 uHalfTexel[${SPRITE_TEXTURE_SLOTS}];
 out highp vec2 vUv;
 flat out highp vec4 vUvClamp;
-out float vOpacity;
+flat out mediump vec4 vColor;
 flat out int vSlot;
 void main() {
     vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
     vec2 p = aOrigin + aEdges.xy * corner.x + aEdges.zw * corner.y;
     vUv = mix(aUv.xy, aUv.zw, corner);
-    vSlot = int(aLook.y);
+    float cover = aLook.y < ${ADDITIVE_SLOT}.0 ? 1.0 : 0.0;
+    vSlot = int(aLook.y) % ${ADDITIVE_SLOT};
     // Like drawImage() with a source rectangle, filtering never reads texels outside it
     vec2 halfTexel = uHalfTexel[vSlot];
     vUvClamp = vec4(aUv.xy + halfTexel, aUv.zw - halfTexel);
-    vOpacity = aLook.x;
+    // Premultiplied: without its alpha, a color is added to the picture and hides nothing
+    vec3 tint = vec3(floor(aTint / 65536.0), floor(mod(aTint, 65536.0) / 256.0), mod(aTint, 256.0)) / 255.0;
+    vColor = vec4(tint, cover) * aLook.x;
     gl_Position = vec4(p.x * uInvSize.x - 1.0, 1.0 - p.y * uInvSize.y, 0.0, 1.0);
 }`;
 
 /**
- * Premultiplied texel times opacity, blended with `ONE, ONE_MINUS_SRC_ALPHA` like the 2D canvas. The batch of one
+ * Premultiplied texel times tint and opacity, blended with `ONE, ONE_MINUS_SRC_ALPHA` like the 2D canvas. The batch of one
  * image, the most common, gets a program without the branches.
  */
 function spriteFragmentShader(slots: number): string {
@@ -55,14 +60,14 @@ precision mediump float;
 uniform sampler2D uImages[${slots}];
 in highp vec2 vUv;
 flat in highp vec4 vUvClamp;
-in float vOpacity;
+flat in mediump vec4 vColor;
 flat in int vSlot;
 out vec4 fragColor;
 void main() {
     highp vec2 uv = clamp(vUv, vUvClamp.xy, max(vUvClamp.xy, vUvClamp.zw));
     vec4 color;
 ${reads.join("\n")}
-    fragColor = color * vOpacity;
+    fragColor = color * vColor;
 }`;
 }
 
@@ -484,6 +489,7 @@ export class WebGL2SpriteBatcher {
         attribute(1, 4, 8);
         attribute(2, 4, 24);
         attribute(3, 2, 40);
+        attribute(4, 1, 48);
         return true;
     }
 }

@@ -2,6 +2,9 @@ import { BrioSprite } from "../assets/BrioSprite";
 import { BrioGame } from "./BrioGame";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import type { BrioTransform2D } from "../objects/BrioTransform2D";
+import { NO_TINT, tintedImage } from "../rendering/tintedImages";
+import type { SpritesById } from "../objects/SelfDrawn2D";
+import { applyParentFrame } from "../objects/objectFrame";
 import { BrioText } from "../objects/BrioText";
 import { Vec2 } from "../math/index";
 import { BrioAssetManager } from "./BrioAssetManager";
@@ -45,28 +48,6 @@ const SPRITE_FRAME = new Affine2D();
 export const SpriteDrawResult = { Nothing: 0, Sprite: 1, Canvas: 2 } as const;
 /** @internal */
 export type SpriteDrawResult = (typeof SpriteDrawResult)[keyof typeof SpriteDrawResult];
-
-/**
- * Applies the child frame of `transform` and of all its ancestors to `ctx`, root first: translation, rotation and
- * skew around the pivot, then scale (the same order as `BrioTransform2D.getWorldPosition`).
- */
-function applyParentFrame(ctx: Transform2DSink, transform: BrioTransform2D): void {
-    if (transform.parent) applyParentFrame(ctx, transform.parent);
-    ctx.translate(transform.position.x, transform.position.y);
-    const rotation = transform.rotation;
-    const skew = transform.skew;
-    if (rotation !== 0 || skew.x !== 0 || skew.y !== 0) {
-        const px = transform.renderSize.x * transform.pivot.x;
-        const py = transform.renderSize.y * transform.pivot.y;
-        ctx.translate(px, py);
-        if (rotation !== 0) ctx.rotate(rotation);
-        if (skew.x !== 0 || skew.y !== 0)
-            ctx.transform(1, Math.tan(skew.x), Math.tan(skew.y), 1, 0, 0);
-        ctx.translate(-px, -py);
-    }
-    const scale = transform.scale;
-    if (scale.x !== 1 || scale.y !== 1) ctx.scale(scale.x, scale.y);
-}
 
 /**
  * 2D Canvas renderer responsible for drawing `BrioObject2D` sprites, transforms, and visual debug overlays
@@ -206,6 +187,7 @@ export class BrioSpriteRenderer {
 
         // Sprite opacity
         ctx.globalAlpha = opacity;
+        if (object.blendMode === "additive") ctx.globalCompositeOperation = "lighter";
         const dx = this.#frameDx;
         const dy = this.#frameDy;
 
@@ -226,7 +208,11 @@ export class BrioSpriteRenderer {
         // Sprite rendering: a sprite with a source rectangle (spritesheet cell, atlas region) draws only
         // that part of its image
         const source = sprite.sourceRect;
-        if (source) {
+        const tint = object.tintValue;
+        const tinted = tint === NO_TINT ? undefined : tintedImage(sprite, tint);
+        if (tinted) {
+            ctx.drawImage(tinted, dx, dy, renderWidth, renderHeight);
+        } else if (source) {
             ctx.drawImage(
                 sprite.element,
                 source.x,
@@ -273,6 +259,8 @@ export class BrioSpriteRenderer {
         const dx = this.#frameDx;
         const dy = this.#frameDy;
         out.opacity = opacity;
+        out.additive = object.blendMode === "additive";
+        out.tint = NO_TINT;
         if (object instanceof BrioText) {
             // The box starts at the frame offset, like the glyphs drawText() would draw
             m.translate(dx, dy);
@@ -289,6 +277,7 @@ export class BrioSpriteRenderer {
 
         const sprite = this.#assets.sprites.byId(object.spriteId) ?? BrioSprite.getEmptyInstance();
         out.image = sprite.element;
+        out.tint = object.tintValue;
         out.x = m.a * dx + m.c * dy + m.e;
         out.y = m.b * dx + m.d * dy + m.f;
         out.ux = m.a * renderWidth;
@@ -310,6 +299,15 @@ export class BrioSpriteRenderer {
         out.version = -1;
         out.smooth = this.smooth;
         return SpriteDrawResult.Sprite;
+    }
+
+    /**
+     * The sprites of the game, by id.
+     *
+     * @internal
+     */
+    public get spriteAssets(): SpritesById {
+        return this.#assets.sprites;
     }
 
     /** Whether images are filtered when scaled (`layerFilter`, then `game.rendering.mode`). */

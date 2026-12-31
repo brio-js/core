@@ -1,3 +1,6 @@
+import type { SelfDrawn2D } from "./SelfDrawn2D";
+import { parseTint } from "../rendering/color";
+import { NO_TINT } from "../rendering/tintedImages";
 import { CollisionListener, CollisionListeners } from "../physics/BrioCollisionEvents";
 import { BrioSprite } from "../assets/BrioSprite";
 import { BrioCollision } from "../math/BrioCollision";
@@ -48,6 +51,9 @@ export interface CollisionType {
     oneWay?: boolean;
 }
 
+/** How a 2D object is mixed with what is under it (`BrioObject2D.blendMode`). */
+export type BlendMode2D = "normal" | "additive";
+
 /**
  * Properties of a `BrioObject2D` that live outside the ECS buffers (sprite, flip, hierarchy, tag, collider, plus
  * subclass settings such as the text of a `BrioText`). Captured by checkpoints next to the ECS bytes, so
@@ -58,6 +64,12 @@ export interface BrioObject2DState {
     readonly sprite: string;
     /** Name of the `BrioMaterial` with the shader of the object, `""` for none. */
     readonly material?: string;
+    /** Color the sprite is multiplied with, `""` for none. */
+    readonly tint?: string;
+    /** How the object is mixed with what is under it. */
+    readonly blendMode?: BlendMode2D;
+    /** Pixels added to the bottom of the object on a layer with `ySort`. */
+    readonly ySortOffset?: number;
     /** Horizontal flip. */
     readonly flipX: boolean;
     /** Vertical flip. */
@@ -135,6 +147,10 @@ export class BrioObject2D implements VisualSlotOwner {
     /** Name of the `BrioMaterial` that shades this object, and its id in `BrioAssetIdTable.shared`. */
     #material: string = "";
     #materialId: number = 0;
+    #tint: string = "";
+    #tintValue: number = NO_TINT;
+    #blendMode: BlendMode2D = "normal";
+    #ySortOffset: number = 0;
     /** Numeric entity ID allocated in `ECSWorld` (`-1` if not bound). */
     #entityId: number = -1;
     /** Singleton fallback empty object instance. */
@@ -164,6 +180,15 @@ export class BrioObject2D implements VisualSlotOwner {
      */
     public get collisionListeners(): CollisionListeners<BrioObject2D> | undefined {
         return this.#collisionListeners;
+    }
+
+    /**
+     * What draws this object when it is not its sprite (particles), or `undefined`.
+     *
+     * @internal
+     */
+    public get selfDrawn(): SelfDrawn2D | undefined {
+        return undefined;
     }
 
     #listeners(): CollisionListeners<BrioObject2D> {
@@ -338,6 +363,70 @@ export class BrioObject2D implements VisualSlotOwner {
         this.#transform.markDirty();
     }
 
+    /**
+     * Color the sprite is multiplied with, as `"#rrggbb"`, `"#rgb"` or `"rgb(r, g, b)"`, or `""` (the default) for its
+     * own colors: a white sprite takes the color, a black one stays black. Texts have a `color` instead, and an object
+     * with a `material` leaves its colors to the shader. The 2D canvas draws a tinted copy of the image and keeps the
+     * last 16, so a color that changes in every frame is slower there.
+     *
+     * @throws {TypeError} When the color cannot be read
+     *
+     * @example
+     * ```ts
+     * enemy.tint = "#ff8080"; // hurt
+     * enemy.tint = "";
+     * ```
+     */
+    public get tint(): string {
+        return this.#tint;
+    }
+    public set tint(color: string) {
+        if (this.#tint === color) return;
+        this.#tintValue = color === "" ? NO_TINT : parseTint(color);
+        this.#tint = color;
+        this.#transform.markDirty();
+    }
+
+    /**
+     * `tint` as `0xRRGGBB`.
+     *
+     * @internal
+     */
+    public get tintValue(): number {
+        return this.#tintValue;
+    }
+
+    /**
+     * How the object is mixed with what is under it: `"normal"` (the default) covers it, `"additive"` adds its light to
+     * it, for fire, glows and lasers. An object with a `material` is always `"normal"`.
+     */
+    public get blendMode(): BlendMode2D {
+        return this.#blendMode;
+    }
+    public set blendMode(mode: BlendMode2D) {
+        if (this.#blendMode === mode) return;
+        this.#blendMode = mode;
+        this.#transform.markDirty();
+    }
+
+    /**
+     * Pixels added to the bottom of the object when its layer has `ySort` (defaults to `0`). Negative for a picture with
+     * empty space, or a shadow, under its feet.
+     */
+    public get ySortOffset(): number {
+        return this.#ySortOffset;
+    }
+    public set ySortOffset(value: number) {
+        this.#ySortOffset = value;
+    }
+
+    /**
+     * World position of the bottom, written by the layer when it sorts by it.
+     *
+     * @internal
+     */
+    public sortY: number = 0;
+
     /** Id of `material` in `BrioAssetIdTable.shared` (`0` for none), kept like `spriteId`. */
     public get materialId(): number {
         return this.#materialId;
@@ -494,6 +583,9 @@ export class BrioObject2D implements VisualSlotOwner {
         BrioObject2D.copyTransform(gameObject, object);
         object.tag = gameObject.tag;
         object.material = gameObject.#material;
+        object.tint = gameObject.#tint;
+        object.blendMode = gameObject.#blendMode;
+        object.ySortOffset = gameObject.#ySortOffset;
         object.body = gameObject.#body?.clone();
 
         if (gameObject.collision) {
@@ -554,6 +646,9 @@ export class BrioObject2D implements VisualSlotOwner {
         return {
             sprite: this.#sprite,
             material: this.#material,
+            tint: this.#tint,
+            blendMode: this.#blendMode,
+            ySortOffset: this.#ySortOffset,
             flipX: flip.x,
             flipY: flip.y,
             parent: this.transform.parent,
@@ -572,6 +667,9 @@ export class BrioObject2D implements VisualSlotOwner {
     public restoreState(state: BrioObject2DState): void {
         if (this.#sprite !== state.sprite) this.sprite = state.sprite;
         this.material = state.material ?? "";
+        this.tint = state.tint ?? "";
+        this.blendMode = state.blendMode ?? "normal";
+        this.ySortOffset = state.ySortOffset ?? 0;
         const flip = this.transform.flip;
         if (flip.x !== state.flipX || flip.y !== state.flipY) {
             this.transform.flip = { x: state.flipX, y: state.flipY };

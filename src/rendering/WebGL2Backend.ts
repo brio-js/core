@@ -1273,7 +1273,7 @@ export class WebGL2Backend implements RenderBackend {
      * @param pass Viewport, clear color, camera matrix and parameters of the pass
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
-        this.#beginPassCore(pass.viewport, pass.clearColor, pass.target);
+        this.#beginPassCore(pass.viewport, pass.clearColor, pass.target, pass.keepColor);
         this.setPassParameters(pass.parameters);
         this.#passData.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#viewProjPending = false;
@@ -1676,6 +1676,7 @@ export class WebGL2Backend implements RenderBackend {
         viewport: ViewportRect,
         clearColor: string | undefined,
         renderTarget?: BrioRenderTarget,
+        keepColor?: boolean,
     ): void {
         // A run never ended (an exception mid-frame) left the 2D state behind
         if (this.#spriteRunOpen) this.#abandonSprites();
@@ -1724,10 +1725,11 @@ export class WebGL2Backend implements RenderBackend {
         this.#glY = glY;
         this.#shadowReady = false;
 
+        const keep = keepColor === true && !renderTarget;
         if (!target && !renderTarget && this.#canvasStale) {
             // The union composite of present() also copies the space between viewports: keep it transparent
             this.#canvasStale = false;
-            if (this.#px > 0 || this.#py > 0 || this.#pw < w || this.#ph < h) {
+            if (keep || this.#px > 0 || this.#py > 0 || this.#pw < w || this.#ph < h) {
                 gl.scissor(0, 0, w, h);
                 gl.clearColor(0, 0, 0, 0);
                 gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1737,7 +1739,9 @@ export class WebGL2Backend implements RenderBackend {
         gl.scissor(this.#px, glY, this.#pw, this.#ph);
 
         // Without an opaque clear color the 2D content under the viewport is erased, like Canvas2DBackend
-        if (clearColor) {
+        if (keep) {
+            this.#clearOn2D = false;
+        } else if (clearColor) {
             const clear = this.#clearValue;
             const linear = renderTarget !== undefined;
             this.#clearOn2D = !this.#colors.clearValue(clear, clearColor, linear);
@@ -1749,7 +1753,7 @@ export class WebGL2Backend implements RenderBackend {
         }
         this.#setDepthMask(true);
         if (offscreen?.drawAll) gl.drawBuffers(offscreen.drawAll);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clear(keep ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         if (offscreen?.drawAll && offscreen.drawFirst) {
             // Extra attachments hold data, not color: they start each pass at zero. Built-in programs write one
             // output, and attachments a program does not write are undefined, so only the first stays enabled

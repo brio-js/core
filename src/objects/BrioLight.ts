@@ -1,4 +1,5 @@
 import { BrioVec3, Vec3, Vector3 } from "../math/index";
+import type { BrioObject3D } from "./BrioObject3D";
 import { CSSColor } from "../tools/base_types";
 
 /**
@@ -79,6 +80,10 @@ function resolveShadowOptions(options: BrioShadowOptions = {}): Required<BrioSha
     };
 }
 
+/** Position and direction of the light being placed, in the space of its object and in the world. */
+const local = new Float32Array(6);
+const next = new Float32Array(6);
+
 /**
  * Light source (`BrioLight`) registered in a `BrioGame` or `BrioScene` (`game.addLight()`, `scene.addLight()`,
  * or returned from `load()`), consumed by every 3D pass of that content through `RenderBackend.setLights()`.
@@ -115,6 +120,9 @@ export class BrioLight {
     #intensity: number = 0;
     #enabled: boolean;
     #version: number = 0;
+    #parent: BrioObject3D | undefined;
+    /** World position and direction of a light that belongs to an object, from the last `syncWorld()`. */
+    #world: Float32Array | undefined;
 
     /**
      * Creates a new `BrioLight`.
@@ -196,7 +204,7 @@ export class BrioLight {
 
     /**
      * Direction the rays of a `"directional"` light travel, or the axis a `"spot"` points along (need not be
-     * normalized).
+     * normalized). It turns with the object the light belongs to, if any.
      */
     public get direction(): BrioVec3 {
         return this.#direction;
@@ -217,7 +225,8 @@ export class BrioLight {
     }
 
     /**
-     * World position of a `"point"` or `"spot"` light. Moving it (`light.position.x += 1`) updates the lighting.
+     * Position of a `"point"` or `"spot"` light: in the world, or from the object it belongs to. Moving it
+     * (`light.position.x += 1`) updates the lighting.
      *
      * @example
      * ```ts
@@ -312,6 +321,97 @@ export class BrioLight {
      */
     public get version(): number {
         return this.#version;
+    }
+
+    /** Object the light belongs to (see `BrioObject3D.addLight()`), or `undefined` for a light placed in the world. */
+    public get parent(): BrioObject3D | undefined {
+        return this.#parent;
+    }
+
+    /**
+     * Called by `BrioObject3D.addLight()` and `removeLight()`.
+     *
+     * @internal
+     */
+    public setParent(parent: BrioObject3D | undefined): void {
+        this.#parent = parent;
+        this.#world = parent && new Float32Array(6);
+        this.#version++;
+    }
+
+    /**
+     * Follows the object the light belongs to: bumps `version` when its place in the world has changed since the last
+     * call. Does nothing for a light without one.
+     *
+     * @internal
+     */
+    public syncWorld(): void {
+        const world = this.#world;
+        if (!this.#parent || !world) return;
+        const m = this.#parent.transform.frameWorldMatrix;
+        this.#position.writeTo(local, 0);
+        this.#direction.writeTo(local, 3);
+        let changed = false;
+        for (let axis = 0; axis < 3; axis++) {
+            next[axis] =
+                m[axis] * local[0] + m[4 + axis] * local[1] + m[8 + axis] * local[2] + m[12 + axis];
+            next[3 + axis] = m[axis] * local[3] + m[4 + axis] * local[4] + m[8 + axis] * local[5];
+        }
+        for (let i = 0; i < 6; i++) {
+            if (world[i] === next[i]) continue;
+            world[i] = next[i];
+            changed = true;
+        }
+        if (changed) this.#version++;
+    }
+
+    /**
+     * Writes the position in the world into `out`, as of the last `syncWorld()`.
+     *
+     * @internal
+     */
+    public writeWorldPosition(out: Float32Array, offset: number): void {
+        const world = this.#world;
+        if (!world) return this.#position.writeTo(out, offset);
+        for (let i = 0; i < 3; i++) out[offset + i] = world[i];
+    }
+
+    /**
+     * Writes the direction in the world into `out` (not normalized), as of the last `syncWorld()`.
+     *
+     * @internal
+     */
+    public writeWorldDirection(out: Float32Array, offset: number): void {
+        const world = this.#world;
+        if (!world) return this.#direction.writeTo(out, offset);
+        for (let i = 0; i < 3; i++) out[offset + i] = world[3 + i];
+    }
+
+    /**
+     * Copies the light with all its settings. The copy belongs to no object.
+     *
+     * @param name Name of the copy
+     * @returns The new light
+     * @example
+     * ```ts
+     * const left = right.clone("light_left");
+     * ```
+     */
+    public clone(name: string = this.#name): BrioLight {
+        return new BrioLight(name, this.#type, {
+            color: this.#color,
+            groundColor: this.#groundColor,
+            intensity: this.#intensity,
+            direction: this.#direction,
+            position: this.#position,
+            range: this.#range,
+            decay: this.#decay,
+            angle: this.#angle,
+            penumbra: this.#penumbra,
+            castShadow: this.#castShadow,
+            shadow: { ...this.#shadow },
+            enabled: this.#enabled,
+        });
     }
 
     /**
