@@ -64,11 +64,11 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-10 snapshot with name table | Format v3 exists; restore after reload done through the save name table (C-05) | C-05 |
 | WP-11 contract v2 | Open | R-01 |
 | WP-12 culling | Sphere culling done; layer masks open | R-10 |
-| WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
+| WP-13 mesh and texture v2 | `filter`, `wrap`, vertex colors, mutable meshes, capsule and torus; the rest of the textures, tangents and a second UV set open | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
-| WP-17 standard material | Maps, alpha modes and glTF materials done; vertex colors, vertex tangents and toon open | R-03 |
+| WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`joints` and `weights` only)
+#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2`, `morphTargets` and the texture options open)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -297,7 +297,16 @@ P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
 Accept: as in WP-13.
 
-#### R-03 Standard material maps and alpha blending `[~]` (vertex colors, vertex tangents and toon open)
+Done after v0.7.0: `colors`, `markAttributeDirty()`, `computeNormals()`, `createCapsule()`, `createTorus()` and `COLOR_0`
+(`joints` and `weights` came with A-03). Decisions:
+- `mesh.version` alone would make a second backend, or a mesh that was off screen, upload everything. The mesh remembers its
+  last 8 changes, so each GPU copy asks for the range that it missed.
+- The number of vertices and the triangles are fixed: another count needs other buffers, which is another mesh.
+- Colliders do not follow a mesh that changes: a collision mesh sorts its triangles once.
+- The capsule and the torus are written here from their formulas, on one lattice function, and not adapted from three.js.
+- `boundingSphere` stays inside the compositor, which measures it again when positions change.
+
+#### R-03 Standard material maps and alpha blending `[~]` (vertex tangents and toon open)
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -308,8 +317,8 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
 
-Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0` and `TANGENT` wait for the
-vertex attributes of R-02, and `"toon"` is open. Decisions:
+Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0`
+came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02, and `"toon"` is open. Decisions:
 - One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
   would make sixteen programs of each material program.
 - Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image

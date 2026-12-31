@@ -74,6 +74,7 @@ import {
     WebGPUPipelines,
     type PassTarget,
     type ShaderVariant,
+    COLOR_SLOT,
 } from "./webgpu/WebGPUPipelines";
 import {
     COLOR_FORMATS,
@@ -1316,6 +1317,7 @@ export class WebGPUBackend implements RenderBackend {
                     pass.setVertexBuffer(5, mesh.joints);
                     pass.setVertexBuffer(6, mesh.weights);
                 }
+                if (shaded && mesh.colors) pass.setVertexBuffer(COLOR_SLOT, mesh.colors);
                 pass.setIndexBuffer(indices, mesh.indexFormat);
             }
             if (command.skinned && !bones) {

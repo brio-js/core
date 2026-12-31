@@ -294,6 +294,10 @@ _Avoid_: BackgroundSprite, GridMap, Level (for the map itself)
 A 3D geometric surface composed of vertices, normals, UV coordinates, and indices ready to be rendered on a `BrioObject3D`.
 _Avoid_: Geometry, Shape3D
 
+**Vertex Color (`mesh.colors`)**:
+A color for each vertex of a mesh, blended across its triangles and multiplied with the color of the material.
+_Avoid_: Vertex Paint, Instance Tint (one color for a whole instance)
+
 **Material (`BrioMaterial`)**:
 The surface appearance definition of a 3D mesh, specifying color, textures, shading mode, and opacity.
 _Avoid_: Skin, ShaderConfig

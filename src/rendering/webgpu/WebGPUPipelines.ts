@@ -2,7 +2,12 @@ import type { BrioShader, BrioShaderError } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { type CompilerWatch, compilerErrors, createModule, describeErrors } from "./CompilerWatch";
 import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
-import { FEATURE_DETAIL_MAPS, FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
+import {
+    FEATURE_DETAIL_MAPS,
+    FEATURE_KEY_SPAN,
+    FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
+} from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
 import {
     buildWgslSources,
@@ -72,6 +77,12 @@ const VERTEX_LAYOUT: readonly GPUVertexBufferLayout[] = [
     { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: "float32x3" }] },
     { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }] },
 ];
+/** Vertex buffer slot of the colors of a mesh. @internal */
+export const COLOR_SLOT = 7;
+const COLOR_LAYOUT: GPUVertexBufferLayout = {
+    arrayStride: 16,
+    attributes: [{ shaderLocation: 14, offset: 0, format: "float32x4" }],
+};
 const WORLD_ATTRIBUTES: readonly GPUVertexAttribute[] = [
     { shaderLocation: 3, offset: 0, format: "float32x4" },
     { shaderLocation: 4, offset: 16, format: "float32x4" },
@@ -330,6 +341,10 @@ export class WebGPUPipelines {
         if (variant.features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
         else if (skinned) buffers.push(null);
         if (skinned) buffers.push(...SKIN_LAYOUTS);
+        if (variant.features & FEATURE_VERTEX_COLORS) {
+            while (buffers.length < COLOR_SLOT) buffers.push(null);
+            buffers.push(COLOR_LAYOUT);
+        }
         device.pushErrorScope("validation");
         const pipeline = device.createRenderPipeline({
             layout: this.#layoutOf(variant.features),

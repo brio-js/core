@@ -89,6 +89,19 @@ export interface CompositorSource {
     readonly sectors?: BrioSectors;
 }
 
+/** Bounds of a mesh without vertices, which is never culled. */
+const NO_BOUNDS: Readonly<MeshBounds> = {
+    x: 0,
+    y: 0,
+    z: 0,
+    radius: -1,
+    minX: 0,
+    minY: 0,
+    minZ: 0,
+    maxX: 0,
+    maxY: 0,
+    maxZ: 0,
+};
 const NO_CAMERAS: readonly BrioCamera3D[] = [];
 
 /** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
@@ -425,7 +438,8 @@ export class BrioCompositor {
     /** Debug options of the frame being rendered. */
     #debug: CompositorDebugOptions | undefined;
     /** Bounding spheres of meshes, computed once per mesh (positions are treated as immutable). */
-    readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds>();
+    readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds & { version: number }>();
+    readonly #changedRange = { start: 0, end: 0 };
     /**
      * World-space sphere `(x, y, z, radius)` of the culling, shadow box and cell tests. A typed array: the numbers of
      * an object or of a return value may be boxed, once per object and frame.
@@ -2465,12 +2479,17 @@ export class BrioCompositor {
         return true;
     }
 
-    /** Local bounding sphere of `mesh`, measured on its first use. */
+    /** Local bounding sphere of `mesh`, measured on its first use and when its vertices changed. */
     #localBounds(mesh: BrioMesh): MeshBounds {
         let bounds = this.#meshBounds.get(mesh);
         if (!bounds) {
-            bounds = BrioCompositor.#computeMeshBounds(mesh);
+            bounds = { ...NO_BOUNDS, version: mesh.version };
             this.#meshBounds.set(mesh, bounds);
+            BrioCompositor.#measureMesh(mesh, bounds);
+        } else if (bounds.version !== mesh.version) {
+            const moved = mesh.changedSince("positions", bounds.version, this.#changedRange);
+            bounds.version = mesh.version;
+            if (moved) BrioCompositor.#measureMesh(mesh, bounds);
         }
         return bounds;
     }
@@ -2482,23 +2501,10 @@ export class BrioCompositor {
             : this.#localBounds(mesh);
     }
 
-    /** Bounding sphere around the box center of `mesh` (`radius < 0` for meshes without vertices: never culled). */
-    static #computeMeshBounds(mesh: BrioMesh): MeshBounds {
+    /** Measures the box of `mesh` and the sphere around its center into `out`. */
+    static #measureMesh(mesh: BrioMesh, out: MeshBounds): void {
         const p = mesh.positions;
-        if (p.length < 3) {
-            return {
-                x: 0,
-                y: 0,
-                z: 0,
-                radius: -1,
-                minX: 0,
-                minY: 0,
-                minZ: 0,
-                maxX: 0,
-                maxY: 0,
-                maxZ: 0,
-            };
-        }
+        if (p.length < 3) return;
         let minX = Infinity;
         let minY = Infinity;
         let minZ = Infinity;
@@ -2524,6 +2530,15 @@ export class BrioCompositor {
             const d2 = dx * dx + dy * dy + dz * dz;
             if (d2 > r2) r2 = d2;
         }
-        return { x, y, z, radius: Math.sqrt(r2), minX, minY, minZ, maxX, maxY, maxZ };
+        out.x = x;
+        out.y = y;
+        out.z = z;
+        out.radius = Math.sqrt(r2);
+        out.minX = minX;
+        out.minY = minY;
+        out.minZ = minZ;
+        out.maxX = maxX;
+        out.maxY = maxY;
+        out.maxZ = maxZ;
     }
 }

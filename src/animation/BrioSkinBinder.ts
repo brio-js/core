@@ -111,7 +111,7 @@ function withInfluences(
         mesh.indices,
         joints,
         weights,
-    );
+    ).setColors(mesh.colors);
 }
 
 /**

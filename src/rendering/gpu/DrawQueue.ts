@@ -9,6 +9,7 @@ import {
     FEATURE_PARTICLES,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
     materialFeatures,
 } from "./MaterialFeatures";
 import { packStateKey, RenderList, type RenderItem } from "./RenderList";
@@ -171,6 +172,7 @@ export class DrawQueue {
         item.features = materialFeatures(material, this.#source.mapFeatures(material));
         item.skinBase = this.#skinBase(mesh, skin);
         if (item.skinBase >= 0) item.features |= FEATURE_SKINNED;
+        if (mesh.colors && !material.wireframe) item.features |= FEATURE_VERTEX_COLORS;
         // Without instancing the list keeps its former order (state, then front-to-back across meshes). A set of
         // instances (key 0) sorts ahead of the single items of its state, so it never splits their runs
         item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;

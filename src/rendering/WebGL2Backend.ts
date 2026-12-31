@@ -1,6 +1,6 @@
 import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioMaterial } from "../assets/BrioMaterial";
-import { BrioMesh } from "../assets/BrioMesh";
+import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
 import { ViewportRect } from "../core/BrioViewport";
@@ -54,6 +54,7 @@ import {
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
 } from "./gpu/MaterialFeatures";
 import {
@@ -160,6 +161,8 @@ const ATTR_WEIGHTS = 12;
  * for an instanced one.
  */
 const ATTR_SKIN_BASE = 13;
+/** Vertex attribute location of the color of a vertex. */
+const ATTR_COLOR = 14;
 /** Instance buffer layout (`INSTANCE_FLOATS` per instance): world matrix (16), then normal matrix (9). */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
 
@@ -197,6 +200,10 @@ export function buildShaderSources(
         vertexDefines.push("#define USE_INSTANCING");
         // The fragment stage multiplies the per-instance color
         defines.push("#define USE_INSTANCING");
+    }
+    if (features & FEATURE_VERTEX_COLORS) {
+        vertexDefines.push("#define USE_VERTEX_COLORS");
+        defines.push("#define USE_VERTEX_COLORS");
     }
     if (hooks?.vertex) {
         vertexDefines.push("#define USE_VERTEX_HOOK");
@@ -351,6 +358,10 @@ out float vAdditive;
 uniform mat4 uWorld;
 uniform mat3 uNormalMatrix;
 #endif
+#ifdef USE_VERTEX_COLORS
+layout(location = ${ATTR_COLOR}) in vec4 aColor;
+out vec4 vColor;
+#endif
 out vec3 vNormal;
 out vec3 vWorldPosition;
 out vec2 vUv;
@@ -412,6 +423,9 @@ void main() {
     vWorldPosition = worldPosition.xyz;
     vNormal = uNormalMatrix * normal;
     vUv = aUv;
+#ifdef USE_VERTEX_COLORS
+    vColor = aColor;
+#endif
 #ifdef USE_INSTANCING
     vInstanceColor = aInstanceColor;
 #endif
@@ -430,6 +444,9 @@ in vec3 vInstanceColor;
 in vec4 vParticle;
 in float vAdditive;
 #endif
+#endif
+#ifdef USE_VERTEX_COLORS
+in vec4 vColor;
 #endif
 uniform vec4 uColor;
 uniform sampler2D uMap;
@@ -645,6 +662,9 @@ void main() {
     // White (the constant attribute) unless a BrioInstancedMesh gives its instances colors
     base.rgb *= vInstanceColor;
 #endif
+#ifdef USE_VERTEX_COLORS
+    base *= vColor;
+#endif
 #ifdef USE_PARTICLES
     base *= vParticle;
 #endif
@@ -787,8 +807,19 @@ function removeItem<T>(list: T[], item: T): void {
     list.pop();
 }
 
+/** Arrays of a mesh that can change after the upload, by attribute location. */
+const MUTABLE_ATTRIBUTES: Readonly<Record<number, BrioMeshAttribute | undefined>> = {
+    [ATTR_POSITION]: "positions",
+    [ATTR_NORMAL]: "normals",
+    [ATTR_UV]: "uvs",
+    [ATTR_COLOR]: "colors",
+};
+
 /** GPU-resident buffers of one `BrioMesh`, uploaded once and reused every frame. */
 interface GpuGeometry {
+    /** `mesh.version` and `mesh.layoutVersion` the buffers hold. */
+    version: number;
+    layoutVersion: number;
     vao: WebGLVertexArrayObject;
     buffers: WebGLBuffer[];
     /** Vertex attributes the mesh supplies (location, components, buffer), replayed by the instanced vertex array. */
@@ -1121,6 +1152,7 @@ export class WebGL2Backend implements RenderBackend {
     /** Contents of the `BrioPass` buffer on the GPU: a pass with the same camera and values skips the upload. */
     readonly #passUploaded = new Float32Array(PASS_FLOATS);
     /** `BrioShader.version` each custom shader's cached programs were built from. */
+    readonly #changedRange = { start: 0, end: 0 };
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
@@ -2141,6 +2173,7 @@ export class WebGL2Backend implements RenderBackend {
         for (const vao of vaos) {
             removeItem(this.#ownedVaos, vao);
             if (gl && !this.#contextLost) gl.deleteVertexArray(vao);
+            if (this.#currentVao === vao) this.#currentVao = null;
         }
     }
 
@@ -2856,7 +2889,35 @@ export class WebGL2Backend implements RenderBackend {
     #geometryFor(gl: WebGL2RenderingContext, mesh: BrioMesh): GpuGeometry {
         // The upload lives in its own method: its closure captures `gl`, which makes V8 allocate a context on every
         // call of the function that holds it, cache hits included
-        return this.#geometries.get(mesh) ?? this.#uploadGeometry(gl, mesh);
+        const geometry = this.#geometries.get(mesh);
+        if (!geometry) return this.#uploadGeometry(gl, mesh);
+        if (geometry.version !== mesh.version) return this.#refreshGeometry(gl, mesh, geometry);
+        return geometry;
+    }
+
+    /** Writes the vertices of `mesh` that changed since the buffers were filled (`mesh.markAttributeDirty()`). */
+    #refreshGeometry(
+        gl: WebGL2RenderingContext,
+        mesh: BrioMesh,
+        geometry: GpuGeometry,
+    ): GpuGeometry {
+        if (geometry.layoutVersion !== mesh.layoutVersion) {
+            this.releaseMesh(mesh);
+            return this.#uploadGeometry(gl, mesh);
+        }
+        const range = this.#changedRange;
+        for (const { location, size, buffer } of geometry.layout) {
+            const attribute = MUTABLE_ATTRIBUTES[location];
+            if (!attribute || !mesh.changedSince(attribute, geometry.version, range)) continue;
+            const data = mesh[attribute];
+            if (!data) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            const { start, end } = range;
+            const length = (end - start) * size;
+            gl.bufferSubData(gl.ARRAY_BUFFER, start * size * 4, data, start * size, length);
+        }
+        geometry.version = mesh.version;
+        return geometry;
     }
 
     /** Uploads the buffers and VAO of `mesh` and caches them (first draw of the mesh). */
@@ -2885,6 +2946,7 @@ export class WebGL2Backend implements RenderBackend {
         upload(ATTR_POSITION, mesh.positions, 3);
         upload(ATTR_NORMAL, mesh.normals, 3);
         upload(ATTR_UV, mesh.uvs, 2);
+        if (mesh.colors) upload(ATTR_COLOR, mesh.colors, 4);
         if (mesh.joints && mesh.weights) {
             upload(ATTR_JOINTS, mesh.joints, 4, gl.UNSIGNED_SHORT);
             upload(ATTR_WEIGHTS, mesh.weights, 4);
@@ -2897,6 +2959,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#ownedBuffers.push(...buffers);
 
         const geometry: GpuGeometry = {
+            version: mesh.version,
+            layoutVersion: mesh.layoutVersion,
             vao,
             buffers,
             layout,
@@ -2966,7 +3030,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#bindVao(gl, vao);
         for (const attribute of geometry.layout) {
             // Lines need the position and, for a skinned mesh, what bends it
-            if (attribute.location === ATTR_NORMAL || attribute.location === ATTR_UV) continue;
+            const { location } = attribute;
+            if (location === ATTR_NORMAL || location === ATTR_UV || location === ATTR_COLOR)
+                continue;
             gl.bindBuffer(gl.ARRAY_BUFFER, attribute.buffer);
             gl.enableVertexAttribArray(attribute.location);
             gl.vertexAttribPointer(attribute.location, attribute.size, attribute.type, false, 0, 0);

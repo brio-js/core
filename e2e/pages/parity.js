@@ -750,6 +750,92 @@ const scaledLayers = {
     },
 };
 
+/** The color of a rainbow at `turn`, as linear RGBA. */
+function rainbow(turn, alpha = 1) {
+    return [0, 1, 2].map((c) => 0.5 + 0.5 * Math.cos((turn + c / 3) * Math.PI * 2)).concat(alpha);
+}
+
+/** `mesh` with a color per vertex: `colorOf(x, y, z)` as linear RGBA. */
+function painted(mesh, colorOf) {
+    const p = mesh.positions;
+    const colors = [];
+    for (let i = 0; i < p.length; i += 3) colors.push(...colorOf(p[i], p[i + 1], p[i + 2]));
+    return mesh.setColors(new Float32Array(colors));
+}
+
+/** Meshes with a color per vertex: opaque, translucent, merged into one draw, tinted by instance and as wireframe. */
+const vertexColors = {
+    preload: () => [
+        painted(B.BrioMesh.createTorus("mesh_ring", 0.8, 0.3), (x, _, z) =>
+            rainbow(Math.atan2(z, x) / (Math.PI * 2)),
+        ),
+        painted(B.BrioMesh.createCapsule("mesh_capsule", 0.4, 1.6), (_x, y) =>
+            rainbow(y * 0.4, 0.15 + 0.5 * (y + 0.8)),
+        ),
+        painted(B.BrioMesh.createPlane("mesh_plane", 9, 9, 12), (x, _, z) => {
+            const shade = 0.35 + 0.3 * Math.sin(x) * Math.cos(z);
+            return [shade, shade * 1.2, shade, 1];
+        }),
+        // Few lines: the two APIs draw them through other pixels
+        painted(B.BrioMesh.createBox("mesh_box", 1, 1, 1), (x) => rainbow(x)),
+        new B.BrioMaterial("mat", { color: "#ffffff", shading: "standard", roughness: 0.5 }),
+        new B.BrioMaterial("mat_clear", {
+            color: "#ffffff",
+            alphaMode: "blend",
+            opacity: 0.9,
+        }),
+        new B.BrioMaterial("mat_wire", { color: "#203040", wireframe: true }),
+        new B.BrioMaterial("mat_floor", { color: "#ffffff" }),
+    ],
+    load: () => {
+        const set = new B.BrioInstancedMesh("set", "mesh_ring", "mat", 4);
+        for (let i = 0; i < 4; i++) {
+            const ring = place(new B.BrioObject3D("ring", "mesh_ring", "mat"), i - 1.5, 1.8, -2, i);
+            set.setMatrixAt(i, new Float32Array(ring.transform.localMatrix));
+            set.setColorAt(i, ["#ffffff", "#ff8080", "#80ff80", "#8080ff"][i]);
+        }
+        return [
+            camera(),
+            ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            place(new B.BrioObject3D("ring", "mesh_ring", "mat"), -1.4, 0.5, 0, 1),
+            place(new B.BrioObject3D("ring2", "mesh_ring", "mat"), 1.6, 0.6, -0.6, 2),
+            place(new B.BrioObject3D("clear", "mesh_capsule", "mat_clear"), 0.3, 0.9, 1.2, 0.3),
+            place(new B.BrioObject3D("wire", "mesh_box", "mat_wire"), 1.8, 0.4, 2.2, 0.5),
+            set,
+        ];
+    },
+};
+
+/** Waves on a painted plane. `late`: made after the plane was drawn flat, instead of before. */
+function waves(late) {
+    const water = () => painted(B.BrioMesh.createPlane("mesh_water", 8, 8, 24), () => [1, 1, 1, 1]);
+    const raise = (mesh) => {
+        for (let v = 0; v < mesh.vertexCount; v++) {
+            const [x, , z] = mesh.positions.subarray(v * 3, v * 3 + 3);
+            const height = Math.sin(x * 1.5) * Math.cos(z) * 0.5;
+            mesh.positions[v * 3 + 1] = height;
+            mesh.colors.set([0.1, 0.4 + height * 0.5, 0.9, 1], v * 4);
+        }
+        mesh.markAttributeDirty("positions").markAttributeDirty("colors").computeNormals();
+        return mesh;
+    };
+    return {
+        preload: () => [
+            late ? water() : raise(water()),
+            new B.BrioMaterial("mat", { color: "#ffffff", shading: "standard", roughness: 0.3 }),
+        ],
+        load: () => [
+            camera(),
+            ...sunAndFill(true),
+            new B.BrioObject3D("water", "mesh_water", "mat"),
+        ],
+        then: (game) => {
+            if (late) raise(game.loadedMeshes.get("mesh_water"));
+        },
+    };
+}
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
@@ -800,6 +886,9 @@ export const scenes = {
         },
     }),
     "bare-mesh": bareMesh,
+    "vertex-colors": vertexColors,
+    waves: waves(false),
+    "waves-late": waves(true),
     instances,
     skinning,
     binding: binding(),
@@ -858,7 +947,7 @@ export async function startShader(options, backend) {
     return game;
 }
 
-/** Starts `scene` on `backend` and draws one frame; throws when the cascade ended on another backend. */
+/** Starts `scene` on `backend` and draws one frame (and another after `scene.then`); throws when the cascade ended on another backend. */
 export async function start(scene, backend) {
     const container = document.createElement("div");
     document.body.append(container);
@@ -878,6 +967,10 @@ export async function start(scene, backend) {
     const actual = game.renderBackend?.backendType;
     if (actual !== backend) throw new Error(`expected ${backend}, the game runs on ${actual}`);
     game.renderFrame();
+    if (scene.then) {
+        scene.then(game);
+        game.renderFrame();
+    }
     return game;
 }
 

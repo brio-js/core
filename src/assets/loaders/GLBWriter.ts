@@ -355,6 +355,9 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
         if (mesh.uvs.length === mesh.vertexCount * 2 && mesh.uvs.some((v) => v !== 0)) {
             attributes.TEXCOORD_0 = bin.addAccessor(mesh.uvs, "VEC2", ARRAY_BUFFER);
         }
+        if (mesh.colors) {
+            attributes.COLOR_0 = bin.addAccessor(mesh.colors, "VEC4", ARRAY_BUFFER);
+        }
         if (mesh.joints && mesh.weights && isSkinned.has(index)) {
             attributes.JOINTS_0 = bin.addAccessor(mesh.joints, "VEC4", ARRAY_BUFFER);
             attributes.WEIGHTS_0 = bin.addAccessor(mesh.weights, "VEC4", ARRAY_BUFFER);

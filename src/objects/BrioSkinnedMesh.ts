@@ -4,7 +4,10 @@ import type { SubmittedSkin } from "../rendering/gpu/RenderSubmission";
 import { BrioObject3D } from "./BrioObject3D";
 
 /** Joint-space sphere (center, radius) around the vertices each joint moves, per mesh and skin. */
-const jointSpheres = new WeakMap<BrioMesh, WeakMap<BrioSkin, Float32Array>>();
+const jointSpheres = new WeakMap<
+    BrioMesh,
+    { version: number; bySkin: WeakMap<BrioSkin, Float32Array> }
+>();
 
 /**
  * Bounds of a mesh relative to its object: a sphere (center and radius; `radius < 0` when it has no vertices, so it
@@ -57,6 +60,7 @@ export class BrioSkinnedMesh extends BrioObject3D {
     };
     #boundsVersion: number = -1;
     #boundsMesh: BrioMesh | undefined;
+    #boundsMeshVersion: number = -1;
 
     /**
      * Creates a skinned mesh.
@@ -129,10 +133,17 @@ export class BrioSkinnedMesh extends BrioObject3D {
     public posedBounds(mesh: BrioMesh): MeshBounds {
         const pose = this.#pose;
         const out = this.#bounds;
-        if (this.#boundsVersion === pose.version && this.#boundsMesh === mesh) return out;
+        if (
+            this.#boundsVersion === pose.version &&
+            this.#boundsMesh === mesh &&
+            this.#boundsMeshVersion === mesh.version
+        ) {
+            return out;
+        }
         pose.updateWorld();
         this.#boundsVersion = pose.version;
         this.#boundsMesh = mesh;
+        this.#boundsMeshVersion = mesh.version;
         const spheres = jointSpheresOf(mesh, this.#skin);
         const joints = this.#skin.joints;
         const w = pose.world;
@@ -182,10 +193,14 @@ export class BrioSkinnedMesh extends BrioObject3D {
     }
 }
 
-/** Spheres of a mesh and skin, measured once: the box center of the vertices of each joint, in joint space. */
+/** Spheres of a mesh and skin, measured again when the mesh changed: the box center of the vertices of each joint, in joint space. */
 function jointSpheresOf(mesh: BrioMesh, skin: BrioSkin): Float32Array {
-    let bySkin = jointSpheres.get(mesh);
-    if (!bySkin) jointSpheres.set(mesh, (bySkin = new WeakMap()));
+    let measured = jointSpheres.get(mesh);
+    if (measured?.version !== mesh.version) {
+        measured = { version: mesh.version, bySkin: new WeakMap() };
+        jointSpheres.set(mesh, measured);
+    }
+    const { bySkin } = measured;
     let spheres = bySkin.get(skin);
     if (spheres) return spheres;
     const count = skin.jointCount;

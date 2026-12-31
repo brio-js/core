@@ -17,11 +17,18 @@ While the major version is `0`, minor releases may include breaking changes.
 - `shader.onCompile(listener)` (R-04): tells whether a `BrioShader` compiled, with the hook and the line of each error, on
   WebGL2 and WebGPU.
 - Example `3d-shader-lab`: a shader editor for GLSL and WGSL.
+- **Vertex colors** (R-03): `mesh.setColors()` gives each vertex a color that multiplies the material, and glTF models bring
+  theirs (`COLOR_0`), which `model.toGLB()` writes too. WebGPU and WebGL2; `Canvas2DBackend` ignores them.
+- **Meshes that change** (R-02): after writing into `positions`, `normals`, `uvs` or `colors`, call
+  `mesh.markAttributeDirty(attribute, start, count)`, and the next draw shows it. `mesh.computeNormals()` makes the normals
+  again. For water, cloth and deformed ground.
+- `BrioMesh.createCapsule()` and `BrioMesh.createTorus()` (R-02).
 
 ### Changed
 
+- glTF models with vertex colors now show them. A model that was made for an engine that ignores them can look darker: call
+  `mesh.setColors(undefined)` on its meshes.
 - A `BrioShader` whose new source does not compile keeps drawing with the last one that did, instead of the built-in shader.
-
 - Restoring a checkpoint and `restart()` undo changes to lights, and remove the lights added since, as they do with
   objects. Lights kept their current state before. Return the lights of a level from `load()` to keep them on restart.
 

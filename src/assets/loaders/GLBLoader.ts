@@ -131,6 +131,7 @@ interface GLTFPrimitive extends GLTFExtensible {
         TEXCOORD_0?: number;
         JOINTS_0?: number;
         WEIGHTS_0?: number;
+        COLOR_0?: number;
         JOINTS_1?: number;
     };
     indices?: number;
@@ -953,6 +954,8 @@ interface DecodedPrimitive {
     /** Skinning influences, four per vertex. */
     joints?: Uint16Array;
     weights?: Float32Array;
+    /** Linear RGBA per vertex. */
+    colors?: Float32Array;
 }
 
 /** A scene node found by `collectSceneNodes`, with the data the mesh pass needs beside the public node. */
@@ -1120,6 +1123,30 @@ function readInfluences(
     }
     normalizeInfluences(joints, weights);
     return { joints, weights };
+}
+
+/**
+ * Vertex colors of a primitive as linear RGBA, or `undefined` when it has none or they do not match its vertices.
+ *
+ * @param opaque Whether the material is opaque: glTF then ignores the alpha
+ */
+function readColors(
+    doc: GLTFDocument,
+    buffers: GLTFBinaryBuffers,
+    attrs: GLTFPrimitive["attributes"],
+    numVertices: number,
+    opaque: boolean,
+): Float32Array | undefined {
+    if (attrs.COLOR_0 === undefined) return undefined;
+    const source = extractGLTFAccessorAsFloat(doc, buffers, attrs.COLOR_0);
+    const size = source.length / numVertices;
+    if (size !== 3 && size !== 4) return undefined;
+    const colors = new Float32Array(numVertices * 4);
+    for (let v = 0; v < numVertices; v++) {
+        for (let c = 0; c < 3; c++) colors[v * 4 + c] = source[v * size + c];
+        colors[v * 4 + 3] = size === 4 && !opaque ? source[v * 4 + 3] : 1;
+    }
+    return colors;
 }
 
 /** Whether `m` is the identity matrix (within float tolerance). */
@@ -1504,6 +1531,21 @@ export class GLBLoader {
                         prim.material !== undefined ? uvTransforms[prim.material] : undefined;
                     if (uvTransform) transformUVs(uvs, uvTransform);
 
+                    const material =
+                        prim.material !== undefined ? materials[prim.material] : undefined;
+                    const colors = readColors(
+                        doc,
+                        binBuffer,
+                        attrs,
+                        numVertices,
+                        material === undefined || material.alphaMode === "opaque",
+                    );
+                    if (attrs.COLOR_0 !== undefined && !colors) {
+                        warnings.push(
+                            `Primitive ${pIdx} of mesh ${mIdx}: its vertex colors do not match its vertices.`,
+                        );
+                    }
+
                     const influences = options.bake
                         ? undefined
                         : readInfluences(doc, binBuffer, attrs, numVertices);
@@ -1529,6 +1571,7 @@ export class GLBLoader {
                                 ? (materials[prim.material]?.name ?? "")
                                 : "",
                         ...(typeof influences === "object" ? influences : {}),
+                        ...(colors ? { colors } : {}),
                     });
                 }
             }
@@ -1541,7 +1584,15 @@ export class GLBLoader {
             for (let k = 1; usedNames.has(name); k++) name = `${p.name}_${k}`;
             usedNames.add(name);
             meshes.push(
-                new BrioMesh(name, p.positions, p.normals, p.uvs, p.indices, p.joints, p.weights),
+                new BrioMesh(
+                    name,
+                    p.positions,
+                    p.normals,
+                    p.uvs,
+                    p.indices,
+                    p.joints,
+                    p.weights,
+                ).setColors(p.colors),
             );
             meshMaterials.push(p.material);
             return meshes.length - 1;

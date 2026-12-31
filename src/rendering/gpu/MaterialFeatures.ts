@@ -23,8 +23,10 @@ export const FEATURE_SKINNED = 256;
 export const FEATURE_DETAIL_MAPS = 512;
 /** Instances are particles that face the camera (`SubmittedInstances.particles`). Only on unlit programs. */
 export const FEATURE_PARTICLES = 1024;
+/** The mesh has a color per vertex, which multiplies the color of the material. */
+export const FEATURE_VERTEX_COLORS = 2048;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 2048;
+export const FEATURE_KEY_SPAN = 4096;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on

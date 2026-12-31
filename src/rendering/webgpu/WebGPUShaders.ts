@@ -10,6 +10,7 @@ import {
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
+    FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
@@ -92,6 +93,9 @@ struct VertexIn {
 #ifdef USE_SKINNING
     @location(11) joints: vec4u, @location(12) weights: vec4f, @location(13) skinBase: f32,
 #endif
+#ifdef USE_VERTEX_COLORS
+    @location(14) color: vec4f,
+#endif
 };
 struct Varyings {
     @builtin(position) clip: vec4f,
@@ -103,6 +107,9 @@ struct Varyings {
 #endif
 #ifdef USE_PARTICLES
     @location(4) particle: vec4f, @location(5) additive: f32,
+#endif
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
 #endif
 };
 #ifdef USE_PARTICLES
@@ -153,6 +160,9 @@ struct Varyings {
     out.uv = in.uv;
 #ifdef USE_TINT
     out.tint = in.tint;
+#endif
+#ifdef USE_VERTEX_COLORS
+    out.color = in.color;
 #endif
     out.clip = frame.viewProj * world;
     return out;
@@ -327,6 +337,9 @@ struct FragmentIn {
 #ifdef USE_PARTICLES
     @location(4) particle: vec4f, @location(5) additive: f32,
 #endif
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
+#endif
 };
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
@@ -353,6 +366,9 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     var base = material.color;
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
+#endif
+#ifdef USE_VERTEX_COLORS
+    base *= in.color;
 #endif
 #ifdef USE_PARTICLES
     base *= in.particle;
@@ -783,6 +799,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
+    if (features & FEATURE_VERTEX_COLORS) defines.add("USE_VERTEX_COLORS");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
     if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
