@@ -50,7 +50,8 @@ Last updated: 2026-12-21 (v0.4.0).
 ## Planned next
 
 - **WebGPU on real devices**: the backend is implemented and first in the cascade; measure it on hardware GPUs and run
-  the visual tests in Firefox and Safari, which have only run on a software GPU in Chromium.
+  the visual tests in Firefox and Safari, which have only run on a software GPU in Chromium. Steps:
+  [WebGPU study, section 10.2](architecture/WEBGPU_BACKEND_STUDY.md).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
   `game.renderStats` on `develop`).
