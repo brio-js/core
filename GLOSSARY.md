@@ -277,6 +277,10 @@ _Avoid_: Pose Hook, IK Pass
 World point that the joint in the middle of a limb, a knee or an elbow, points to while the limb reaches its target.
 _Avoid_: Hint, Knee Target
 
+**Skin Binding (`BrioSkinBinder`)**:
+Choosing which bones move each vertex of a mesh, and how much. In the engine it is done by distance, for shapes made in code.
+_Avoid_: Auto-Rig, Skin Painting
+
 **Spring (`BrioSpring`)**:
 A value that follows a target like a mass on a damped spring, given by its frequency and its damping ratio.
 _Avoid_: Smoothing, Lerp

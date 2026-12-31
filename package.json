@@ -55,6 +55,11 @@
             "import": "./dist/animation/procedural.js",
             "default": "./dist/animation/procedural.js"
         },
+        "./rigging": {
+            "types": "./dist/animation/BrioSkinBinder.d.ts",
+            "import": "./dist/animation/BrioSkinBinder.js",
+            "default": "./dist/animation/BrioSkinBinder.js"
+        },
         "./package.json": "./package.json"
     },
     "files": [

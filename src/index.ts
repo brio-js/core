@@ -153,6 +153,7 @@ export type {
 export type { BrioShadowOptions } from "./objects/BrioLight";
 export type {
     BrioInstantiateOptions,
+    BrioModelRig,
     BrioModelOptions,
     ModelFormat,
     ModelBoundingBox,

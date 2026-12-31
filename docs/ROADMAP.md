@@ -72,6 +72,7 @@ Last updated: 2026-12-31 (v0.6.0).
 
 The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
+- Models saved as glTF (`model.toGLB()`), and rigs made in code (`BrioSkinBinder`).
 - Procedural animation: two-bone inverse kinematics, look-at, spring bones and `BrioSpring`.
 
 ## Done in v0.6.0

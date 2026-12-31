@@ -14,6 +14,13 @@ While the major version is `0`, minor releases may include breaking changes.
     `normal` that tilts a foot to the ground.
   - `BrioLookAt` turns a bone to a world point within `maxYaw` and `maxPitch`, with a soft start and stop.
   - `BrioSpringBones` swings a chain of bones behind the movement of the character, for hair, tails and antennas.
+- **Models written as glTF** (A-10): `await model.toGLB()` gives the bytes of a `.glb` file with the nodes, meshes, materials
+  and textures, skins, clips, lights and levels of detail of a model. Loading it gives the same data, with the events,
+  `loop` and `duration` of clips too.
+- **Rigs made in code** (A-08): `BrioModel.fromData()` takes `{ skeleton, skin, clips }`, so its instances have an animator,
+  and `BrioSkinBinder` (`@brio-js/core/rigging`) computes which bones move each vertex of a mesh, smoothly or rigidly.
+  `normalize()`, `mirror()` and `weightMesh()` edit and show the weights.
+- `BrioModel.skins`.
 - `BrioSpring` and `BrioSpring3`: a number or a point that follows a target like a mass on a damped spring. The motion is
   exact for any time step.
 - `animator.postPose()` functions also receive the seconds since their last call.

@@ -1,4 +1,5 @@
-import type { BrioGame, BrioShaderOptions, RenderBackend } from "../../src/index";
+import type { BrioGame, BrioModel, BrioShaderOptions, RenderBackend } from "../../src/index";
+import type { BrioSkinBindOptions } from "../../src/animation/BrioSkinBinder";
 import type { WebGPUBackend } from "../../src/rendering/WebGPUBackend";
 
 /** Result of `compare()` in `e2e/pages/parity.js`. */
@@ -31,6 +32,10 @@ export interface ParityPage {
     B: typeof import("../../src/index");
     WebGPUBackend: typeof WebGPUBackend;
     scenes: Record<string, ParityScene>;
+    /** A tube bound to three bones, with a texture and the clip `bend`, as a model. */
+    boundTube(name: string, options?: BrioSkinBindOptions): BrioModel;
+    /** The scene of models with a tube at the end of their clip `bend`. */
+    bentRow(models: readonly BrioModel[]): ParityScene;
     disableAntialiasing(): void;
     useCompatibilityDevice(): void;
     settle(backend: RenderBackend | undefined): Promise<void>;

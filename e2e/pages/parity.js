@@ -1,6 +1,7 @@
 // Scenes drawn through the public API by two backends in the same page, and the comparison of the two images. Served to
 // the tests of `e2e/webgpu/`, which import it inside the page.
 import * as B from "/dist/index.js";
+import { BrioSkinBinder } from "/dist/animation/BrioSkinBinder.js";
 import { WebGPUBackend } from "/dist/rendering/WebGPUBackend.js";
 
 export { B, WebGPUBackend };
@@ -327,6 +328,108 @@ const skinning = {
     },
 };
 
+/** An open tube along +Y, 3 high, whose texture coordinates go around it. */
+function tubeMesh(name) {
+    const [rings, sides] = [31, 20];
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const indices = [];
+    for (let r = 0; r < rings; r++) {
+        for (let s = 0; s <= sides; s++) {
+            const angle = (s / sides) * Math.PI * 2;
+            positions.push(Math.cos(angle) * 0.3, r / 10, Math.sin(angle) * 0.3);
+            normals.push(Math.cos(angle), 0, Math.sin(angle));
+            uvs.push(s / sides, r / (rings - 1));
+            if (r + 1 === rings || s === sides) continue;
+            const a = r * (sides + 1) + s;
+            indices.push(a, a + sides + 1, a + 1, a + 1, a + sides + 1, a + sides + 2);
+        }
+    }
+    return new B.BrioMesh(
+        name,
+        new Float32Array(positions),
+        new Float32Array(normals),
+        new Float32Array(uvs),
+        new Uint16Array(indices),
+    );
+}
+
+/** Three bones along +Y, one above the other. */
+export const chain = B.BrioSkeleton.create("chain", [
+    { name: "a" },
+    { name: "b", parent: "a", position: [0, 1, 0] },
+    { name: "c", parent: "b", position: [0, 1, 0] },
+]);
+
+/** A tube bound to `chain` with a texture and a clip that bends it, as a model made in code. */
+export function boundTube(name, options) {
+    const { mesh, skin } = BrioSkinBinder.bind(tubeMesh(`mesh_${name}`), chain, options);
+    const turn = [Math.sin(0.4), Math.cos(0.4)];
+    const bend = new B.BrioAnimationClip("bend")
+        .rotation("b", [0, 1], [0, 0, 0, 1, 0, 0, ...turn])
+        .rotation("c", [0, 1], [0, 0, 0, 1, 0, 0, ...turn]);
+    const material = new B.BrioMaterial(`mat_${name}`, {
+        shading: "lambert",
+        texture: new B.BrioTexture("art", art),
+    });
+    return B.BrioModel.fromData(name, [mesh], [material], { skeleton: chain, skin, clips: [bend] });
+}
+
+/** Instances of models with a tube, in a row, at the end of their clip. */
+export function bentRow(models) {
+    return {
+        preload: () => [
+            ...models.flatMap((m) => [...m.meshes.values(), ...m.materials.values()]),
+            B.BrioMesh.createPlane("mesh_plane", 9, 9, 2),
+            new B.BrioMaterial("mat_floor", { color: "#b8b8b8" }),
+        ],
+        load: () => [
+            camera({ position: { x: 0, y: 3, z: 8 }, target: { x: -0.4, y: 1.3, z: 0 } }),
+            ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            ...models.map((model, i) => {
+                const object = place(
+                    model.instantiate(`tube_${i}`),
+                    (i - (models.length - 1) / 2) * 2 + 0.6,
+                    0,
+                    0,
+                );
+                object.animator.play("bend", { loop: false }).update(1);
+                return object;
+            }),
+        ],
+    };
+}
+
+/** Tubes bound by distance: smooth, rigid and in one piece with the weights of its middle bone as colors. */
+function binding() {
+    const smooth = boundTube("smooth");
+    const rigid = boundTube("rigid", { mode: "rigid" });
+    const row = bentRow([smooth, rigid]);
+    return {
+        preload: () => {
+            const canvas = new OffscreenCanvas(64, 1);
+            const ctx = canvas.getContext("2d");
+            for (let i = 0; i < 64; i++) {
+                ctx.fillStyle = `rgb(${i * 4}, 60, ${255 - i * 4})`;
+                ctx.fillRect(i, 0, 1, 1);
+            }
+            const ramp = new B.BrioTexture("ramp", canvas.transferToImageBitmap());
+            ramp.wrap = "clamp";
+            return [
+                ...row.preload(),
+                BrioSkinBinder.weightMesh(smooth.primaryMesh, 1, "mesh_weights"),
+                new B.BrioMaterial("mat_weights", { shading: "unlit", texture: ramp }),
+            ];
+        },
+        load: () => [
+            ...row.load(),
+            place(new B.BrioObject3D("weights", "mesh_weights", "mat_weights"), 2.4, 0, 0),
+        ],
+    };
+}
+
 /** A tile with no normals, no UVs and an odd number of 16-bit indices, beside a complete mesh. */
 const bareMesh = {
     preload: () => [
@@ -622,6 +725,7 @@ export const scenes = {
     "bare-mesh": bareMesh,
     instances,
     skinning,
+    binding: binding(),
     levels,
     sprites,
     layers,

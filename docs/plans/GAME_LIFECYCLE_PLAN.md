@@ -685,7 +685,7 @@ Done on 2026-12-31. The builders came with A-03 and A-04; this package added `su
   translations are fitted to the lengths of the new bones.
 - The option `skeleton` of a clip checks bone names while it is built. Export to glTF is A-10.
 
-#### A-08 Skin binding `[ ]`
+#### A-08 Skin binding `[x]`
 
 P2, M. Depends on A-03, A-07. Tier: opt-in module (loaded on demand). Stone: `animation`.
 
@@ -700,6 +700,14 @@ BrioSkinBinder.normalize(skinned); BrioSkinBinder.mirror(skinned, "x");
 - State the limit in the documentation: distance weights bleed between nearby limbs. Production characters should arrive rigged; this serves simple and procedural shapes.
 
 Engine: the binder and utilities. Developer or tool: judging the result. Accept: a cylinder bound to a three-bone chain bends without collapsing in a golden test; weights always sum to one.
+
+Done on 2026-12-31: `BrioSkinBinder` in `@brio-js/core/rigging`, with the golden scene `binding` on both GPU backends.
+Decisions:
+- `bind()` returns `{ mesh, skin, milliseconds }`, since a mesh with weights is of no use without its skin.
+- `falloff` is 4 by default instead of 2: with 2 the far bones still move a vertex by several percent.
+- A bone without children goes on in the direction of the bone above, by the length of that bone or `tipLength`.
+- `weightMesh()` puts the weight in the texture coordinates, because meshes have no vertex colors.
+- `BrioModel.fromData()` takes a rig, so a bound mesh is instantiated, animated and saved like a loaded model.
 
 #### A-09 Procedural animation: inverse kinematics and springs `[x]`
 
@@ -720,13 +728,24 @@ Done on 2026-12-31: `BrioTwoBoneIK`, `BrioLookAt` and `BrioSpringBones` in `@bri
 - `postPose()` functions receive the seconds since their last call, which with `updateRate` is more than one frame.
 - Spring bones do not collide with the body. Limits per joint are only in `BrioLookAt`.
 
-#### A-10 glTF writer `[ ]`
+#### A-10 glTF writer `[x]`
 
 P2, M. Depends on A-07. Tier: opt-in module. Stone: `assets`.
 
 - `BrioModel.toGLB(model)`: nodes, meshes, materials with their textures, skins and clips. Output passes the engine's own loader and limits.
 
 Why: rigs and clips authored in the engine must be savable, and the MCP tools need an interchange format. Accept: load, write, load again gives equal data; the Khronos validator reports no error on a written file (run as a development check, not a dependency).
+
+Done on 2026-12-31: `model.toGLB()`, loaded on demand like the loaders. Checked with `gltf-validator` 2.0.0-dev.3.10, outside
+the repository, on 49 models of the benchmark site, the robot of the examples and two made in code: no errors, and equal
+data after loading. Decisions:
+- It is a method of the model instead of a static function, like `clip.toJSON()`.
+- Events, `loop` and `duration` of clips go in `extras.brio` of the animation, which the loader reads and checks.
+- Normals are written with length 1, so quantized ones change by up to 1 %.
+- Skinned meshes are written as roots, where the loader puts them, so their place in the tree of the first file is lost.
+- Images are copied from their files when those can be fetched, and otherwise stored as PNG through a canvas, which loses
+  the color of fully transparent pixels.
+- Not written: custom shaders, wireframe, and the reference of additive clips.
 
 #### A-11 2D skeletal animation `[ ]`
 

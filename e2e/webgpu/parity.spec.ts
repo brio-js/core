@@ -29,6 +29,7 @@ const SCENES = [
     "bare-mesh",
     "instances",
     "skinning",
+    "binding",
     "levels",
     "sprites",
     "layers",

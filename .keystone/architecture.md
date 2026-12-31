@@ -52,9 +52,10 @@ architecture, not of the current implementation. `docs/architecture/TARGET_ARCHI
     `BrioTileMapRenderer` (chunked tile map drawing), `contracts/RenderBackend.ts`, `gpu/RenderList.ts` (draw
     lists shared by GPU backends), lighting and color helpers.
   - `assets/`: textures, sprites, atlases, meshes, materials, models, audio, tile maps; `assets/loaders/` (GLB, glTF,
-    OBJ, `ModelLoaderLimits`).
+    OBJ, `ModelLoaderLimits`, and the GLB writer).
   - `animation/`: `BrioSpriteAnimator`, `BrioTween`, `BrioEasing`, skeletons, clips, `BrioAnimator`,
-    `BrioAnimationStateMachine`, `procedural.ts` (`@brio-js/core/procedural`: inverse kinematics, look-at, spring bones).
+    `BrioAnimationStateMachine`, `procedural.ts` (`@brio-js/core/procedural`: inverse kinematics, look-at, spring bones),
+    `BrioSkinBinder` (`@brio-js/core/rigging`).
   - `particles/`: `BrioParticleEmitter2D`.
   - `audio/`: `BrioAudioMixer` (buses, ducking, voice budget), `BrioSpatialAudio` (`game.audio`), `BrioMusicPlayer`
     (`game.music`).
