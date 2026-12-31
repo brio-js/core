@@ -43,6 +43,7 @@ import { BrioSprite3D as Sprite3D } from "./objects/BrioSprite3D";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioNineSlice as NineSlice } from "./objects/BrioNineSlice";
 import { BrioRepeatedSprite as RepeatedSprite } from "./objects/BrioRepeatedSprite";
+import { BrioLight2D as Light2D } from "./objects/BrioLight2D";
 import { BrioShape2D as Shape2D } from "./objects/BrioShape2D";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
@@ -277,6 +278,7 @@ export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSlice";
 export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
+export type { BrioLight2DBlend, BrioLight2DOptions, BrioLight2DType } from "./objects/BrioLight2D";
 export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
 export type { BrioFontOptions } from "./assets/BrioFont";
 export type { BrioBitmapFontGrid } from "./assets/BrioBitmapFont";
@@ -577,6 +579,7 @@ export {
     Text as BrioText,
     NineSlice as BrioNineSlice,
     RepeatedSprite as BrioRepeatedSprite,
+    Light2D as BrioLight2D,
     Shape2D as BrioShape2D,
     Transform2D as BrioTransform2D,
     Transform3D as BrioTransform3D,
@@ -714,6 +717,7 @@ const Brio = {
     Palette,
     NineSlice,
     RepeatedSprite,
+    Light2D,
     Shape2D,
     Transform2D,
     Transform3D,

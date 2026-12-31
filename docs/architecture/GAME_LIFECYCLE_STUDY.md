@@ -109,7 +109,7 @@ Described as: 2D sprites that move beyond frame animation and react to the playe
 | Sprites that deform | A sprite is one rectangle | Mesh sprites (a sprite drawn as a grid of vertices), per-sprite shaders with a `vertex()` hook, per-object shader parameters | Which sprites deform and how | T-01, T-05 |
 | Foliage that reacts to the player | None | Global shader parameters, an **interaction field** (a small set of world-space influence points uploaded once per frame), a `<brio/sway>` include | Register the player as an influence; tune stiffness | T-05 |
 | Independent animation per object | Clip holds playback state (D-13) | Clip and animator split; state machine shared with 3D | Clips and states | T-06 |
-| 2D lights and normal-mapped sprites | None | `BrioLight2D`, sprite normal maps | Light placement | T-04 |
+| 2D lights and normal-mapped sprites | `BrioLight2D`, sprite normal maps (T-04) | `BrioLight2D`, sprite normal maps | Light placement | T-04 |
 | Particles | None | 2D and 3D emitters, SoA, deterministic | Emitter settings | T-03 |
 | 2D mixed with 3D | Order is fixed: 2D, then 3D, then `ui` | One GPU frame where 2D layers and 3D passes interleave by layer order; billboards; sprites as textured quads in 3D space with depth | Scene composition | T-01, T-07 |
 | Pixel-perfect output | DPR scaling and `"fit"` | Integer scale mode, pixel snapping for sprites and cameras | Base resolution | Q-01 |

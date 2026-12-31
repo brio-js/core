@@ -6,6 +6,16 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **2D lights** (T-04): `BrioLight2D` is an object that lights the sprites, texts, shapes, particles, tile maps and raster
+  planes of a layer. `"point"` lights shine around their place, up to 16 per layer and view, and `"global"` ones set the
+  color of the whole layer, as for night. They add, subtract or mix (`blend`). `layerMask` and `layer.lightMask` choose
+  which layers a light reaches; `"ui"` layers take none by default. WebGPU and WebGL2; `Canvas2DBackend` draws global lights
+  only. Without lights nothing changes.
+- **Normal maps of sprites** (T-04): `sprite.normalMap`, `sheet.normalMap` and `atlas.normalMap` give an image a relief that
+  point lights show, also when the sprite is turned or mirrored.
+
 ## [0.8.0] - 2026-12-31
 
 Most code written for 0.7 needs no change; read "Changed" if a game loads glTF models with vertex colors or morph targets, or

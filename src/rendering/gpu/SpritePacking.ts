@@ -18,6 +18,8 @@ export const SPRITE_TEXTURE_SLOTS = 8;
 export const FLOATS_PER_SPRITE = 13;
 /** Added to the texture slot of additive sprites; above every slot. @internal */
 export const ADDITIVE_SLOT = 16;
+/** Added to the texture slot of sprites with a normal map, in batches with lights. @internal */
+export const NORMAL_SLOT = 32;
 
 /** Natural width of `image`, `0` while an image element has not decoded. @internal */
 export function imageWidth(image: SpriteImage): number {
@@ -44,7 +46,7 @@ export function isDynamicImage(image: SpriteImage): boolean {
  * @internal
  * @param width Width of the image in pixels
  * @param height Height of the image in pixels
- * @param slot Slot of the image in the batch
+ * @param slot Slot of the image in the batch, plus `NORMAL_SLOT` when the batch has its normal map
  */
 export function packSprite(
     data: Float32Array,

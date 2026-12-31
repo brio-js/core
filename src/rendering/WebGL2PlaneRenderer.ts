@@ -1,5 +1,6 @@
 import { MAX_RASTER_LINES, RASTER_LINE_FLOATS } from "../objects/BrioRasterPlane";
 import type { RasterPlaneDraw } from "./contracts/RenderBackend";
+import { spriteLightFloats, spriteLightsGlsl, UNLIT_SPRITES } from "./gpu/SpriteLights";
 
 const PLANE_VERTEX_SHADER = `#version 300 es
 uniform vec4 uRect;
@@ -27,6 +28,7 @@ uniform vec4 uFog;
 uniform float uUnits;
 uniform int uLines;
 uniform bool uRepeat;
+${spriteLightsGlsl("u_")}
 in highp vec2 vPos;
 out vec4 fragColor;
 void main() {
@@ -49,6 +51,7 @@ void main() {
         color = vec4(0.0);
     }
     color.rgb = mix(color.rgb, uFog.rgb * color.a, clamp(look.y, 0.0, 1.0));
+    if (u_lights[0].w >= 0.0) color.rgb = min(color.rgb * u_lightAt(uRect.xy + vPos, vec3(0.0)), color.a);
     fragColor = color * min(look.x, 1.0) * uFog.a;
 }`;
 
@@ -87,6 +90,7 @@ export class WebGL2PlaneRenderer {
     #uUnits: WebGLUniformLocation | null = null;
     #uLines: WebGLUniformLocation | null = null;
     #uRepeat: WebGLUniformLocation | null = null;
+    #uLights: WebGLUniformLocation | null = null;
     #maxTextureSize = 4096;
     /** `TEXTURE_MAX_ANISOTROPY_EXT` and the level used, `0` without the extension. */
     #anisotropy = 0;
@@ -107,6 +111,7 @@ export class WebGL2PlaneRenderer {
      * @param plane Plane to draw
      * @param canvasWidth Framebuffer width in pixels
      * @param canvasHeight Framebuffer height in pixels
+     * @param lights Block of `gpu/SpriteLights.ts`, or `undefined` for the full colors
      * @returns `false` when the program cannot be built or the image is larger than the context allows
      */
     public draw(
@@ -114,6 +119,7 @@ export class WebGL2PlaneRenderer {
         plane: Readonly<RasterPlaneDraw>,
         canvasWidth: number,
         canvasHeight: number,
+        lights: Float32Array | undefined,
     ): boolean {
         if (!this.#program && !this.#setup(gl)) return false;
         const image = plane.image;
@@ -134,6 +140,8 @@ export class WebGL2PlaneRenderer {
         gl.uniform1f(this.#uUnits, plane.unitsPerPixel);
         gl.uniform1i(this.#uLines, plane.lines);
         gl.uniform1i(this.#uRepeat, plane.repeat ? 1 : 0);
+        if (lights) gl.uniform4fv(this.#uLights, lights, 0, spriteLightFloats(lights));
+        else gl.uniform4fv(this.#uLights, UNLIT_SPRITES);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         return true;
     }
@@ -298,6 +306,7 @@ export class WebGL2PlaneRenderer {
         this.#uUnits = gl.getUniformLocation(program, "uUnits");
         this.#uLines = gl.getUniformLocation(program, "uLines");
         this.#uRepeat = gl.getUniformLocation(program, "uRepeat");
+        this.#uLights = gl.getUniformLocation(program, "u_lights");
         gl.useProgram(program);
         gl.uniform1i(gl.getUniformLocation(program, "uImage"), 0);
         gl.uniform1i(gl.getUniformLocation(program, "uTable"), 1);

@@ -712,7 +712,7 @@ must, M. Fixes D-11. Depends on WP-35. Stones: `assets`, `rendering`.
 
 Accept: a 500 by 500 map scrolls with draw cost tied to the screen, not map size; test with a Tiled fixture.
 
-#### WP-39 2D lights `[ ]`
+#### WP-39 2D lights `[x]`
 
 should, M. Depends on WP-35, WP-23. Stones: `rendering`, `objects`.
 

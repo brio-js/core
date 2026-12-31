@@ -1609,6 +1609,15 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
+     * Sets the lights of the sprites and raster planes drawn from now on.
+     *
+     * @param lights Block described in `gpu/SpriteLights.ts`, copied, or `undefined` for none
+     */
+    public setSpriteLights(lights: Float32Array | undefined): void {
+        if (this.#gl && !this.#contextLost) this.#sprites.setLights(this.#gl, lights);
+    }
+
+    /**
      * Draws a raster plane in the open run, after the sprites queued before it.
      *
      * @returns `false` when no run is open or the plane cannot be drawn on the GPU
@@ -1618,7 +1627,8 @@ export class WebGL2Backend implements RenderBackend {
         const canvas = this.#glCanvas;
         if (!this.#spriteRunOpen || !gl || !canvas) return false;
         this.#sprites.flush(gl);
-        if (!this.#planes.draw(gl, plane, canvas.width, canvas.height)) return false;
+        const lights = this.#sprites.lights;
+        if (!this.#planes.draw(gl, plane, canvas.width, canvas.height, lights)) return false;
         this.#planeDraws++;
         this.#spriteRect.includeRect(plane.x, plane.y, plane.width, plane.height);
         return true;

@@ -15,6 +15,7 @@ export type Scenario =
     | "sprites2d"
     | "mixed2d"
     | "shaded2d"
+    | "lights2d"
     | "collisions"
     | "text"
     | "tilemap"
@@ -64,7 +65,9 @@ export async function engineBytesPerFrame(
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01);
             // "shaded2d" gives them custom shaders
             const shaded = scenario === "shaded2d";
-            const mixed = scenario === "mixed2d" || shaded;
+            // "lights2d" puts moving lamps between them, and a normal map on one of the images (T-04)
+            const lamps = scenario === "lights2d";
+            const mixed = scenario === "mixed2d" || shaded || lamps;
             // Turning billboards between two 2D layers, in the pixels of a moving 2D camera (T-07)
             const props = scenario === "props3d";
             // Balls and turned capsules that roll in a valley of triangles, a capsule character and queries (P-04)
@@ -167,7 +170,9 @@ export async function engineBytesPerFrame(
                       ]
                     : [
                           new B.BrioSprite("spr", svg(16, 16)),
-                          new B.BrioSprite("spr1", svg(16, 12)),
+                          Object.assign(new B.BrioSprite("spr1", svg(16, 12)), {
+                              normalMap: lamps ? new B.BrioTexture(svg(16, 12)) : undefined,
+                          }),
                           new B.BrioSprite("spr2", svg(12, 16)),
                           sheet,
                           new B.BrioShader("shd2d", {
@@ -417,10 +422,12 @@ export async function engineBytesPerFrame(
                         const object =
                             scenario === "text" || (mixed && i % 4 === 3)
                                 ? new B.BrioText(`t${i}`, `Label ${i}`, { strokeWidth: 2 })
-                                : new B.BrioObject2D(
-                                      `o${i}`,
-                                      mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
-                                  );
+                                : lamps && i % 8 === 4
+                                  ? new B.BrioLight2D(`l${i}`, { color: "#ffb060", range: 40 })
+                                  : new B.BrioObject2D(
+                                        `o${i}`,
+                                        mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
+                                    );
                         object.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
                         // Two materials between plain sprites and texts: every sprite is a batch
                         if (mixed && i % 3 === 0) object.tint = "#ff8040";

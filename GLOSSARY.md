@@ -618,6 +618,18 @@ _Avoid_: Composite Operation
 Drawing the objects of one depth from top to bottom, by their bottom edge in the world.
 _Avoid_: Z-Index, Isometric Sort
 
+**2D Light (`BrioLight2D`)**:
+An object that lights a 2D layer: a `"point"` light shines around its place, a `"global"` one everywhere.
+_Avoid_: Lamp, Glow (a picture with additive blending), Light (`BrioLight` lights 3D objects)
+
+**Light Mask (`layer.lightMask`, `light.layerMask`)**:
+Bit flags that say which 2D layers a 2D light reaches: those that share a bit with it.
+_Avoid_: Light Group, Culling Mask (chooses what a 3D camera draws)
+
+**Normal Map (`sprite.normalMap`, `material.normalMap`)**:
+An image whose colors tell which way each point of a surface looks, so lights show a relief that is not in the shape.
+_Avoid_: Bump Map, Height Map
+
 ## Particles
 
 **Particle Emitter (`BrioParticleEmitter2D`, `BrioParticleEmitter3D`)**:

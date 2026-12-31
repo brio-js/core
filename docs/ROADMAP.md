@@ -19,6 +19,12 @@ the maintainers choose the scope of the next version. Items merged into `develop
 
 Last updated: 2026-12-31 (v0.8.0).
 
+## Done on `develop`
+
+The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- 2D lights and normal maps on sprites.
+
 ## Known issues
 
 | Area                 | Issue                                                                                                                                                                                                                                | Workaround                                                                                                                                  |

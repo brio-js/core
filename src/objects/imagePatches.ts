@@ -244,6 +244,7 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
         draw.opacity = Math.min(1, this.transform.opacity);
         draw.tint = this.tintValue;
         draw.additive = this.blendMode === "additive";
+        draw.normals = sprite.normalMap?.element;
         const v = patches.values;
         let queued = 0;
         for (let i = 0; i < patches.count; i++) {
@@ -267,6 +268,7 @@ export abstract class PatchedObject2D extends BrioObject2D implements SelfDrawn2
         }
         // The record is shared with the sprites
         draw.additive = false;
+        draw.normals = undefined;
         draw.tint = NO_TINT;
         return queued > 0 || patches.count === 0 ? queued : -1;
     }

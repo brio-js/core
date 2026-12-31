@@ -150,6 +150,11 @@ export interface SpriteDraw {
     tint?: number;
     /** Whether the sprite adds its light to what is under it instead of covering it. Not applied with a `material`. */
     additive?: boolean;
+    /**
+     * Normal map of the image, with the same layout: red to the right, green up, blue to the viewer. Only read while
+     * `setSpriteLights()` is on, and not with a `material`.
+     */
+    normals?: SpriteImage | undefined;
 }
 
 /**
@@ -388,6 +393,14 @@ export interface RenderBackend {
      * end the run and draw it through the 2D canvas
      */
     drawSprite?(sprite: Readonly<SpriteDraw>): boolean;
+
+    /**
+     * Optional (`capabilities.sprites2D`): sets the lights of the sprites and raster planes drawn from now on, in every
+     * run, until the next call. Additive sprites stay unlit. A backend without it draws 2D content with its full colors.
+     *
+     * @param lights Block described in `rendering/gpu/SpriteLights.ts` (reused by the caller), or `undefined` for none
+     */
+    setSpriteLights?(lights: Float32Array | undefined): void;
 
     /**
      * Optional (`capabilities.sprites2D`): draws a raster plane in the current run, in submission order with its

@@ -15,6 +15,7 @@ test.describe("game loop allocation budget", () => {
         ["sprites2d", 10, 200],
         ["mixed2d", 12, 200],
         ["shaded2d", 12, 200],
+        ["lights2d", 12, 200],
         ["collisions", 10, 200],
         ["text", 5, 100],
         ["tilemap", 2, 40],

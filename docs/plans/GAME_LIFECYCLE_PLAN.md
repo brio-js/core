@@ -81,7 +81,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
-| WP-39, WP-40 2D lights, particles | Particles done (T-03); 2D lights open | T-04, T-03 |
+| WP-39, WP-40 2D lights, particles | Done (T-03, T-04) | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
@@ -987,9 +987,25 @@ and the heap scenario `particles3d`. Decisions:
 - 10,000 particles take 0.1 ms of CPU to move and 0.4 ms to write, in Chromium in a cloud container.
 - Soft particles, which read the depth of the scene, are left for the package that makes that depth readable (R-04).
 
-#### T-04 2D lights `[ ]`
+#### T-04 2D lights `[x]`
 
 P2, M. Depends on T-01. Design: WP-39. Accept: as in WP-39.
+
+Done on 2026-12-31: `BrioLight2D` and `normalMap` of sprites, sheets and atlases. Tests: `tests/objects/BrioLight2D.test.ts`,
+`e2e/lights2d.spec.ts` (golden frame with normal-mapped sprites, colors of every blend, relief of turned and mirrored
+sprites, the 2D canvas) with its WebGPU twin, the parity scene and the heap scenario `lights2d`. Decisions:
+- A light is a `BrioObject2D`: it hangs from others, fades with `opacity`, and is copied, saved and destroyed as they are.
+- Lighting multiplies the sRGB colors of the canvas, the space in which 2D blends. Power falls as `(1 - d^2)^2` with the
+  distance in ranges. The angle to the light counts only on images with a normal map: flat art has no normal to use.
+- Without lights a layer has its full colors. Global lights replace that full light and add up; without one, point lights
+  only brighten. Additive sprites are light themselves, so none reaches them.
+- 16 point lights per layer and view. The block fits the uniforms that WebGL2 guarantees, so nothing is sorted per sprite
+  and batches stay whole. Beyond that the engine warns once.
+- A light is placed by the view of its own layer, so a parallax layer is lit where the lamp is seen.
+- A `"static"` layer keeps its picture and the picture is lit, unless it has normal maps, which need the live sprites.
+- The 2D canvas multiplies the layer by the global light and ignores point lights with one warning.
+- Texts, shapes, particles, tile maps and planes are lit as flat images.
+- Left out, as in WP-39: shadows through `BrioLightOccluder2D`.
 
 #### T-05 Deformable sprites and the interaction field `[ ]`
 

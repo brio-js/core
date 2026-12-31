@@ -1,3 +1,5 @@
+import { lights2D } from "../objects/BrioLight2D";
+import { MAX_SPRITE_LIGHTS, SPRITE_LIGHT_FLOATS } from "./gpu/SpriteLights";
 import { MAX_LOD_LEVELS, type BrioLOD } from "../assets/BrioLOD";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
@@ -320,6 +322,12 @@ class ChunkSink implements TileChunkSink {
     }
 }
 
+/** Canvas where the 2D canvas renderer multiplies a layer with a global light. */
+interface ShadeSurface {
+    readonly surface: HTMLCanvasElement | OffscreenCanvas;
+    readonly ctx: Context2D | null;
+}
+
 /** Whether any of `objects` is drawn with a material. */
 function hasMaterial(objects: readonly BrioObject2D[]): boolean {
     for (let i = 0; i < objects.length; i++) if (objects[i].materialId !== 0) return true;
@@ -523,6 +531,23 @@ export class BrioCompositor {
     #gpuFrame: RenderBackend | undefined;
     /** Viewport of the camera pass, in logical pixels: `wanted` until `#useCanvas()` clips to it, then `active`. */
     readonly #clip = { x: 0, y: 0, width: 0, height: 0, wanted: false, active: false };
+    /** Lights of the layers with `#lightMask` in the view being drawn, and whether there are any. */
+    readonly #lights = new Float32Array(SPRITE_LIGHT_FLOATS);
+    #hasLights: boolean = false;
+    /** `BrioLayer.lightMask` that `#lights` was made for; `0` when the view changed. */
+    #lightMask: number = 0;
+    /** Sources of the frame being rendered. */
+    #sources: readonly CompositorSource[] = [];
+    /** View and canvas matrix of a layer with lights, and the edges of the viewport in canvas pixels. */
+    readonly #lightView = new LayerView();
+    readonly #lightMatrix = new Affine2D();
+    readonly #lightArea = new Float64Array(4);
+    /** Picture of a layer, and the one that darkens it, where the 2D canvas draws global lights. */
+    #shadeLayer: ShadeSurface | undefined;
+    #shadeColor: ShadeSurface | undefined;
+    /** Whether `#warnLights()` and `#warnFull()` have reported. */
+    #warnedLights2D: boolean = false;
+    #warnedFull: boolean = false;
     /** Whether `#warnPlain()` has reported. */
     #warnedPlain: boolean = false;
     /** Canvas-pixel rectangle of the sprite run to open (the camera viewport, or the whole canvas for `ui`). */
@@ -555,6 +580,7 @@ export class BrioCompositor {
         material: undefined,
         tint: NO_TINT,
         additive: false,
+        normals: undefined,
     };
     /** View of the layer being drawn. */
     readonly #view = new LayerView();
@@ -692,6 +718,7 @@ export class BrioCompositor {
         stats.composites = 0;
         this.#spritesRefused = false;
         this.#debug = debug;
+        this.#sources = sources;
         this.#gameScale = gameScale;
         // Before any save(): a layer filter changes it inside one, and restore() brings it back
         this.#sprites.syncSmoothingState();
@@ -784,11 +811,13 @@ export class BrioCompositor {
         // visible over the active scene)
         for (let s = 0; s < sources.length; s++) {
             const layers = sources[s].layers.sortIfNeeded(compareLayerOrder);
+            this.#lightMask = 0;
             for (let l = 0; l < layers.length; l++) {
                 const layer = layers[l];
                 if (!layer.visible || layer.policy !== "ui") continue;
-                this.#drawLayer(
+                this.#drawLitLayer(
                     ctx,
+                    sources[s],
                     layer,
                     this.#screenCamera,
                     0,
@@ -883,16 +912,13 @@ export class BrioCompositor {
         clip.width = vw;
         clip.height = vh;
         clip.wanted = true;
+        this.#lightMask = 0;
 
         for (let l = from; l < to; l++) {
             const layer = layers[l];
             if (!layer.visible || layer.policy === "ui") continue;
 
-            if (layer.policy === "static") {
-                this.#renderStaticLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale);
-            } else {
-                this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
-            }
+            this.#drawLitLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale, true);
         }
 
         if (debug && (debug.showRenderBounds || debug.showCollisionBounds)) {
@@ -924,6 +950,231 @@ export class BrioCompositor {
             clip.active = false;
             ctx.restore();
         }
+    }
+
+    /** Draws one layer under the 2D lights that reach it. */
+    #drawLitLayer(
+        ctx: Context2D,
+        source: CompositorSource,
+        layer: BrioLayer,
+        camera: BrioCamera2D,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+        cull: boolean,
+    ): void {
+        const lit = this.#findLights(source, layer, camera, vx, vy, vw, vh, gameScale);
+        const lights = this.#lights;
+        const backend = this.#backend2D;
+        if (backend?.setSpriteLights) {
+            backend.setSpriteLights(lit ? lights : undefined);
+        } else if (lit) {
+            if (backend || lights[3] > 0) this.#warnLights();
+            if (!backend && (lights[0] < 1 || lights[1] < 1 || lights[2] < 1)) {
+                this.#drawShadedLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale, cull);
+                return;
+            }
+        }
+        this.#drawAnyLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale, cull);
+    }
+
+    /** Draws one layer, through its cache when it is static. */
+    #drawAnyLayer(
+        ctx: Context2D,
+        source: CompositorSource,
+        layer: BrioLayer,
+        camera: BrioCamera2D,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+        cull: boolean,
+    ): void {
+        if (layer.policy === "static") {
+            this.#renderStaticLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale);
+        } else {
+            this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, cull);
+        }
+    }
+
+    /**
+     * Fills `#lights` with what reaches `layer` in the current view. Layers with the same mask share the block, so the
+     * sprites of them all share their draw calls.
+     *
+     * @returns `false` when the layer keeps its full colors
+     */
+    #findLights(
+        source: CompositorSource,
+        layer: BrioLayer,
+        camera: BrioCamera2D,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+    ): boolean {
+        const mask = layer.lightMask;
+        if (!lights2D.any || mask === 0) return false;
+        if (this.#lightMask === mask) return this.#hasLights;
+        this.#lightMask = mask;
+        const ratio = this.#pixelRatio;
+        const block = this.#lights;
+        const area = this.#lightArea;
+        area[0] = vx * ratio;
+        area[1] = vy * ratio;
+        area[2] = (vx + vw) * ratio;
+        area[3] = (vy + vh) * ratio;
+        // Global lights that add are the light of the layer, in place of the full one
+        block.fill(this.#hasBaseLight(source, layer, mask) ? 0 : 1, 0, 3);
+        block[3] = 0;
+        const host = source.host ?? source;
+        const isUi = layer.policy === "ui";
+        for (let s = 0; s < this.#sources.length; s++) {
+            const other = this.#sources[s];
+            if ((other.host ?? other) !== host) continue;
+            const layers = other.layers.list;
+            for (let l = 0; l < layers.length; l++) {
+                const owner = layers[l];
+                const lights = owner.lights;
+                // The two kinds of layers have different views
+                if (lights.length === 0 || !owner.visible || (owner.policy === "ui") !== isUi)
+                    continue;
+                const matrix = this.#lightMatrix.set(ratio, 0, 0, ratio, 0, 0);
+                matrix.translate(vx, vy);
+                const view = resolveLayerView(this.#lightView, camera, owner, vw, vh, gameScale);
+                this.#applyLayerView(matrix, camera, view, vw, vh, gameScale);
+                if (gameScale !== 1) matrix.scale(gameScale, gameScale);
+                for (let i = 0; i < lights.length; i++) {
+                    const light = lights[i];
+                    if (!light.reaches(mask)) continue;
+                    if (light.type === "global") light.addAmbient(block);
+                    else if (!light.addPoint(block, matrix, area)) this.#warnFull(layer);
+                }
+            }
+        }
+        this.#hasLights = block[3] > 0 || block[0] !== 1 || block[1] !== 1 || block[2] !== 1;
+        return this.#hasLights;
+    }
+
+    /** Whether a global light that adds reaches the layers of `source` with `mask`. */
+    #hasBaseLight(source: CompositorSource, layer: BrioLayer, mask: number): boolean {
+        const host = source.host ?? source;
+        const isUi = layer.policy === "ui";
+        for (let s = 0; s < this.#sources.length; s++) {
+            const other = this.#sources[s];
+            if ((other.host ?? other) !== host) continue;
+            const layers = other.layers.list;
+            for (let l = 0; l < layers.length; l++) {
+                const owner = layers[l];
+                if (!owner.visible || (owner.policy === "ui") !== isUi) continue;
+                for (let i = 0; i < owner.lights.length; i++) {
+                    const light = owner.lights[i];
+                    if (light.type === "global" && light.blend === "add" && light.reaches(mask))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    #warnFull(layer: BrioLayer): void {
+        if (this.#warnedFull) return;
+        this.#warnedFull = true;
+        BrioConsole.report(
+            "warn",
+            `BrioCompositor: more than ${MAX_SPRITE_LIGHTS} point lights reach the view of layer '${layer.name}'; the last ones are left out.`,
+        );
+    }
+
+    #warnLights(): void {
+        if (this.#warnedLights2D) return;
+        this.#warnedLights2D = true;
+        BrioConsole.report(
+            "warn",
+            "BrioCompositor: the point lights of BrioLight2D need the GPU 2D renderer (WebGPU or WebGL2); on the 2D canvas only global lights are drawn.",
+        );
+    }
+
+    /**
+     * Draws a layer on the 2D canvas under the ambient color of `#lights`: on a picture of its own, whose colors are then
+     * multiplied without touching what lies under the layer.
+     */
+    #drawShadedLayer(
+        ctx: Context2D,
+        source: CompositorSource,
+        layer: BrioLayer,
+        camera: BrioCamera2D,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+        cull: boolean,
+    ): void {
+        const ratio = this.#pixelRatio;
+        const width = Math.max(1, Math.ceil(vw * ratio));
+        const height = Math.max(1, Math.ceil(vh * ratio));
+        const picture = (this.#shadeLayer = BrioCompositor.#shadeOf(
+            this.#shadeLayer,
+            width,
+            height,
+        ));
+        const shaded = (this.#shadeColor = BrioCompositor.#shadeOf(
+            this.#shadeColor,
+            width,
+            height,
+        ));
+        const pctx = picture.ctx;
+        const sctx = shaded.ctx;
+        if (!pctx || !sctx) {
+            this.#drawAnyLayer(ctx, source, layer, camera, vx, vy, vw, vh, gameScale, cull);
+            return;
+        }
+        this.#useCanvas(ctx);
+        pctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        this.#sprites.applySmoothingTo(pctx);
+        this.#drawAnyLayer(pctx, source, layer, camera, 0, 0, vw, vh, gameScale, cull);
+
+        const image = picture.surface as CanvasImageSource;
+        const channel = (value: number): number => Math.round(Math.min(1, value) * 255);
+        const [r, g, b] = this.#lights;
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.drawImage(image, 0, 0);
+        sctx.globalCompositeOperation = "multiply";
+        sctx.fillStyle = `rgb(${channel(r)}, ${channel(g)}, ${channel(b)})`;
+        sctx.fillRect(0, 0, width, height);
+        // The fill also covered the empty pixels: the picture says how much of each one there is
+        sctx.globalCompositeOperation = "destination-in";
+        sctx.drawImage(image, 0, 0);
+        sctx.globalCompositeOperation = "source-over";
+        ctx.drawImage(
+            shaded.surface as CanvasImageSource,
+            0,
+            0,
+            width,
+            height,
+            vx,
+            vy,
+            width / ratio,
+            height / ratio,
+        );
+    }
+
+    /** `shade` or a new one, empty and at least as large as asked: cameras of several sizes share it. */
+    static #shadeOf(shade: ShadeSurface | undefined, width: number, height: number): ShadeSurface {
+        if (!shade || shade.surface.width < width || shade.surface.height < height) {
+            const surface = BrioCompositor.#createSurface(
+                Math.max(width, shade?.surface.width ?? 0),
+                Math.max(height, shade?.surface.height ?? 0),
+            );
+            return { surface, ctx: surface.getContext("2d") as Context2D | null };
+        }
+        shade.ctx?.setTransform(1, 0, 0, 1, 0, 0);
+        shade.ctx?.clearRect(0, 0, shade.surface.width, shade.surface.height);
+        return shade;
     }
 
     /**
@@ -1098,6 +1349,7 @@ export class BrioCompositor {
         if (!backend || !this.#openSpriteRun(backend)) return false;
         const view = this.#view;
         const sink = this.#chunkSink;
+        this.#spriteDraw.normals = undefined;
         sink.scale = gameScale;
         sink.refused = 0;
         const smoothing = ctx.imageSmoothingEnabled;
@@ -1127,6 +1379,7 @@ export class BrioCompositor {
         const matrix = this.#effectMatrix.copy(this.#layerMatrix);
         if (gameScale !== 1) matrix.scale(gameScale, gameScale);
         const draw = this.#spriteDraw;
+        draw.normals = undefined;
         draw.smooth = this.#sprites.smooth;
         const count = effect.queue(this.#queueSprite, matrix, draw, this.#sprites.spriteAssets);
         if (count > 0) this.#stats.gpuSprites2D += count;
@@ -1360,7 +1613,10 @@ export class BrioCompositor {
         const objects = layer.getSortedObjects();
         // The cache is a 2D canvas, which runs no shader, and shaders are often animated
         const live =
-            (this.#backend2D && !this.#spritesRefused && hasMaterial(objects)) || hasLive(objects);
+            (this.#backend2D &&
+                !this.#spritesRefused &&
+                (hasMaterial(objects) || (this.#isLit(layer) && this.#hasRelief(objects)))) ||
+            hasLive(objects);
         if (live) {
             cache.valid = false;
             this.#drawLayer(ctx, layer, camera, vx, vy, vw, vh, gameScale, true);
@@ -1442,12 +1698,27 @@ export class BrioCompositor {
             draw.material = undefined;
             draw.tint = NO_TINT;
             draw.additive = false;
+            draw.normals = undefined;
             const queued = this.#openSpriteRun(backend) && backend.drawSprite?.(draw);
             draw.image = undefined;
             if (queued) return;
         }
         this.#useCanvas(ctx);
         ctx.drawImage(cache.surface as CanvasImageSource, vx, vy, vw, vh);
+    }
+
+    /** Whether `#lights` has lights for `layer`. */
+    #isLit(layer: BrioLayer): boolean {
+        return this.#hasLights && this.#lightMask === layer.lightMask;
+    }
+
+    /** Whether any of `objects` shows a sprite with a normal map, which the picture of the layer does not have. */
+    #hasRelief(objects: readonly BrioObject2D[]): boolean {
+        const sprites = this.#sprites.spriteAssets;
+        for (let i = 0; i < objects.length; i++) {
+            if (sprites.byId(objects[i].spriteId)?.normalMap) return true;
+        }
+        return false;
     }
 
     #hasDirtyObject(world: ECSWorld, objects: readonly BrioObject2D[]): boolean {

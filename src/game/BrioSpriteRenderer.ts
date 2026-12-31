@@ -282,6 +282,7 @@ export class BrioSpriteRenderer {
         out.opacity = opacity;
         out.additive = object.blendMode === "additive";
         out.tint = NO_TINT;
+        out.normals = undefined;
         if (object instanceof BrioText) {
             // The box starts at the frame offset, like the glyphs drawText() would draw
             m.translate(dx, dy);
@@ -300,6 +301,7 @@ export class BrioSpriteRenderer {
         const palette = object.palette;
         out.image = palette ? palette.pictureOf(sprite.element) : sprite.element;
         out.tint = object.tintValue;
+        out.normals = sprite.normalMap?.element;
         out.x = m.a * dx + m.c * dy + m.e;
         out.y = m.b * dx + m.d * dy + m.f;
         out.ux = m.a * renderWidth;
