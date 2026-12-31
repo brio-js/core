@@ -66,6 +66,11 @@ While the major version is `0`, minor releases may include breaking changes.
 - **2D on the GPU** (T-01, second slice): one batch mixes up to 8 textures; tile map chunks, upright text and
   `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
   its camera moves instead of being cached again each frame.
+- **One GPU frame for 2D and 3D** (T-01, fourth slice): sprite runs, 3D passes and the `"ui"` layers of a frame share
+  one picture, which reaches the 2D canvas in a single copy. Before, each viewport and each scene had its own. Another
+  copy is needed only when something draws on the 2D canvas above them, such as a turned text or a debug outline.
+  `renderStats.composites` counts the copies. For custom backends: `endSprites()` no longer has to blend the run,
+  `present()` brings it to the canvas with the passes, in the order they were drawn.
 - Objects outside the view are culled on layers with a `scrollFactor` too.
 - `BrioInstancedMesh` keeps packed instances per camera. Two cameras over one set (a minimap, a split screen) used to
   pack and upload it again on every frame, even at rest. It costs one more copy of the instance data per camera.

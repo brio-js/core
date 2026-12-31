@@ -18,7 +18,7 @@ import type {
     RasterPlaneDraw,
     SpriteDraw,
 } from "./contracts/RenderBackend";
-import { CanvasComposite, copyCanvasRect } from "./gpu/CanvasComposite";
+import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
 import {
@@ -1263,7 +1263,7 @@ export class WebGPUBackend implements RenderBackend {
     }
 
     /**
-     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels).
+     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels), over what the frame has drawn so far.
      *
      * @param x Left edge
      * @param y Top edge
@@ -1317,7 +1317,7 @@ export class WebGPUBackend implements RenderBackend {
         return true;
     }
 
-    /** Draws the sprites of the run and blends what they cover over the 2D canvas. */
+    /** Draws the sprites of the run over the frame so far; the next `present()` copies what they cover. */
     public endSprites(): void {
         if (!this.#spriteRunOpen) return;
         this.#spriteRunOpen = false;
@@ -1331,6 +1331,9 @@ export class WebGPUBackend implements RenderBackend {
         sprites.upload();
         const rect = this.#spriteRect;
         const view = this.#canvasView(state);
+        // First of the frame: later passes and runs draw over it, and present() copies the union of all of them
+        const first = this.#canvasStale;
+        this.#canvasStale = false;
         const multisampled = this.#sampleCount > 1 ? state.colorView : undefined;
         const unsure = state.compiler.compiling;
         if (unsure) device.pushErrorScope("validation");
@@ -1341,8 +1344,8 @@ export class WebGPUBackend implements RenderBackend {
                     view: multisampled ?? view,
                     resolveTarget: multisampled ? view : undefined,
                     clearValue: [0, 0, 0, 0],
-                    loadOp: "clear",
-                    storeOp: multisampled ? "discard" : "store",
+                    loadOp: first ? "clear" : "load",
+                    storeOp: "store",
                 },
             ],
             timestampWrites: state.timer?.next(),
@@ -1353,11 +1356,7 @@ export class WebGPUBackend implements RenderBackend {
         device.queue.submit([encoder.finish()]);
         if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
         sprites.discard();
-        // The sprites leave pixels on the canvas: the next 3D pass clears it whole
-        this.#canvasStale = true;
-        if (this.#ctx2d && this.#canvas && rect.close()) {
-            copyCanvasRect(this.#ctx2d, this.#canvas, rect.x, rect.y, rect.width, rect.height);
-        }
+        if (rect.close()) this.#passes.add(rect.x, rect.y, rect.width, rect.height, false);
     }
 
     /**

@@ -155,12 +155,16 @@ Frustum culling of an Instanced Mesh by groups of nearby instances: the instance
 _Avoid_: Per-instance culling (cells, not instances, are tested), Occlusion culling (nothing is hidden behind other geometry)
 
 **GPU 2D Renderer (`renderer2D`)**:
-The path that draws 2D sprites as instanced quads on a GPU backend instead of one `drawImage()` per sprite: the compositor opens a Sprite Run per camera viewport and the backend blends it over the 2D canvas. Text, tile maps, static layer caches and debug overlays stay on the 2D canvas, in layer order.
+The path that draws 2D sprites as instanced quads on a GPU backend instead of one `drawImage()` per sprite: the compositor opens a Sprite Run per camera viewport and the backend draws it into the GPU Frame. Tile maps, upright texts and static layer caches are sprites too; turned texts and debug overlays stay on the 2D canvas, in layer order.
 _Avoid_: WebGL Mode, Hardware Canvas (for this path)
 
 **Sprite Run (`beginSprites()` / `endSprites()`)**:
-Consecutive sprites the GPU 2D Renderer draws inside one canvas rectangle before anything draws on the 2D canvas again; it ends at the end of a camera pass, before a static layer, a tile map or text, and the area its sprites cover is then blended over the 2D canvas in one copy. A frame opens at most `MAX_SPRITE_RUNS_PER_FRAME` (16) runs; the rest of it draws on the 2D canvas.
+Consecutive sprites the GPU 2D Renderer draws inside one canvas rectangle; it ends at the end of a viewport, before a 3D pass, and before anything draws on the 2D canvas.
 _Avoid_: Batch (a run holds one batch per image), Flush (for the whole run)
+
+**GPU Frame**:
+The picture a GPU backend holds on its private canvas since the last `present()`: Sprite Runs and 3D passes in the order they were drawn. A frame needs one copy of it onto the 2D canvas (a composite), plus one each time something draws on the 2D canvas above it; after `MAX_COMPOSITES_PER_FRAME` (16) the sprites of the frame draw on the 2D canvas.
+_Avoid_: Framebuffer, Back Buffer (for this picture)
 
 **Render Target (`BrioRenderTarget`)**:
 An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`.

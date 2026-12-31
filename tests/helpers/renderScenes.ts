@@ -517,6 +517,7 @@ void surface(inout BrioSurface s) { s.baseColor = uDeep * uPair.x * uQuad.y; }`,
         backend.present();
         run(false);
         if (backend.beginSprites?.(0, 0, 50, 50, true)) backend.endSprites?.();
+        backend.present();
     },
     planes(backend) {
         const image = bitmap(32, 16);
@@ -529,6 +530,7 @@ void surface(inout BrioSurface s) { s.baseColor = uDeep * uPair.x * uQuad.y; }`,
             backend.drawRasterPlane?.(sky);
             backend.drawSprite?.(spriteDraw(image, 30, 30));
             backend.endSprites?.();
+            backend.present();
             // Only the table of the floor changes in the second frame
             floor.tableVersion++;
         }

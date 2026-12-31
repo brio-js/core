@@ -18,7 +18,7 @@ import {
     type RasterPlaneDraw,
     type SpriteDraw,
 } from "./contracts/RenderBackend";
-import { CanvasComposite, copyCanvasRect } from "./gpu/CanvasComposite";
+import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
 import {
@@ -1316,8 +1316,8 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
-     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels): clears it on the WebGL2 canvas and
-     * sets the 2D state (no depth test, premultiplied blending). `endSprites()` blends it over the 2D canvas.
+     * Starts a run of 2D sprites in a rectangle of the canvas (canvas pixels), over what the frame has drawn so far on
+     * the WebGL2 canvas, and sets the 2D state (no depth test, premultiplied blending).
      *
      * @param x Left edge
      * @param y Top edge
@@ -1354,14 +1354,17 @@ export class WebGL2Backend implements RenderBackend {
             this.#forgetBindings();
             return false;
         }
-        // The sprites leave pixels on the WebGL2 canvas: the next 3D pass clears it whole
-        this.#canvasStale = true;
         this.#passFramebuffer = null;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, w, h);
+        if (this.#canvasStale) {
+            // First of the frame: later passes and runs draw over it, and present() copies the union of all of them
+            this.#canvasStale = false;
+            gl.scissor(0, 0, w, h);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        }
         gl.scissor(rect.left, h - rect.bottom, rect.right - rect.left, rect.bottom - rect.top);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clear(gl.COLOR_BUFFER_BIT);
         gl.disable(gl.DEPTH_TEST);
         this.#setBlend(true);
         this.#setCull(false);
@@ -1400,18 +1403,20 @@ export class WebGL2Backend implements RenderBackend {
         return true;
     }
 
-    /** Closes the open run without drawing or compositing it. */
+    /** Closes the open run without compositing it. Batches it drew are in the frame, so the frame is dropped too. */
     #abandonSprites(): void {
         this.#spriteRunOpen = false;
         this.#sprites.discard();
+        this.#passes.discard();
+        this.#canvasStale = true;
         const gl = this.#gl;
         if (gl && !this.#contextLost) gl.enable(gl.DEPTH_TEST);
         this.#forgetBindings();
     }
 
     /**
-     * Draws the sprites of the run and blends what they cover (their bounding box, clipped to the run's rectangle)
-     * over the 2D canvas.
+     * Draws the sprites of the run. The next `present()` copies what they cover (their bounding box, clipped to the
+     * run's rectangle) onto the 2D canvas.
      */
     public endSprites(): void {
         if (!this.#spriteRunOpen) return;
@@ -1426,11 +1431,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#trianglesRendered = 0;
         this.#stats.drawCalls = drawCalls;
         this.#stats.triangles = 0;
-        const ctx = this.#ctx2d;
-        if (drawCalls === 0 || !ctx || !this.#glCanvas) return;
         const rect = this.#spriteRect;
-        if (!rect.close()) return;
-        copyCanvasRect(ctx, this.#glCanvas, rect.x, rect.y, rect.width, rect.height);
+        if (drawCalls === 0 || !rect.close()) return;
+        this.#passes.add(rect.x, rect.y, rect.width, rect.height, false);
     }
 
     /** Drops the cached program, vertex array and texture bindings after another class bound its own. */
@@ -1444,7 +1447,7 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
-     * Copies every pass ended since the last call onto the 2D canvas in one `drawImage()`, after erasing the 2D
+     * Copies every pass and sprite run ended since the last call onto the 2D canvas in one `drawImage()`, after erasing the 2D
      * content under the passes that have no opaque clear color. Does nothing with a presentation target.
      */
     public present(): void {
@@ -1663,6 +1666,8 @@ export class WebGL2Backend implements RenderBackend {
         clearColor: string | undefined,
         renderTarget?: BrioRenderTarget,
     ): void {
+        // A run never ended (an exception mid-frame) left the 2D state behind
+        if (this.#spriteRunOpen) this.#abandonSprites();
         this.#queue.reset();
         this.#skipPass = false;
         this.#passTarget = renderTarget;

@@ -136,19 +136,25 @@ export interface CompositorStats {
     /** `BrioObject2D` sprites drawn by the GPU 2D renderer in the last frame (also counted in `objectsDrawn`). */
     gpuSprites2D: number;
     /**
-     * Sprite runs of the GPU 2D renderer in the last frame. Each run costs a composite of its pixels onto the 2D
-     * canvas; after `MAX_SPRITE_RUNS_PER_FRAME` the rest of the frame draws on the 2D canvas.
+     * Sprite runs of the GPU 2D renderer in the last frame: one per viewport, plus one each time something drawn on
+     * the 2D canvas (a turned text) or a 3D pass comes between sprites.
      */
     spriteRuns2D: number;
+    /**
+     * Copies of the GPU frame (sprites and 3D passes) onto the 2D canvas in the last frame: one, plus one each time
+     * something drawn on the 2D canvas goes above what the GPU drew. After `MAX_COMPOSITES_PER_FRAME` the sprites of
+     * the frame draw on the 2D canvas.
+     */
+    composites: number;
     /** Raster planes (`BrioRasterPlane`) drawn in the last frame, on the GPU or the 2D canvas. */
     rasterPlanes: number;
 }
 
 /**
- * Sprite runs the GPU 2D renderer opens per frame. Every object that needs the 2D canvas (text) ends a run, and each
- * run composites its pixels: a layer that alternates sprites and text draws through the 2D canvas past this cap.
+ * Copies of the GPU frame onto the 2D canvas per frame. Every object that needs the 2D canvas above sprites costs one:
+ * a layer that alternates sprites and turned texts draws through the 2D canvas past this cap.
  */
-export const MAX_SPRITE_RUNS_PER_FRAME = 16;
+export const MAX_COMPOSITES_PER_FRAME = 16;
 
 /** Joint matrices `obj` draws `mesh` with, `undefined` when either is rigid. */
 function skinOf(obj: BrioObject3D, mesh: BrioMesh): SubmittedSkin | undefined {
@@ -299,6 +305,7 @@ export class BrioCompositor {
         gpuSprites2D: 0,
         spriteRuns2D: 0,
         rasterPlanes: 0,
+        composites: 0,
     };
     /** Material drawn in place of every 3D material by the `wireframe3D` debug view. */
     #wireframeMaterial: BrioMaterial | undefined;
@@ -380,6 +387,10 @@ export class BrioCompositor {
     #spriteRun = false;
     /** Set when `beginSprites()` refused in this frame: the rest of the frame draws on the 2D canvas. */
     #spritesRefused = false;
+    /** Backend that holds passes or sprite runs of this frame which the 2D canvas does not show yet. */
+    #gpuFrame: RenderBackend | undefined;
+    /** Viewport of the camera pass, in logical pixels: `wanted` until `#useCanvas()` clips to it, then `active`. */
+    readonly #clip = { x: 0, y: 0, width: 0, height: 0, wanted: false, active: false };
     /** Whether `#warnPlain()` has reported. */
     #warnedPlain: boolean = false;
     /** Canvas-pixel rectangle of the sprite run to open (the camera viewport, or the whole canvas for `ui`). */
@@ -512,14 +523,41 @@ export class BrioCompositor {
         stats.gpuSprites2D = 0;
         stats.spriteRuns2D = 0;
         stats.rasterPlanes = 0;
-        // A frame that threw left its run open: the backend drops it when the next run begins
-        this.#spriteRun = false;
+        stats.composites = 0;
         this.#spritesRefused = false;
         this.#debug = debug;
         // Before any save(): a layer filter changes it inside one, and restore() brings it back
         this.#sprites.syncSmoothingState();
         this.#pixelRatio = pixelRatio > 0 ? pixelRatio : 1;
 
+        let done = false;
+        try {
+            this.#renderSources(ctx, width, height, gameScale, sources, debug);
+            this.#endSpriteRun();
+            done = true;
+        } finally {
+            if (!done) this.#abandonFrame(ctx);
+            this.#present();
+        }
+
+        for (let s = 0; s < sources.length; s++) {
+            const layers = sources[s].layers.list;
+            for (let l = 0; l < layers.length; l++) {
+                layers[l].clearDirty();
+            }
+            sources[s].world.clearAllDirty();
+        }
+    }
+
+    /** Draws every source back to front, then the `ui` layers of all of them. */
+    #renderSources(
+        ctx: Context2D,
+        width: number,
+        height: number,
+        gameScale: number,
+        sources: readonly CompositorSource[],
+        debug: CompositorDebugOptions,
+    ): void {
         for (let s = 0; s < sources.length; s++) {
             const source = sources[s];
             const layers = source.layers.sortIfNeeded(compareLayerOrder);
@@ -563,15 +601,16 @@ export class BrioCompositor {
                 );
             }
         }
-        this.#endSpriteRun();
+    }
 
-        for (let s = 0; s < sources.length; s++) {
-            const layers = sources[s].layers.list;
-            for (let l = 0; l < layers.length; l++) {
-                layers[l].clearDirty();
-            }
-            sources[s].world.clearAllDirty();
-        }
+    /** After an exception: the open run is left to the backend, which drops it, and the canvas gets its clip back. */
+    #abandonFrame(ctx: Context2D): void {
+        this.#spriteRun = false;
+        const clip = this.#clip;
+        clip.wanted = false;
+        if (!clip.active) return;
+        clip.active = false;
+        ctx.restore();
     }
 
     #renderCameraPass(
@@ -599,12 +638,13 @@ export class BrioCompositor {
         }
 
         const ratio = this.#pixelRatio;
-        // A run left open by the previous pass blends before this one clips the canvas
         this.#setRunRect(vx * ratio, vy * ratio, vw * ratio, vh * ratio);
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(vx, vy, vw, vh);
-        ctx.clip();
+        const clip = this.#clip;
+        clip.x = vx;
+        clip.y = vy;
+        clip.width = vw;
+        clip.height = vh;
+        clip.wanted = true;
 
         for (let l = 0; l < layers.length; l++) {
             const layer = layers[l];
@@ -618,9 +658,8 @@ export class BrioCompositor {
         }
 
         const outlines = debug.showRenderBounds || debug.showCollisionBounds;
-        // A run over the whole canvas can go on into the next source and the ui layers: one composite for all of it
-        if (outlines || vx !== 0 || vy !== 0 || vw !== width || vh !== height) this.#endSpriteRun();
         if (outlines) {
+            this.#useCanvas(ctx);
             ctx.save();
             ctx.translate(vx, vy);
             for (let l = 0; l < layers.length; l++) {
@@ -643,7 +682,11 @@ export class BrioCompositor {
             ctx.restore();
         }
 
-        ctx.restore();
+        clip.wanted = false;
+        if (clip.active) {
+            clip.active = false;
+            ctx.restore();
+        }
     }
 
     /**
@@ -681,7 +724,7 @@ export class BrioCompositor {
             this.#drawPlanes(ctx, layer, vx * ratio, vy * ratio, vw * ratio, vh * ratio, gameScale);
         }
         if (maps.length > 0 && !(backend && this.#queueTileMaps(ctx, layer, gameScale))) {
-            this.#endSpriteRun();
+            this.#useCanvas(ctx);
             ctx.save();
             ctx.translate(vx, vy);
             this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
@@ -691,6 +734,7 @@ export class BrioCompositor {
         if (backend) {
             this.#queueObjects(ctx, objects, cull, gameScale, camera, vx, vy, vw, vh);
         } else if (objects.length > 0) {
+            this.#useCanvas(ctx);
             ctx.save();
             ctx.translate(vx, vy);
             this.#applyLayerView(ctx, camera, view, vw, vh, gameScale);
@@ -751,7 +795,7 @@ export class BrioCompositor {
             ) {
                 continue;
             }
-            if (gpu) this.#endSpriteRun();
+            if (gpu) this.#useCanvas(ctx);
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             drawRasterPlane2D(ctx, plane, draw);
@@ -853,11 +897,39 @@ export class BrioCompositor {
         this.#runH = h;
     }
 
-    /** Ends the open sprite run, which blends it over the 2D canvas. */
+    /** Ends the open sprite run, which adds it to the GPU frame. */
     #endSpriteRun(): void {
-        if (!this.#spriteRun) return;
+        const backend = this.#backend2D;
+        if (!this.#spriteRun || !backend) return;
         this.#spriteRun = false;
-        this.#backend2D?.endSprites?.();
+        backend.endSprites?.();
+        this.#gpuFrame = backend;
+    }
+
+    /** Copies the GPU frame, if there is one, onto the 2D canvas. */
+    #present(): void {
+        const backend = this.#gpuFrame;
+        if (!backend) return;
+        this.#gpuFrame = undefined;
+        backend.present();
+        if (backend.capabilities.gpu) this.#stats.composites++;
+    }
+
+    /**
+     * Prepares `ctx` for something that draws on it: the GPU frame goes under it, and the camera pass clips to its
+     * viewport. The clip waits for this moment, or it would cut what the frame holds of other viewports.
+     */
+    #useCanvas(ctx: Context2D): void {
+        this.#endSpriteRun();
+        this.#present();
+        const clip = this.#clip;
+        if (!clip.wanted) return;
+        clip.wanted = false;
+        clip.active = true;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clip.x, clip.y, clip.width, clip.height);
+        ctx.clip();
     }
 
     /**
@@ -903,7 +975,7 @@ export class BrioCompositor {
                 stats.gpuSprites2D++;
                 continue;
             }
-            this.#endSpriteRun();
+            this.#useCanvas(ctx);
             if (draw.material) this.#warnPlain(draw.material);
             ctx.save();
             if (sprites.layerFilter !== undefined) sprites.applySmoothingTo(ctx);
@@ -916,12 +988,12 @@ export class BrioCompositor {
 
     /**
      * Opens a sprite run over `#runX..#runH` unless one is open; `false` when the backend refuses or the frame has
-     * opened `MAX_SPRITE_RUNS_PER_FRAME` runs.
+     * reached `MAX_COMPOSITES_PER_FRAME`.
      */
     #openSpriteRun(backend: RenderBackend): boolean {
         if (this.#spriteRun) return true;
         if (this.#spritesRefused) return false;
-        if (this.#stats.spriteRuns2D >= MAX_SPRITE_RUNS_PER_FRAME) {
+        if (this.#stats.composites >= MAX_COMPOSITES_PER_FRAME) {
             this.#spritesRefused = true;
             return false;
         }
@@ -1043,8 +1115,8 @@ export class BrioCompositor {
             const queued = this.#openSpriteRun(backend) && backend.drawSprite?.(draw);
             draw.image = undefined;
             if (queued) return;
-            this.#endSpriteRun();
         }
+        this.#useCanvas(ctx);
         ctx.drawImage(cache.surface as CanvasImageSource, vx, vy, vw, vh);
     }
 
@@ -1130,6 +1202,9 @@ export class BrioCompositor {
         height: number,
         backend: RenderBackend,
     ): void {
+        // A backend that draws on the 2D canvas itself comes after what another one has drawn
+        if (this.#gpuFrame !== backend) this.#present();
+        this.#gpuFrame = backend;
         if (backend.setLights) {
             const lights =
                 source.lights && source.lights.length > 0 ? source.lights : this.#defaultLights;
@@ -1164,8 +1239,6 @@ export class BrioCompositor {
                 camera.useView(undefined);
             }
         }
-        // One composite for every pass of the source, so the 2D content of a later source draws above them
-        backend.present();
         // Drops the references so removed objects are not kept alive
         this.#submission.releaseReferences();
         this.#pass.viewProjection = NO_VIEW_PROJECTION;
@@ -1220,7 +1293,8 @@ export class BrioCompositor {
         this.#stats.instancedDraws3D += stats.instancedDraws ?? 0;
         if (this.#boundsCount > 0) {
             // The outlines go above this pass, so it reaches the canvas first
-            backend.present();
+            this.#present();
+            this.#gpuFrame = backend;
             this.#drawBounds3D(ctx, viewport, viewProj);
         }
     }

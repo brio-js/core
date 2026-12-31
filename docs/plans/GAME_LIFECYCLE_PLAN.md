@@ -143,9 +143,9 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **T-01** slice 4 (one GPU frame for 2D and 3D, WP-35 decision by measurement).
-2. **R-10** grid of static objects, when a game needs it; `MSFT_lod` of R-09.
-3. **R-12** lights at scale.
+1. **R-12** lights at scale.
+2. **T-07** mixing 2D and 3D, unblocked by T-01.
+3. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
 P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
@@ -444,7 +444,7 @@ Done (slice 4, branch `feat/r-08-grid-culling`):
   against 200 ms. Scenes that see nearly every instance (`meshes-4k-instanced`, `props-10k-static-batch`) are
   unchanged.
 
-#### R-09 Level of detail `[~]` (`MSFT_lod` open)
+#### R-09 Level of detail `[x]`
 
 P1, M. Depends on R-01, R-08 (instances select levels per cell). Tier: opt-in module, on by default when a `BrioLOD` is assigned. Stones: `rendering`, `assets`.
 
@@ -461,7 +461,10 @@ Accept: a scene whose triangle count drops with distance in `renderStats`; no fl
 Done: `BrioLOD` (up to 8 levels with an optional material, 10% hysteresis), `object.lod`, `game.rendering.lod`, levels
 per grid cell of a `BrioInstancedMesh` and per camera, sibling nodes `name_LOD0`, `name_LOD1`, `renderStats.lodLevels`.
 `lod-10k` against `lod-10k-off`, SwiftShader, waiting for the GPU after each frame (median of 3 runs): 99 and 1,420 ms on
-WebGL2; 558 ms on WebGPU, where the scene without levels did not finish 15 frames within minutes. Open: `MSFT_lod`.
+WebGL2; 558 ms on WebGPU, where the scene without levels did not finish 15 frames within minutes.
+
+Done (2026-12-31): `MSFT_lod` of nodes, with `MSFT_screencoverage` as `screenSize`. Levels with children, several
+primitives, another transform or another skin keep the detailed mesh, with a warning. Levels of materials are not read.
 
 #### R-10 Visibility: distance, layers, sectors, spatial index `[~]` (grid open)
 
@@ -669,7 +672,7 @@ Accept: a jointed 2D character plays a blended clip with one draw call.
 
 The letter T (two-dimensional) is used because `D-nn` already names the defects of the earlier study.
 
-#### T-01 GPU 2D renderer `[~]` (slices 1 to 3)
+#### T-01 GPU 2D renderer `[x]`
 
 P1, L. Depends on R-01, F-04. Design: WP-35 and the `canvas` domain of WP-23. Stones: `rendering`, `objects`.
 
@@ -723,6 +726,26 @@ Done (slice 3, 2026-12-30):
 - Static layers with a materialed object are drawn each frame instead of cached. The 2D canvas draws plain sprites.
 - The browser test reads the pixels of every built-in on both backends; a shader that changes nothing draws within 2
   levels of the plain sprite. The shaded frame allocates 0.29 B (WebGL2) and 0.43 B (WebGPU) per extra object.
+
+Done (slice 4, 2026-12-31):
+- Sprite runs, 3D passes and `"ui"` layers of a frame share one picture and reach the 2D canvas in one copy
+  (`renderStats.composites`). The order stays as it was: a source's 3D above its 2D. A 3D pass as an entry of the layer
+  order is T-07.
+- New benchmark scene `hybrid-split4`. SwiftShader, 1280x720, 100 frames, waiting for the GPU after each (median of 3
+  runs), before, after, and after with the copy skipped:
+
+  | Scene           | Backend | Before | After | Without the copy |
+  | --------------- | ------- | ------ | ----- | ---------------- |
+  | `hybrid-split4` | WebGL2  | 45.1   | 23.2  | 17.0             |
+  | `hybrid-split4` | WebGPU  | 103.1  | 85.6  | 65.5             |
+  | `sprites-10k`   | WebGL2  | 40.5   | 42.8  | 32.6             |
+  | `sprites-10k`   | WebGPU  | 188.2  | 189.8 | 170.3            |
+  | `tilemap-text`  | WebGL2  | 35.5   | 35.2  | 29.4             |
+
+  Scenes that already had one copy did not change beyond the spread between runs.
+- **Direct presentation (WP-35): not now.** The last column is the most it could save, 6 to 20 ms here, where the CPU
+  copies the pixels. It would put a second visible canvas in the page, and `game.ctx` is public API. To be opened again
+  if a run on a hardware GPU shows the copy among the main costs; that run is still pending.
 
 #### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
 

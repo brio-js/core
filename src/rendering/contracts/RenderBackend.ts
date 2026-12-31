@@ -236,8 +236,8 @@ export type RenderBackendType = "webgpu" | "webgl2" | "webgl1" | "canvas2d";
  *
  * A frame is a sequence of passes, `beginPass()`, `submit()`, `endPass()`, one per 3D camera view, followed by
  * `present()`, which brings everything drawn since the previous `present()` onto the visible canvas (render contract
- * v2, package R-01). The compositor calls `present()` once per compositor source, after its 3D passes, so 2D content
- * of a later source still draws above them. The per-object `beginFrame()` / `renderMesh3D()` / `endFrame()` calls of
+ * v2, package R-01). Sprite runs and 3D passes share that picture in the order they were drawn, so a frame needs one
+ * `present()`; the compositor calls it earlier only when something has to draw on the 2D canvas above them. The per-object `beginFrame()` / `renderMesh3D()` / `endFrame()` calls of
  * the first contract remain as deprecated, optional members; a backend that implements only those
  * (`LegacyRenderBackend`) keeps working: `BrioRenderer` and the compositor drive it through an internal adapter.
  */
@@ -276,7 +276,7 @@ export interface RenderBackend {
     endPass(): void;
 
     /**
-     * Brings every pass ended since the previous `present()` onto the visible canvas, in one composite where the
+     * Brings every pass and sprite run ended since the previous `present()` onto the visible canvas, in one composite where the
      * backend draws off-screen. A no-op for backends that draw on the canvas directly.
      */
     present(): void;
@@ -308,8 +308,8 @@ export interface RenderBackend {
 
     /**
      * Optional (`capabilities.sprites2D`): starts a run of 2D sprites inside a rectangle of the canvas, in canvas
-     * pixels. The rectangle starts transparent; `endSprites()` blends it over the 2D canvas. Draw nothing on the 2D
-     * canvas between the two calls: it would end up under the sprites.
+     * pixels. Its sprites draw over the 3D passes and runs ended since the last `present()`, which brings all of them
+     * onto the 2D canvas. What is drawn on the 2D canvas before that call ends up under them.
      *
      * @param x Left edge in canvas pixels
      * @param y Top edge in canvas pixels
