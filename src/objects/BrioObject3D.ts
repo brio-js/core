@@ -1,6 +1,7 @@
 import type { BrioAnimator, BrioAnimatorState } from "../animation/BrioAnimator";
 import type { BrioPose } from "../animation/BrioSkeleton";
 import type { BrioLOD } from "../assets/BrioLOD";
+import type { BrioMorphTarget } from "../assets/BrioMesh";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
     type ComponentStorage,
@@ -16,6 +17,7 @@ import type { BrioCollisionMesh } from "../math/BrioCollisionMesh";
 import { captureBody, CollisionColliderType } from "./BrioObject2D";
 import { BrioRigidBody, type BrioRigidBodyState } from "../physics/BrioRigidBody";
 import type { BrioLight } from "./BrioLight";
+import { MorphState } from "./MorphState";
 import type { SelfDrawn3D } from "./SelfDrawn3D";
 import { BrioTransform3D } from "./BrioTransform3D";
 
@@ -74,6 +76,8 @@ export interface BrioObject3DState {
     readonly body?: BrioRigidBodyState;
     /** What the animator plays, or `undefined` without one. */
     readonly animator?: BrioAnimatorState;
+    /** Weights of the morph targets by name, when some were set. */
+    readonly morphs?: Readonly<Record<string, number>>;
     /** Sprite and mirroring of a `BrioSprite3D`. */
     readonly sprite?: string;
     readonly flipX?: boolean;
@@ -318,6 +322,102 @@ export class BrioObject3D implements VisualSlotOwner {
         for (let i = 0; i < this.#children.length; i++) {
             this.#children[i].updateAnimators(deltaTime, mode);
         }
+    }
+
+    #morph: MorphState | undefined;
+
+    /**
+     * Sets the weight of a morph target (a smile, a closed eye, an open mouth) of the mesh of this object, or of its
+     * parts: the parts of a model that have a target with this name take it together. A weight holds until it is set
+     * again or an animation moves the same target.
+     *
+     * @param name Name of the target (`mesh.morphTargets`)
+     * @param weight `0` for the shape of the mesh, `1` for that of the target; values outside go further
+     * @returns This object
+     * @throws {RangeError} When `weight` is not a finite number
+     * @throws {Error} When no part of a model has a target with this name
+     * @example
+     * ```ts
+     * const hero = heroModel.instantiate("hero");
+     * hero.setMorph("smile", 0.8);
+     * game.tween({ from: 0, to: 1, duration: 0.1, onUpdate: (w) => hero.setMorph("blink", w) });
+     * ```
+     */
+    public setMorph(name: string, weight: number): this {
+        if (!Number.isFinite(weight)) {
+            throw new RangeError(
+                `BrioObject3D '${this.#name}': the weight of '${name}' must be a finite number, got ${weight}.`,
+            );
+        }
+        if (!this.#setMorphHere(name, weight)) {
+            throw new Error(
+                `BrioObject3D '${this.#name}' has no morph target '${name}' (it has: ${this.morphNames.join(", ") || "none"}).`,
+            );
+        }
+        return this;
+    }
+
+    /** Sets the weight on this object and its parts; returns whether some took it. */
+    #setMorphHere(name: string, weight: number): boolean {
+        let found = false;
+        // Without the names of a model, only the mesh can tell, and an object knows no more than its name
+        if (this.#mesh !== "" && !this.#morph?.declared) {
+            this.useMorphs().set(name, weight);
+            found = true;
+        } else if (this.#morph?.has(name)) {
+            this.#morph.set(name, weight);
+            found = true;
+        }
+        for (const child of this.#children) {
+            if (child.#hasMorph(name) && child.#setMorphHere(name, weight)) found = true;
+        }
+        return found;
+    }
+
+    /**
+     * Weight of a morph target: that of this object, or of the first part that has one.
+     *
+     * @param name Name of the target
+     * @returns The weight, `0` when nothing set it
+     */
+    public getMorph(name: string): number {
+        if (this.#morph?.has(name)) return this.#morph.get(name);
+        for (const child of this.#children) {
+            if (child.#hasMorph(name)) return child.getMorph(name);
+        }
+        return 0;
+    }
+
+    #hasMorph(name: string): boolean {
+        return (
+            this.#morph?.has(name) === true || this.#children.some((child) => child.#hasMorph(name))
+        );
+    }
+
+    /** Names of the morph targets that this object and its parts have a weight for. */
+    public get morphNames(): string[] {
+        const names = new Set(this.#morph?.names);
+        for (const child of this.#children) for (const name of child.morphNames) names.add(name);
+        return [...names];
+    }
+
+    /**
+     * Weights of the morph targets of this object alone, `undefined` when none was ever set.
+     *
+     * @internal
+     */
+    public get morphState(): MorphState | undefined {
+        return this.#morph;
+    }
+
+    /**
+     * The weights of this object, made when it has none.
+     *
+     * @internal
+     * @param targets Targets of the mesh of a model, whose names are then the only ones
+     */
+    public useMorphs(targets?: readonly BrioMorphTarget[]): MorphState {
+        return (this.#morph ??= new MorphState(targets));
     }
 
     #body: BrioRigidBody | undefined;
@@ -570,6 +670,7 @@ export class BrioObject3D implements VisualSlotOwner {
         copy.castShadow = source.castShadow;
         copy.receiveShadow = source.receiveShadow;
         copy.lod = source.lod;
+        copy.#morph = source.#morph?.clone();
         copy.cullDistance = source.cullDistance;
         copy.renderLayers = source.renderLayers;
         copy.sector = source.sector;
@@ -654,6 +755,7 @@ export class BrioObject3D implements VisualSlotOwner {
             collision: copyCollision3D(this.collision),
             body: captureBody(this.#body),
             animator: this.animator?.captureState(),
+            ...(this.#morph ? { morphs: this.#morph.capture() } : {}),
             children: this.#children.slice(),
         };
     }
@@ -668,6 +770,8 @@ export class BrioObject3D implements VisualSlotOwner {
         this.mesh = state.mesh;
         this.material = state.material;
         this.tag = state.tag;
+        if (state.morphs) this.useMorphs();
+        this.#morph?.restore(state.morphs);
         this.collision = copyCollision3D(state.collision);
         this.#setBody(state.body?.body, true);
         if (state.body) {

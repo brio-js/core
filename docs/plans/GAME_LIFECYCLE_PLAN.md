@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2`, `morphTargets` and the texture options open)
+#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2` and the texture options open)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -652,7 +652,7 @@ P1, L. Depends on A-03. Design: WP-26. Accept: as in WP-26.
 
 Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive layers, bone masks, events, `postPose`,
 bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
-and `maxKeyframes`. Morph target tracks are skipped with a warning (A-08).
+and `maxKeyframes`. Morph target tracks came with A-06.
 
 #### A-05 State machine, blend spaces, root motion, attachments, update rate `[~]`
 
@@ -678,9 +678,24 @@ the option `blend` of a state, and idle, walk, run and jump by a state machine i
 
 Open: turning by root motion, 2D blend spaces, and a rate chosen by distance.
 
-#### A-06 Morph targets `[ ]`
+#### A-06 Morph targets `[x]`
 
 P2, M. Depends on A-04. Design: WP-28. Accept: as in WP-28.
+
+Done after v0.7.0. Decisions:
+- The vertices are mixed on the CPU, not read from a data texture as WP-28 asks. The mixed mesh is an ordinary mesh that
+  changes (R-02), so WebGL2, WebGPU, Canvas2D, shadows, skinning and custom shaders need no code of their own, and there is
+  no limit on the targets that act at once. The cost is paid only when a weight changes, and only for the vertices that the
+  active targets move: with 52 targets that move a fifth of the vertices each and 4 of them active, 0.06 ms for 4,225
+  vertices and 0.23 ms for 16,641 (Node 22 in a cloud container). A game with crowds of talking faces would want the
+  texture; it can come behind the same API.
+- Each object with weights has a copy of the vertices, so such objects are not drawn as instances of each other.
+- A weight animates as the `x` of a bone that no vertex follows. Fades, layers, masks, blend spaces and checkpoints work
+  without a second kind of track.
+- Bounds grow by the longest way that the active targets move a vertex, instead of being measured again.
+- glTF tangent deltas are not read: the engine has no vertex tangents yet (R-02).
+- The scenes of the browser tests are made in code and compare WebGPU with WebGL2; the Khronos `AnimatedMorphCube` file is not
+  in the repository.
 
 #### A-07 Authoring skeletons and clips in code `[x]`
 

@@ -75,6 +75,8 @@ export interface PersistedObject3D {
     collision?: PersistedCollision3D;
     /** The rigid body's gravity, when the object has a body. */
     body?: PersistedBody;
+    /** Weights of its morph targets, when some were set. */
+    morphs?: Record<string, number>;
     /** Names of its child parts. */
     children: string[];
 }
@@ -203,6 +205,7 @@ export function persistWorld(world: CapturedWorld, sections: Uint8Array[]): Pers
         tag: entry.state.tag,
         ...(entry.state.collision ? { collision: persistCollision(entry.state.collision) } : {}),
         ...(entry.state.body ? { body: persistBody(entry.state.body) } : {}),
+        ...(entry.state.morphs ? { morphs: { ...entry.state.morphs } } : {}),
         children: entry.state.children.map((child) => child.name),
     });
 
@@ -322,6 +325,20 @@ function list<T>(value: unknown, what: string): T[] {
     return value as T[];
 }
 
+/** The weights of morph targets of a save, by name. */
+function resolveMorphs(value: unknown, name: string): Record<string, number> {
+    const morphs: Record<string, number> = {};
+    for (const [target, weight] of Object.entries(value ?? {}) as [string, unknown][]) {
+        if (typeof weight !== "number" || !Number.isFinite(weight)) {
+            throw new Error(
+                `Save data is malformed: the weight of '${target}' of '${name}' is not a number.`,
+            );
+        }
+        morphs[target] = weight;
+    }
+    return morphs;
+}
+
 /** The section at `index`, or an error naming it. */
 function section(sections: readonly Uint8Array[], index: unknown, what: string): Uint8Array {
     const bytes = typeof index === "number" ? sections[index] : undefined;
@@ -385,6 +402,7 @@ export function resolveWorld(
             tag: text(entry.tag, `the tag of '${name}'`),
             collision: resolveCollision(entry.collision, object, warnings),
             body: resolveBody(entry.body, object, name),
+            ...(entry.morphs ? { morphs: resolveMorphs(entry.morphs, name) } : {}),
             children: list<string>(entry.children, `the children of '${name}'`).flatMap((child) => {
                 const part = resolved3D.get(child) ?? lookup.object3D(child);
                 if (!part) warnings.push(`Part '${child}' of '${name}' is missing; left out.`);

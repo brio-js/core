@@ -1,5 +1,5 @@
 import type { AssetFetch } from "../assetFetch";
-import { BrioMesh } from "../BrioMesh";
+import { BrioMesh, type BrioMorphTarget } from "../BrioMesh";
 import { applyModelExtensions, applyModelExtensionsSync } from "./extensions";
 import { BrioMaterial, type MaterialShadingMode } from "../BrioMaterial";
 import { BrioTexture } from "../BrioTexture";
@@ -96,6 +96,8 @@ interface GLTFNode extends GLTFExtensible {
     mesh?: number;
     skin?: number;
     children?: number[];
+    /** Weights of the morph targets of the mesh, instead of those of the mesh. */
+    weights?: number[];
 }
 
 /** glTF `textureInfo`: a texture and where it is used. */
@@ -136,8 +138,20 @@ interface GLTFPrimitive extends GLTFExtensible {
     };
     indices?: number;
     material?: number;
+    /** Morph targets: accessors with the movement of each attribute. */
+    targets?: { POSITION?: number; NORMAL?: number }[];
     /** Topology: `4` triangles (default), `5` strip, `6` fan; `0` to `3` are points and lines. */
     mode?: number;
+}
+
+/** glTF `meshes[i]`. */
+interface GLTFMesh extends GLTFExtensible {
+    name?: string;
+    primitives: GLTFPrimitive[];
+    /** Weights of the morph targets of its primitives. */
+    weights?: number[];
+    /** The names of the targets are here by convention. */
+    extras?: { targetNames?: unknown };
 }
 
 /** glTF `images[i]`: an embedded bufferView or a (`data:` or external) URI. */
@@ -181,7 +195,7 @@ export interface GLTFDocument extends GLTFExtensible {
     skins?: GLTFSkin[];
     animations?: GLTFAnimation[];
     materials?: GLTFMaterial[];
-    meshes?: { name?: string; primitives: GLTFPrimitive[] }[];
+    meshes?: GLTFMesh[];
     textures?: { source?: number }[];
     images?: GLTFImage[];
 }
@@ -956,6 +970,7 @@ interface DecodedPrimitive {
     weights?: Float32Array;
     /** Linear RGBA per vertex. */
     colors?: Float32Array;
+    morphTargets?: BrioMorphTarget[];
 }
 
 /** A scene node found by `collectSceneNodes`, with the data the mesh pass needs beside the public node. */
@@ -1066,6 +1081,9 @@ function collectSceneNodes(doc: GLTFDocument, warnings: string[]): SceneNodeReco
             meshes: [],
             joint: joints.has(index),
             light: lights.get(index),
+            ...(Array.isArray(source.weights)
+                ? { morphWeights: source.weights.map((weight) => finiteOr(weight, 0)) }
+                : {}),
         };
         const record: SceneNodeRecord = {
             node,
@@ -1147,6 +1165,60 @@ function readColors(
         colors[v * 4 + 3] = size === 4 && !opaque ? source[v * 4 + 3] : 1;
     }
     return colors;
+}
+
+/**
+ * Morph targets of a primitive, or `undefined` without any. Targets that move nothing stay, because the weights of the
+ * file count them.
+ *
+ * @throws {BrioModelLimitError} When the mesh has more than `maxMorphTargets`
+ */
+function readMorphTargets(
+    doc: GLTFDocument,
+    buffers: GLTFBinaryBuffers,
+    mesh: GLTFMesh,
+    primitive: number,
+    length: number,
+    warn: (problem: string) => void,
+): BrioMorphTarget[] | undefined {
+    const targets = mesh.primitives?.[primitive].targets;
+    if (!Array.isArray(targets) || targets.length === 0) return undefined;
+    const limit = getModelLoaderLimits().maxMorphTargets;
+    if (targets.length > limit) {
+        throw new BrioModelLimitError(
+            `glTF mesh has ${targets.length} morph targets, above the limit of ${limit}.`,
+        );
+    }
+    // Decoded once each: many targets may name one accessor
+    const decoded = new Map<number, Float32Array | undefined>();
+    const read = (accessor: number | undefined): Float32Array | undefined => {
+        if (accessor === undefined) return undefined;
+        if (!decoded.has(accessor)) {
+            const values = extractGLTFAccessorAsFloat(doc, buffers, accessor);
+            decoded.set(accessor, values.length === length ? values : undefined);
+            if (values.length !== length)
+                warn("has a morph target that does not match its vertices.");
+        }
+        return decoded.get(accessor);
+    };
+    const given = mesh.extras?.targetNames;
+    const names = Array.isArray(given) ? (given as unknown[]) : [];
+    const used = new Set<string>();
+    let still: Float32Array | undefined;
+    return targets.map((target, i) => {
+        const base = typeof names[i] === "string" && names[i] !== "" ? names[i] : `morph_${i}`;
+        let name = base;
+        for (let k = 1; used.has(name); k++) name = `${base}_${k}`;
+        used.add(name);
+        const normals = read(target?.NORMAL);
+        const weight = mesh.weights?.[i];
+        return {
+            name,
+            positions: read(target?.POSITION) ?? (still ??= new Float32Array(length)),
+            ...(normals ? { normals } : {}),
+            ...(typeof weight === "number" && Number.isFinite(weight) ? { weight } : {}),
+        };
+    });
 }
 
 /** Whether `m` is the identity matrix (within float tolerance). */
@@ -1546,6 +1618,20 @@ export class GLBLoader {
                         );
                     }
 
+                    const morphTargets = readMorphTargets(
+                        doc,
+                        binBuffer,
+                        meshDef,
+                        pIdx,
+                        positions.length,
+                        (problem) => warnings.push(`Primitive ${pIdx} of mesh ${mIdx} ${problem}`),
+                    );
+                    if (morphTargets && options.bake) {
+                        warnings.push(
+                            `Primitive ${pIdx} of mesh ${mIdx}: its morph targets are left out by the option 'bake'.`,
+                        );
+                    }
+
                     const influences = options.bake
                         ? undefined
                         : readInfluences(doc, binBuffer, attrs, numVertices);
@@ -1572,6 +1658,7 @@ export class GLBLoader {
                                 : "",
                         ...(typeof influences === "object" ? influences : {}),
                         ...(colors ? { colors } : {}),
+                        ...(morphTargets ? { morphTargets } : {}),
                     });
                 }
             }
@@ -1584,15 +1671,9 @@ export class GLBLoader {
             for (let k = 1; usedNames.has(name); k++) name = `${p.name}_${k}`;
             usedNames.add(name);
             meshes.push(
-                new BrioMesh(
-                    name,
-                    p.positions,
-                    p.normals,
-                    p.uvs,
-                    p.indices,
-                    p.joints,
-                    p.weights,
-                ).setColors(p.colors),
+                new BrioMesh(name, p.positions, p.normals, p.uvs, p.indices, p.joints, p.weights)
+                    .setColors(p.colors)
+                    .setMorphTargets(p.morphTargets ?? []),
             );
             meshMaterials.push(p.material);
             return meshes.length - 1;
@@ -1656,6 +1737,13 @@ export class GLBLoader {
             nodes,
             nodeAt,
             (accessor) => extractGLTFAccessorAsFloat(doc, binBuffer, accessor),
+            (node) => {
+                const targets = meshes[node.meshes[0]]?.morphTargets ?? [];
+                return targets.map(({ name, weight = 0 }, i) => ({
+                    name,
+                    weight: node.morphWeights?.[i] ?? weight,
+                }));
+            },
             warnings,
         );
         if (rig) {

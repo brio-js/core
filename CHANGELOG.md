@@ -22,6 +22,12 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Meshes that change** (R-02): after writing into `positions`, `normals`, `uvs` or `colors`, call
   `mesh.markAttributeDirty(attribute, start, count)`, and the next draw shows it. `mesh.computeNormals()` makes the normals
   again. For water, cloth and deformed ground.
+- **Morph targets** (A-06): smiles, blinks and mouth shapes. glTF models bring their targets, names, default weights and
+  animations; `object.setMorph("smile", 0.8)` sets a weight by hand, `getMorph()` reads it, and `morphNames` lists them. Clips
+  that move weights fade, mix and layer like any other, `clip.morph()` writes one in code, and `model.toGLB()` saves them.
+  `mesh.setMorphTargets()` and `mesh.morphTargetTo()` make targets without a file. Checkpoints and saves keep the weights.
+  They work on every renderer, `Canvas2DBackend` included, with shadows and skinning.
+- The loader limit `maxMorphTargets`.
 - `BrioMesh.createCapsule()` and `BrioMesh.createTorus()` (R-02).
 
 ### Changed
@@ -29,6 +35,8 @@ While the major version is `0`, minor releases may include breaking changes.
 - glTF models with vertex colors now show them. A model that was made for an engine that ignores them can look darker: call
   `mesh.setColors(undefined)` on its meshes.
 - A `BrioShader` whose new source does not compile keeps drawing with the last one that did, instead of the built-in shader.
+- glTF animations that move morph targets now play. They were left out with a warning in `model.warnings`.
+- WebGL2 and WebGPU free the buffers of a mesh that no code holds any more.
 - Restoring a checkpoint and `restart()` undo changes to lights, and remove the lights added since, as they do with
   objects. Lights kept their current state before. Return the lights of a level from `load()` to keep them on restart.
 

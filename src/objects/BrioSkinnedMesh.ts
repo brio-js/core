@@ -1,6 +1,6 @@
 import type { BrioPose, BrioSkin } from "../animation/BrioSkeleton";
 import type { BrioMesh } from "../assets/BrioMesh";
-import type { SubmittedSkin } from "../rendering/gpu/RenderSubmission";
+import { SKIN_FLOATS, type SubmittedSkin } from "../rendering/gpu/RenderSubmission";
 import { BrioObject3D } from "./BrioObject3D";
 
 /** Joint-space sphere (center, radius) around the vertices each joint moves, per mesh and skin. */
@@ -58,6 +58,7 @@ export class BrioSkinnedMesh extends BrioObject3D {
         maxY: 0.5,
         maxZ: 0.5,
     };
+    readonly #vertexScale = new Float64Array(1);
     #boundsVersion: number = -1;
     #boundsMesh: BrioMesh | undefined;
     #boundsMeshVersion: number = -1;
@@ -121,6 +122,25 @@ export class BrioSkinnedMesh extends BrioObject3D {
     public submittedSkin(): SubmittedSkin {
         this.#pose.markSeen();
         return this.#pose.skinMatrices(this.#skin);
+    }
+
+    /**
+     * How much the joints enlarge the vertices, by the joint that does it most: files that model in centimeters bind with a
+     * scale, and clips can scale bones. In an array, because a number would be boxed in every frame.
+     *
+     * @internal
+     */
+    public get vertexScale(): Float64Array {
+        const m = this.#pose.skinMatrices(this.#skin).matrices;
+        let most = 0;
+        for (let o = 0; o < m.length; o += SKIN_FLOATS) {
+            for (let c = o; c < o + 3; c++) {
+                const squared = m[c] * m[c] + m[c + 4] * m[c + 4] + m[c + 8] * m[c + 8];
+                if (squared > most) most = squared;
+            }
+        }
+        this.#vertexScale[0] = Math.sqrt(most);
+        return this.#vertexScale;
     }
 
     /**

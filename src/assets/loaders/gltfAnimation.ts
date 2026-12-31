@@ -36,6 +36,16 @@ function property(value: unknown, key: string): unknown {
         : undefined;
 }
 
+/**
+ * Values of a glTF `weights` channel for target `index` of `count`, as translations. A key holds one weight per target (a
+ * cubic one all the in-tangents, then the weights, then the out-tangents), so every `count`-th value belongs to one.
+ */
+function weightsOf(values: Float32Array, index: number, count: number): Float32Array {
+    const out = new Float32Array(Math.floor(values.length / count) * 3);
+    for (let k = 0; k * 3 < out.length; k++) out[k * 3] = values[k * count + index];
+    return out;
+}
+
 /** Most events read from a clip of a file. */
 const MAX_EVENTS = 4096;
 
@@ -72,6 +82,7 @@ function readSavedClip(extras: unknown): {
  * @param nodes Scene tree, parents first; `bone` is written into it
  * @param nodeAt Index in `nodes` of each glTF node reached by the scene
  * @param readFloats Decodes an accessor as floats
+ * @param morphsOf Names and default weights of the morph targets of a node
  * @param warnings Receives the problems found
  * @returns The rig, or `undefined` for a model without skins or animations
  * @throws {BrioModelLimitError} When channels or keyframes exceed `ModelLoaderLimits`
@@ -82,6 +93,7 @@ export function buildGLTFRig(
     nodes: ParsedModelNode[],
     nodeAt: ReadonlyMap<number, number>,
     readFloats: (accessor: number) => Float32Array,
+    morphsOf: (node: ParsedModelNode) => readonly { name: string; weight: number }[],
     warnings: string[],
 ): GLTFRig | undefined {
     const skinDefs = Array.isArray(doc.skins) ? doc.skins : [];
@@ -94,11 +106,19 @@ export function buildGLTFRig(
         }
     }
     let channels = 0;
+    /** Nodes whose morph targets some animation moves. */
+    const morphing = new Set<number>();
     for (const animation of animations) {
         for (const channel of Array.isArray(animation?.channels) ? animation.channels : []) {
             channels++;
             const at = nodeAt.get(channel?.target?.node ?? -1);
-            if (at !== undefined && PATHS[String(channel.target?.path)]) isBone[at] = 1;
+            if (at === undefined) continue;
+            const path = String(channel.target?.path);
+            if (PATHS[path]) isBone[at] = 1;
+            if (path === "weights" && morphsOf(nodes[at]).length > 0) {
+                isBone[at] = 1;
+                morphing.add(at);
+            }
         }
     }
     const limits = getModelLoaderLimits();
@@ -116,6 +136,11 @@ export function buildGLTFRig(
     if (count === 0) return undefined;
 
     const names: string[] = [];
+    const morphs = [...morphing].flatMap((at) =>
+        morphsOf(nodes[at]).map((morph) => ({ at, morph })),
+    );
+    const bones = count;
+    count += morphs.length;
     const parents = new Int32Array(count);
     const rest = new Float32Array(count * BONE_FLOATS);
     for (let i = 0; i < nodes.length; i++) {
@@ -128,6 +153,14 @@ export function buildGLTFRig(
         const { translation: t, rotation: r, scale: s } = node;
         rest.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z], bone * BONE_FLOATS);
     }
+    // A weight is the x of a bone below its node, so that everything clips do with bones works for it
+    morphs.forEach(({ at, morph }, k) => {
+        const node = nodes[at];
+        names.push(`${node.name}:${morph.name}`);
+        parents[bones + k] = node.bone ?? -1;
+        rest.set([morph.weight, 0, 0, 0, 0, 0, 1, 1, 1, 1], (bones + k) * BONE_FLOATS);
+        node.morphBones = [...(node.morphBones ?? []), bones + k];
+    });
     const skeleton = new BrioSkeleton("skeleton", names, parents, rest);
 
     const skins = skinDefs.map((def, i): BrioSkin | undefined => {
@@ -168,17 +201,17 @@ export function buildGLTFRig(
         used.add(name);
         const saved = readSavedClip(animation?.extras);
         const clip = new BrioAnimationClip(name, saved.options);
-        let morphs = 0;
+        /** Channels that move the morph targets of a node that has none. */
+        let without = 0;
         for (const channel of Array.isArray(animation?.channels) ? animation.channels : []) {
             const kind = String(channel?.target?.path);
-            if (kind === "weights") {
-                morphs++;
-                continue;
-            }
             const path = PATHS[kind];
-            const bone = nodes[nodeAt.get(channel?.target?.node ?? -1) ?? -1]?.bone;
+            const node = nodes[nodeAt.get(channel?.target?.node ?? -1) ?? -1];
+            const bone = node?.bone;
             const sampler = animation.samplers?.[channel?.sampler ?? -1];
-            if (!path || bone === undefined || !sampler) continue;
+            const targets = kind === "weights" ? node?.morphBones : undefined;
+            if (kind === "weights" && !targets) without++;
+            if ((!path && !targets) || bone === undefined || !sampler) continue;
             const keys = Number(doc.accessors?.[sampler.input]?.count);
             if (keys > limits.maxKeyframes) {
                 throw new BrioModelLimitError(
@@ -186,22 +219,22 @@ export function buildGLTFRig(
                 );
             }
             try {
-                clip.addTrack(
-                    names[bone],
-                    path,
-                    readFloats(sampler.input),
-                    readFloats(sampler.output),
-                    INTERPOLATIONS[sampler.interpolation ?? "LINEAR"] ?? "linear",
-                    bone,
-                );
+                const times = readFloats(sampler.input);
+                const values = readFloats(sampler.output);
+                const curve = INTERPOLATIONS[sampler.interpolation ?? "LINEAR"] ?? "linear";
+                if (path) clip.addTrack(names[bone], path, times, values, curve, bone);
+                targets?.forEach((target, k) => {
+                    const own = weightsOf(values, k, targets.length);
+                    clip.addTrack(names[target], "translation", times, own, curve, target);
+                });
             } catch (err) {
                 if (err instanceof BrioModelLimitError) throw err;
                 warnings.push(`Animation channel ignored: ${(err as Error).message}`);
             }
         }
-        if (morphs > 0) {
+        if (without > 0) {
             warnings.push(
-                `Animation '${name}': ${morphs} morph target channel(s) ignored; morph targets are not supported yet.`,
+                `Animation '${name}': ${without} morph target channel(s) ignored, because their nodes have no morph targets.`,
             );
         }
         for (const event of saved.events) clip.addEvent(event.time, event.name);

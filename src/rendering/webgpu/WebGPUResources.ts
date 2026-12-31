@@ -89,6 +89,11 @@ export class WebGPUResources {
     /** What is on the GPU, for `RenderBackend.memory`. */
     public readonly memory = new GpuMemory();
     readonly #geometries = new WeakMap<BrioMesh, GpuGeometry>();
+    /** Frees the GPU copy of a garbage-collected mesh, such as the shape of a destroyed object with morph targets. */
+    readonly #geometryFinalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<GpuGeometry>((geometry) => this.#freeGeometry(geometry))
+            : undefined;
     readonly #changedRange = { start: 0, end: 0 };
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
     /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
@@ -213,6 +218,7 @@ export class WebGPUResources {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#geometryFinalizer?.register(mesh, geometry, geometry);
         this.memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
@@ -480,16 +486,10 @@ export class WebGPUResources {
             this.#instances.delete(resource);
         } else if ("indices" in resource) {
             const geometry = this.#geometries.get(resource);
-            geometry?.position.destroy();
-            geometry?.normal.destroy();
-            geometry?.uv.destroy();
-            geometry?.joints?.destroy();
-            geometry?.weights?.destroy();
-            geometry?.colors?.destroy();
-            geometry?.index.destroy();
-            geometry?.wire?.destroy();
-            if (geometry) this.memory.remove("geometries", geometry);
+            if (!geometry) return;
             this.#geometries.delete(resource);
+            this.#geometryFinalizer?.unregister(geometry);
+            this.#freeGeometry(geometry);
         } else {
             for (const copies of [this.#textures, this.#linearTextures]) {
                 const image = copies.get(resource);
@@ -497,6 +497,18 @@ export class WebGPUResources {
                 copies.delete(resource);
             }
         }
+    }
+
+    #freeGeometry(geometry: GpuGeometry): void {
+        geometry.position.destroy();
+        geometry.normal.destroy();
+        geometry.uv.destroy();
+        geometry.joints?.destroy();
+        geometry.weights?.destroy();
+        geometry.colors?.destroy();
+        geometry.index.destroy();
+        geometry.wire?.destroy();
+        this.memory.remove("geometries", geometry);
     }
 
     #destroy(texture: GPUTexture): void {

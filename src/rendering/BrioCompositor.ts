@@ -440,6 +440,8 @@ export class BrioCompositor {
     /** Bounding spheres of meshes, computed once per mesh (positions are treated as immutable). */
     readonly #meshBounds = new WeakMap<BrioMesh, MeshBounds & { version: number }>();
     readonly #changedRange = { start: 0, end: 0 };
+    /** Bounds of an object whose morph targets move its vertices. */
+    readonly #morphedBounds: MeshBounds = { ...NO_BOUNDS };
     /**
      * World-space sphere `(x, y, z, radius)` of the culling, shadow box and cell tests. A typed array: the numbers of
      * an object or of a return value may be boxed, once per object and frame.
@@ -1835,6 +1837,7 @@ export class BrioCompositor {
             const mesh =
                 full && obj.lod && !instanced ? this.#levelMesh(obj, obj.lod, full, world) : full;
             if (mesh) {
+                const drawn = instanced ? mesh : (obj.morphState?.apply(mesh) ?? mesh);
                 if (instanced) {
                     this.#renderInstanced(obj, mesh, world, opacity, camera);
                 } else if (this.#isMeshVisible(obj, full ?? mesh, world, camera)) {
@@ -1845,7 +1848,7 @@ export class BrioCompositor {
                     // The visibility test left the bounding sphere there
                     if (picker.active) picker.pick(this.#sphere);
                     this.#submission.add(
-                        mesh,
+                        drawn,
                         this.#drawMaterial(obj),
                         world,
                         opacity,
@@ -1862,7 +1865,7 @@ export class BrioCompositor {
                     this.#stats.objects3DCulled++;
                     // A caster outside the view can still throw its shadow into it
                     if (obj.castShadow && this.#shadowCulling) {
-                        this.#queueShadowCaster(obj, mesh, world, opacity);
+                        this.#queueShadowCaster(obj, mesh, drawn, world, opacity);
                     }
                 }
             }
@@ -2416,14 +2419,20 @@ export class BrioCompositor {
     }
 
     /** Queues a culled caster for the shadow map when its bounding sphere reaches the shadow light's box. */
-    #queueShadowCaster(obj: BrioObject3D, mesh: BrioMesh, world: Mat4, opacity: number): void {
+    #queueShadowCaster(
+        obj: BrioObject3D,
+        mesh: BrioMesh,
+        drawn: BrioMesh,
+        world: Mat4,
+        opacity: number,
+    ): void {
         const material = this.#materials.byId(obj.materialId) ?? this.#defaultMaterial;
         // Transparent and wireframe items never cast, as in the visible path
         if (material.wireframe || material.opacity * opacity < 1) return;
         if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return;
         if (!this.#reachesShadowBox(this.#sphere, 0)) return;
         const skin = skinOf(obj, mesh);
-        this.#submission.add(mesh, material, world, 1, SHADOW_CAST, true, undefined, skin);
+        this.#submission.add(drawn, material, world, 1, SHADOW_CAST, true, undefined, skin);
         this.#stats.objects3DShadowOnly++;
     }
 
@@ -2496,9 +2505,25 @@ export class BrioCompositor {
 
     /** Bounding sphere of what `obj` draws, relative to it: of the current pose for a skinned mesh. */
     #boundsOf(obj: BrioObject3D, mesh: BrioMesh): Readonly<MeshBounds> {
-        return obj instanceof BrioSkinnedMesh && mesh.joints
-            ? obj.posedBounds(mesh)
-            : this.#localBounds(mesh);
+        const posed = obj instanceof BrioSkinnedMesh && mesh.joints !== undefined;
+        const bounds = posed ? obj.posedBounds(mesh) : this.#localBounds(mesh);
+        // Not `morphState?.reach ?? 0`, whose number would be boxed for every object
+        const morph = obj.morphState;
+        if (!morph || morph.reach === 0 || bounds.radius < 0) return bounds;
+        // Measuring the mixed vertices would cost as much as mixing them: grow by the longest way they can go
+        const by = posed ? morph.reach * obj.vertexScale[0] : morph.reach;
+        const out = this.#morphedBounds;
+        out.x = bounds.x;
+        out.y = bounds.y;
+        out.z = bounds.z;
+        out.radius = bounds.radius + by;
+        out.minX = bounds.minX - by;
+        out.minY = bounds.minY - by;
+        out.minZ = bounds.minZ - by;
+        out.maxX = bounds.maxX + by;
+        out.maxY = bounds.maxY + by;
+        out.maxZ = bounds.maxZ + by;
+        return out;
     }
 
     /** Measures the box of `mesh` and the sphere around its center into `out`. */

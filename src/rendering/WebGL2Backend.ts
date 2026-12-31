@@ -1022,6 +1022,11 @@ export class WebGL2Backend implements RenderBackend {
     #gpuTime: number | undefined;
 
     #geometries = new WeakMap<BrioMesh, GpuGeometry>();
+    /** Frees the GPU copy of a garbage-collected mesh, such as the shape of a destroyed object with morph targets. */
+    readonly #geometryFinalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<GpuGeometry>((geometry) => this.#freeGeometry(geometry))
+            : undefined;
     #textures = new WeakMap<BrioTexture, WebGLTexture>();
     /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
     #linearTextures = new WeakMap<BrioTexture, WebGLTexture>();
@@ -2158,6 +2163,12 @@ export class WebGL2Backend implements RenderBackend {
         const geometry = this.#geometries.get(mesh);
         if (!geometry) return;
         this.#geometries.delete(mesh);
+        this.#geometryFinalizer?.unregister(geometry);
+        this.#freeGeometry(geometry);
+    }
+
+    /** Deletes the buffers and vertex arrays of a mesh, unless the context was replaced since. */
+    #freeGeometry(geometry: GpuGeometry): void {
         this.#memory.remove("geometries", geometry);
         const gl = this.#gl;
         const buffers = geometry.wireBuffer
@@ -2167,10 +2178,12 @@ export class WebGL2Backend implements RenderBackend {
         if (geometry.wireVao) vaos.push(geometry.wireVao);
         if (geometry.instanceVao) vaos.push(geometry.instanceVao);
         for (const buffer of buffers) {
+            if (!this.#ownedBuffers.includes(buffer)) continue;
             removeItem(this.#ownedBuffers, buffer);
             if (gl && !this.#contextLost) gl.deleteBuffer(buffer);
         }
         for (const vao of vaos) {
+            if (!this.#ownedVaos.includes(vao)) continue;
             removeItem(this.#ownedVaos, vao);
             if (gl && !this.#contextLost) gl.deleteVertexArray(vao);
             if (this.#currentVao === vao) this.#currentVao = null;
@@ -2971,6 +2984,7 @@ export class WebGL2Backend implements RenderBackend {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#geometryFinalizer?.register(mesh, geometry, geometry);
         this.#memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }

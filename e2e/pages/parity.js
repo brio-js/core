@@ -836,6 +836,70 @@ function waves(late) {
     };
 }
 
+/** Mesh of `mesh` with every vertex moved by `move(x, y, z)`, for `morphTargetTo()`. */
+function reshaped(mesh, move) {
+    const shape = new B.BrioMesh(
+        "shape",
+        mesh.positions.slice(),
+        mesh.normals.slice(),
+        mesh.uvs,
+        mesh.indices,
+    );
+    for (let i = 0; i < shape.positions.length; i += 3) {
+        shape.positions.set(move(...shape.positions.subarray(i, i + 3)), i);
+    }
+    return shape.computeNormals();
+}
+
+/** Balls with morph targets, mixed and changed after the first frame, and a skinned tube that swells while it bends. */
+function morphs(weights) {
+    const tube = boundTube("swollen");
+    tube.primaryMesh.setMorphTargets([
+        tube.primaryMesh.morphTargetTo(
+            "swell",
+            reshaped(tube.primaryMesh, (x, y, z) => {
+                const by = 1 + Math.sin(y * 1.5) ** 2;
+                return [x * by, y, z * by];
+            }),
+        ),
+    ]);
+    const row = bentRow([tube]);
+    return {
+        preload: () => {
+            const ball = B.BrioMesh.createSphere("mesh_ball", 0.8, 24);
+            ball.setMorphTargets([
+                ball.morphTargetTo(
+                    "wavy",
+                    reshaped(ball, (x, y, z) => [x * (1 + 0.4 * Math.sin(y * 9)), y, z]),
+                ),
+                ball.morphTargetTo(
+                    "tall",
+                    reshaped(ball, (x, y, z) => [x, y > 0 ? y * 2 : y, z]),
+                ),
+            ]);
+            return [
+                ...row.preload(),
+                ball,
+                new B.BrioMaterial("mat", { color: "#d06030", shading: "standard" }),
+            ];
+        },
+        load: () => {
+            const objects = row.load();
+            objects.at(-1).setMorph("swell", weights);
+            return [
+                ...objects,
+                place(new B.BrioObject3D("still", "mesh_ball", "mat"), -2.6, 0.9, 0),
+                place(new B.BrioObject3D("wavy", "mesh_ball", "mat"), -0.8, 0.9, 1),
+                place(new B.BrioObject3D("both", "mesh_ball", "mat"), 2.2, 0.9, 0),
+            ];
+        },
+        then: (game) => {
+            game.gameObjects3D.get("wavy").setMorph("wavy", weights);
+            game.gameObjects3D.get("both").setMorph("wavy", weights).setMorph("tall", weights);
+        },
+    };
+}
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
@@ -889,6 +953,8 @@ export const scenes = {
     "vertex-colors": vertexColors,
     waves: waves(false),
     "waves-late": waves(true),
+    morphs: morphs(0.7),
+    "morphs-still": morphs(0),
     instances,
     skinning,
     binding: binding(),

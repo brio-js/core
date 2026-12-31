@@ -195,6 +195,30 @@ export class BrioAnimationClip {
     }
 
     /**
+     * Adds a track of the weight of a morph target (a smile, a closed eye). A weight is played as the `x` of a bone
+     * that no vertex follows, so it fades, mixes and layers like the bones do.
+     *
+     * @param target Bone of the target: `"<node>:<target>"` in the skeleton of a glTF model (`skeleton.boneNames`)
+     * @param times Key times in seconds
+     * @param weights One weight per key
+     * @param interpolation `"linear"` (default) or `"step"`
+     * @returns This clip
+     * @example
+     * ```ts
+     * clip.morph("Face:blink", [0, 0.05, 0.15], [0, 1, 0]);
+     * ```
+     */
+    public morph(
+        target: string,
+        times: ArrayLike<number>,
+        weights: ArrayLike<number>,
+        interpolation: "linear" | "step" = "linear",
+    ): this {
+        const values = Array.from(weights, (weight) => [weight, 0, 0]);
+        return this.addTrack(target, "translation", times, values, interpolation);
+    }
+
+    /**
      * Adds a track of any property (the loaders call it; `translation()`, `rotation()` and `scale()` read better).
      *
      * @param bone Bone name

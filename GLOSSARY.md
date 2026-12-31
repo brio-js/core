@@ -298,6 +298,10 @@ _Avoid_: Geometry, Shape3D
 A color for each vertex of a mesh, blended across its triangles and multiplied with the color of the material.
 _Avoid_: Vertex Paint, Instance Tint (one color for a whole instance)
 
+**Morph Target (`BrioMorphTarget`)**:
+Another shape of a mesh with the same vertices, such as a smile. An object mixes the shapes by a weight each.
+_Avoid_: Blend Shape, Shape Key
+
 **Material (`BrioMaterial`)**:
 The surface appearance definition of a 3D mesh, specifying color, textures, shading mode, and opacity.
 _Avoid_: Skin, ShaderConfig

@@ -34,6 +34,7 @@ const SCENES = [
     "vertex-colors",
     "waves",
     "waves-late",
+    "morphs",
     "instances",
     "skinning",
     "binding",

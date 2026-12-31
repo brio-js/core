@@ -1,4 +1,5 @@
 import type { BrioObject3D } from "../objects/BrioObject3D";
+import type { MorphState } from "../objects/MorphState";
 import {
     normalizeQuat,
     sampleTrack,
@@ -170,6 +171,17 @@ interface Attachment {
     readonly bone: number;
 }
 
+/** The weight of a morph target of an object, and the bone whose `x` carries it. */
+interface BoundMorph {
+    readonly object: BrioObject3D;
+    readonly state: MorphState;
+    readonly bone: number;
+    readonly target: string;
+    readonly slot: number;
+    /** The weight the pose had last, in an array so that writing it allocates nothing. */
+    readonly last: Float32Array;
+}
+
 /** Listener of a clip event. */
 export type BrioAnimatorEventListener = (event: Readonly<BrioClipEvent>, clip: string) => void;
 
@@ -213,6 +225,8 @@ export class BrioAnimator {
     ];
     /** Objects that stand for a bone (kept model nodes): they receive its local transform. */
     readonly #nodes: Attachment[] = [];
+    /** Weights of morph targets that a bone stands for. */
+    readonly #morphs: BoundMorph[] = [];
     /** Objects following a bone in model space (`attach()`). */
     readonly #attachments: Attachment[] = [];
     readonly #postPose: ((pose: BrioPose, deltaTime: number) => void)[] = [];
@@ -728,6 +742,18 @@ export class BrioAnimator {
     }
 
     /**
+     * Links the weight of a morph target of `object` to the bone that carries it, in its `x`.
+     *
+     * @internal
+     */
+    public bindMorph(object: BrioObject3D, bone: number, target: string): void {
+        const state = object.useMorphs();
+        const slot = state.slotOf(target);
+        const last = new Float32Array(1).fill(this.#pose.local[bone * BONE_FLOATS]);
+        this.#morphs.push({ object, state, bone, target, slot, last });
+    }
+
+    /**
      * Advances playback and computes the pose. The game calls it; call it yourself only with
      * `updateMode: "manual"`.
      *
@@ -868,6 +894,10 @@ export class BrioAnimator {
         for (const { object, bone } of this.#nodes) {
             const twin = counterpart(object);
             if (twin) copy.#nodes.push({ object: twin, bone });
+        }
+        for (const { object, bone, target } of this.#morphs) {
+            const twin = counterpart(object);
+            if (twin) copy.bindMorph(twin, bone, target);
         }
         for (const { object, bone } of this.#attachments) {
             const twin = counterpart(object);
@@ -1299,6 +1329,14 @@ export class BrioAnimator {
             S.y = local[o + 8];
             S.z = local[o + 9];
             writeTransform(object);
+        }
+        for (let i = 0; i < this.#morphs.length; i++) {
+            const { state, bone, slot, last } = this.#morphs[i];
+            const at = bone * BONE_FLOATS;
+            // Only when the clips change it, so that a weight set by hand holds while they leave it alone
+            if (last[0] === local[at]) continue;
+            last[0] = local[at];
+            state.write(slot, local, at);
         }
         if (this.#attachments.length === 0) return;
         this.#pose.updateWorld();

@@ -432,7 +432,7 @@ export type {
 } from "./physics/BrioCharacterBody";
 export type { CameraBounds2D, CameraScreenSpace2D } from "./cameras/BrioCamera2D";
 export type { LayerProjection2D } from "./cameras/layerView";
-export type { BrioMeshAttribute } from "./assets/BrioMesh";
+export type { BrioMeshAttribute, BrioMorphTarget } from "./assets/BrioMesh";
 export type { BrioLODLevel, BrioLODOptions } from "./assets/BrioLOD";
 export type {
     CameraProjection3D,

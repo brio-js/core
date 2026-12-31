@@ -3,19 +3,26 @@ import { Vec3 } from "../math/vec3";
 import { parseCanvasColor, srgbToLinear } from "../rendering/color";
 import type { CSSColor } from "../tools/base_types";
 
+/**
+ * Another shape of a mesh, such as a smile or a closed eye: how far each vertex moves from where the mesh has it. An
+ * object mixes the shapes of its mesh with `object.setMorph(name, weight)`.
+ */
+export interface BrioMorphTarget {
+    /** Name used by `object.setMorph()`. */
+    readonly name: string;
+    /** Movement of each vertex at weight `1`: x, y and z. */
+    readonly positions: Float32Array;
+    /** Change of the normal of each vertex at weight `1`; without it the normals stay. */
+    readonly normals?: Float32Array;
+    /** Weight an instance of a model starts with (defaults to `0`). */
+    readonly weight?: number;
+}
+
 /** Data of a `BrioMesh` that can change after it was drawn (see `markAttributeDirty()`). */
 export type BrioMeshAttribute = "positions" | "normals" | "uvs" | "colors";
 
 /** Changes a mesh remembers: a GPU copy that missed more of them is written again in full. */
 const REMEMBERED_CHANGES = 8;
-
-/** One call of `markAttributeDirty()`: the vertices from `start` up to `end`. */
-interface MeshChange {
-    attribute: BrioMeshAttribute;
-    version: number;
-    start: number;
-    end: number;
-}
 
 /**
  * 3D geometric surface (`BrioMesh`) composed of contiguous `positions` (`Float32Array`),
@@ -50,7 +57,11 @@ export class BrioMesh {
     #colors: Float32Array | undefined;
     #version: number = 0;
     #layoutVersion: number = 0;
-    readonly #changes: MeshChange[] = [];
+    /** The last calls of `markAttributeDirty()`: what changed in each, and its version, first vertex and end. */
+    readonly #changed: (BrioMeshAttribute | undefined)[] = new Array<undefined>(REMEMBERED_CHANGES);
+    /** Three integers per change. Fields of an object would be boxed in every call. */
+    readonly #changes = new Int32Array(REMEMBERED_CHANGES * 3);
+    #morphTargets: readonly BrioMorphTarget[] = [];
 
     /**
      * Creates a new `BrioMesh` instance from typed geometry buffers.
@@ -145,6 +156,69 @@ export class BrioMesh {
         return this;
     }
 
+    /** Other shapes of this mesh that its objects can mix (`object.setMorph()`), empty for most meshes. */
+    public get morphTargets(): readonly BrioMorphTarget[] {
+        return this.#morphTargets;
+    }
+
+    /**
+     * Gives the mesh its morph targets; glTF models bring theirs. The arrays are kept, not copied, and must not change
+     * afterwards.
+     *
+     * @param targets Targets with a movement for every vertex, whose names differ
+     * @returns This mesh
+     * @throws {RangeError} When a target does not have three values per vertex, or a name repeats
+     * @example
+     * ```ts
+     * const puffed = BrioMesh.createSphere("shape_puffed", 1.4);
+     * const ball = BrioMesh.createSphere("mesh_ball", 1);
+     * ball.setMorphTargets([ball.morphTargetTo("puff", puffed)]);
+     * fish.setMorph("puff", 0.5); // half way, on the object that draws "mesh_ball"
+     * ```
+     */
+    public setMorphTargets(targets: readonly BrioMorphTarget[]): this {
+        const size = this.positions.length;
+        const names = new Set<string>();
+        for (const { name, positions, normals } of targets) {
+            if (positions.length !== size || (normals && normals.length !== size)) {
+                throw new RangeError(
+                    `BrioMesh '${this.#name}': the morph target '${name}' needs ${size} values, got ${positions.length}${normals ? ` and ${normals.length}` : ""}.`,
+                );
+            }
+            if (names.has(name)) {
+                throw new RangeError(
+                    `BrioMesh '${this.#name}': two morph targets are called '${name}'.`,
+                );
+            }
+            names.add(name);
+        }
+        this.#morphTargets = targets.slice();
+        return this;
+    }
+
+    /**
+     * Makes the morph target that turns this mesh into another one with the same vertices, such as a copy whose
+     * `positions` were changed.
+     *
+     * @param name Name of the target
+     * @param shape Mesh with the shape at weight `1`
+     * @throws {RangeError} When the meshes have different numbers of vertices
+     */
+    public morphTargetTo(name: string, shape: BrioMesh): BrioMorphTarget {
+        if (shape.vertexCount !== this.vertexCount) {
+            throw new RangeError(
+                `BrioMesh '${this.#name}': the shape '${shape.name}' has ${shape.vertexCount} vertices, not ${this.vertexCount}.`,
+            );
+        }
+        const from = (to: Float32Array, base: Float32Array): Float32Array =>
+            to.map((value, i) => value - base[i]);
+        return {
+            name,
+            positions: from(shape.positions, this.positions),
+            normals: from(shape.normals, this.normals),
+        };
+    }
+
     /**
      * Counts the changes of the vertices: `markAttributeDirty()` and `setColors()` add one. Whoever holds a copy of the mesh
      * compares it.
@@ -189,13 +263,10 @@ export class BrioMesh {
         if (!(to > from)) return this;
         const version = ++this.#version;
         const slot = version % REMEMBERED_CHANGES;
-        const change = this.#changes[slot];
-        if (change) {
-            change.attribute = attribute;
-            change.version = version;
-            change.start = from;
-            change.end = to;
-        } else this.#changes[slot] = { attribute, version, start: from, end: to };
+        this.#changed[slot] = attribute;
+        this.#changes[slot * 3] = version;
+        this.#changes[slot * 3 + 1] = from;
+        this.#changes[slot * 3 + 2] = to;
         return this;
     }
 
@@ -217,13 +288,13 @@ export class BrioMesh {
         out.start = 0;
         out.end = this.vertexCount;
         if (this.#version - version > REMEMBERED_CHANGES) return true;
-        let start = Infinity;
+        const changes = this.#changes;
+        let start = out.end;
         let end = 0;
-        for (const change of this.#changes) {
-            // The first change goes to slot 1, which leaves a hole at slot 0
-            if (!change || change.version <= version || change.attribute !== attribute) continue;
-            start = Math.min(start, change.start);
-            end = Math.max(end, change.end);
+        for (let i = 0; i < REMEMBERED_CHANGES; i++) {
+            if (this.#changed[i] !== attribute || changes[i * 3] <= version) continue;
+            if (changes[i * 3 + 1] < start) start = changes[i * 3 + 1];
+            if (changes[i * 3 + 2] > end) end = changes[i * 3 + 2];
         }
         out.start = start;
         out.end = end;

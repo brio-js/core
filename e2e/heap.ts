@@ -23,6 +23,7 @@ export type Scenario =
     | "shadows3d"
     | "instances3d"
     | "skinned3d"
+    | "morphs3d"
     | "levels3d"
     | "props3d"
     | "physics"
@@ -54,7 +55,9 @@ export async function engineBytesPerFrame(
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
             const instanced = scenario === "instances3d";
             // Skinned characters with their own pose, animated by a clip and seen by a shadow-casting sun
-            const skinned = scenario === "skinned3d";
+            // Characters whose clip moves a morph target too (A-06)
+            const morphing = scenario === "morphs3d";
+            const skinned = scenario === "skinned3d" || morphing;
             // Objects that change their level of detail, pass their cull distance and leave the sectors in sight while the
             // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
@@ -114,13 +117,19 @@ export async function engineBytesPerFrame(
             const skeleton = B.BrioSkeleton.create("s", [
                 { name: "root" },
                 { name: "tip", parent: "root", position: [0, 0.5, 0] },
+                { name: "box:grow", parent: "root" },
             ]);
             const skin = B.BrioSkin.fromRestPose("skin", skeleton);
+            if (morphing) {
+                const large = B.BrioMesh.createBox("large", 2, 2, 2);
+                bent.setMorphTargets([bent.morphTargetTo("grow", large)]);
+            }
             const sway = new B.BrioAnimationClip("sway").rotation(
                 "tip",
                 [0, 1, 2],
                 [0, 0, 0, 1, 0, 0, 0.38268, 0.92388, 0, 0, 0, 1],
             );
+            if (morphing) sway.morph("box:grow", [0, 1, 2], [0, 1, 0]);
             // Root motion there and back, mixed with the sway in a blend space (A-05). Posed in every frame: with an
             // `updateRate` the JIT sees half the calls and would need a longer warm-up
             const step = new B.BrioAnimationClip("step").translation(
@@ -138,6 +147,7 @@ export async function engineBytesPerFrame(
                 );
                 const animator = new B.BrioAnimator(object, object.pose, [sway, step]);
                 object.animator = animator;
+                if (morphing) animator.bindMorph(object, 2, "grow");
                 animator.addBlendSpace("mix", [
                     { clip: "sway", at: 0 },
                     { clip: "step", at: 1 },
