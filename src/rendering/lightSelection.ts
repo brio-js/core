@@ -257,7 +257,8 @@ export class ViewLights {
         for (let i = 0; i < lights.length; i++) {
             const light = lights[i];
             if (!isPunctual(light)) continue;
-            light.position.writeTo(position, 0);
+            light.syncWorld();
+            light.writeWorldPosition(position, 0);
             const x = position[0];
             const y = position[1];
             const z = position[2];

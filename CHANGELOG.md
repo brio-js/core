@@ -6,6 +6,14 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Lights that follow objects** (part of R-12): `object.addLight(light)`, `removeLight()` and `object.lights`. The light
+  moves and turns with the object, goes when the object is hidden or leaves the scene, and is copied with it.
+  `light.parent` names the object, and `BrioLight.clone()` copies a light.
+- glTF lights (`KHR_lights_punctual`, part of R-12): `model.instantiate(name, { lights: true, lightScale })` creates them
+  on the objects of their nodes. The extension is built in, so `BrioModel.registerExtension()` refuses that name.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

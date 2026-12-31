@@ -290,6 +290,8 @@ export class BrioCompositor {
     /** Chooses the point and spot lights of each draw when a pass has more of them than a draw takes. */
     readonly #lightPicker = new LightPicker();
     readonly #viewLights = new ViewLights();
+    /** Lights of the source being drawn, when some belong to objects. */
+    readonly #sceneLights: BrioLight[] = [];
     /** Whether `#setViewLights()` has reported lights left out. */
     #warnedLights: boolean = false;
     readonly #staticCaches = new WeakMap<BrioLayer, Map<BrioCamera2D, StaticLayerCache>>();
@@ -1215,8 +1217,7 @@ export class BrioCompositor {
         // A backend that draws on the 2D canvas itself comes after what another one has drawn
         if (this.#gpuFrame !== backend) this.#present();
         this.#gpuFrame = backend;
-        const lights =
-            source.lights && source.lights.length > 0 ? source.lights : this.#defaultLights;
+        const lights = this.#lightsOf(source);
         const crowded = ViewLights.isCrowded(lights);
         if (!crowded) this.#setLights(backend, lights);
 
@@ -1255,6 +1256,31 @@ export class BrioCompositor {
         this.#pass.viewProjection = NO_VIEW_PROJECTION;
         this.#boundsQueue.fill(undefined, 0, this.#boundsCount);
         this.#boundsCount = 0;
+    }
+
+    /**
+     * Lights of a source: its own and those of its visible objects, or the default rig when it has none at all. A source
+     * whose only lights belong to hidden objects is dark.
+     */
+    #lightsOf(source: CompositorSource): readonly BrioLight[] {
+        const own = source.lights;
+        const count = own ? own.length : 0;
+        let attached = false;
+        for (let i = 0; own && i < count && !attached; i++) attached = own[i].parent !== undefined;
+        for (let i = 0; i < source.objects3D.length && !attached; i++) {
+            attached = source.objects3D[i].hasLights;
+        }
+        if (!attached) return own && count > 0 ? own : this.#defaultLights;
+        const lights = this.#sceneLights;
+        let size = 0;
+        // A light of an object counts through its object only
+        for (let i = 0; own && i < count; i++) if (!own[i].parent) lights[size++] = own[i];
+        for (let i = 0; i < source.objects3D.length; i++) {
+            const object = source.objects3D[i];
+            if (!object.parent) size = object.collectLights(lights, size);
+        }
+        if (lights.length > size) lights.length = size;
+        return lights;
     }
 
     #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {

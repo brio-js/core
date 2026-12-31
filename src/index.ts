@@ -147,13 +147,19 @@ export type {
     BrioShaderVariant,
 } from "./assets/BrioShader";
 export type { BrioShadowOptions } from "./objects/BrioLight";
-export type { BrioModelOptions, ModelFormat, ModelBoundingBox } from "./assets/BrioModel";
+export type {
+    BrioInstantiateOptions,
+    BrioModelOptions,
+    ModelFormat,
+    ModelBoundingBox,
+} from "./assets/BrioModel";
 export type {
     ParsedModelData,
     ParsedModelNode,
     ParsedModelLevels,
     OBJLoaderOptions,
 } from "./assets/loaders/OBJLoader";
+export type { ParsedModelLight } from "./assets/loaders/gltfLights";
 export type {
     StartingTime,
     IterationTypes,

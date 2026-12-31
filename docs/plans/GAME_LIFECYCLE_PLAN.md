@@ -67,7 +67,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
-| WP-16 lights | Point and spot done, 64 per view and 8 per object, lights are not in the ECS | R-12 |
+| WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, not in snapshots | R-12 |
 | WP-17 standard material | Scalar roughness and metalness, emissive | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
@@ -143,9 +143,8 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **R-12** slice 2: lights that follow objects, in the ECS and from glTF files (slice 1, 64 lights per view, is done).
-2. **T-07** mixing 2D and 3D, unblocked by T-01.
-3. **R-10** grid of static objects, when a game needs it.
+1. **T-07** mixing 2D and 3D, unblocked by T-01.
+2. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
 P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
@@ -522,7 +521,7 @@ decoder, and re-encode the KayKit models of the showcase; an e2e test renders a 
 the original (and within tolerance with 8-bit octahedral normals). A test walks the imports of `src/index.ts` to
 check that the core never reaches the plugin.
 
-#### R-12 Lights at scale `[~]` (parenting, ECS and glTF import open)
+#### R-12 Lights at scale `[~]` (lights in snapshots open)
 
 P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rendering`, `ecs`.
 
@@ -551,6 +550,15 @@ no program was added. Both acceptance tests are in `tests/rendering/LightSelecti
   shows it.
 - A light may appear or vanish on an object when another one overtakes it. Give lights a `range` to keep this rare.
 - Canvas2D evaluates every light of the pass for each triangle, without the limit of 8.
+
+Done (slice 2, 2026-12-31): `object.addLight()` and the import of `KHR_lights_punctual`. Decisions taken:
+
+- Lights stay facade objects instead of ECS entities. Following an object needs only its world matrix, and a scene has
+  tens of lights, not thousands. What the ECS would still add is lights in binary snapshots, which stays open: it needs
+  a new section of the format.
+- A hidden object takes its lights with it. A scene whose only lights belong to hidden objects is dark; the default rig
+  is only for scenes without any light.
+- `instantiate()` creates the lights of a file only when asked, so models that load today keep their look.
 
 #### R-13 Low-fidelity rendering kit `[ ]`
 

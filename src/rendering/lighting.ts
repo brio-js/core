@@ -95,6 +95,11 @@ export function createLightingEnvironment(): LightingEnvironment {
 /** Direction being read: typed, because reading the accessors of a vector may allocate its numbers. */
 const scratch = new Float32Array(3);
 
+/** Length of `scratch`. Not `Math.hypot`, which allocates its arguments on every call. */
+function scratchLength(): number {
+    return Math.sqrt(scratch[0] * scratch[0] + scratch[1] * scratch[1] + scratch[2] * scratch[2]);
+}
+
 const colorCache = new Map<string, [number, number, number]>();
 
 /** Linear RGB of a CSS hex / `rgb()` color (white when it cannot be parsed). */
@@ -141,6 +146,8 @@ export function buildLightingEnvironment(
     // Same lights with the same versions: nothing to rebuild (the common case, every frame) (D-04)
     const sources = out.sources;
     const versions = out.sourceVersions;
+    // Lights that belong to objects follow them: their version changes when they have moved
+    for (let i = 0; i < lights.length; i++) lights[i].syncWorld();
     if (out.version !== 0 && sources.length === lights.length) {
         let same = true;
         for (let i = 0; i < lights.length; i++) {
@@ -184,8 +191,8 @@ export function buildLightingEnvironment(
                 break;
             case "directional": {
                 if (out.directionalCount >= MAX_DIRECTIONAL_LIGHTS) break;
-                light.direction.writeTo(scratch, 0);
-                const len = Math.hypot(scratch[0], scratch[1], scratch[2]);
+                light.writeWorldDirection(scratch, 0);
+                const len = scratchLength();
                 if (len === 0) break;
                 const o = out.directionalCount * 3;
                 // Shaders use the direction toward the light (opposite to the rays)
@@ -214,12 +221,12 @@ export function buildLightingEnvironment(
             case "spot": {
                 if (out.punctualCount >= MAX_PUNCTUAL_LIGHTS) break;
                 const o = out.punctualCount * 4;
-                light.position.writeTo(out.punctualPositions, o);
+                light.writeWorldPosition(out.punctualPositions, o);
                 out.punctualPositions[o + 3] = light.range;
                 addScaled(out.punctualColors, o, linearRgb(light.color), light.intensity);
                 out.punctualColors[o + 3] = light.type === "spot" ? PUNCTUAL_SPOT : PUNCTUAL_POINT;
-                light.direction.writeTo(scratch, 0);
-                const len = Math.hypot(scratch[0], scratch[1], scratch[2]) || 1;
+                light.writeWorldDirection(scratch, 0);
+                const len = scratchLength() || 1;
                 out.punctualDirections[o] = scratch[0] / len;
                 out.punctualDirections[o + 1] = scratch[1] / len;
                 out.punctualDirections[o + 2] = scratch[2] / len;

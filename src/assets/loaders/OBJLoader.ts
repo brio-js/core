@@ -1,3 +1,4 @@
+import type { ParsedModelLight } from "./gltfLights";
 import type { BrioAnimationClip } from "../../animation/BrioAnimationClip";
 import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
 import { BrioMesh } from "../BrioMesh";
@@ -83,6 +84,8 @@ export interface ParsedModelNode {
     skin?: number;
     /** Coarser levels of detail of a node that draws one mesh (glTF `MSFT_lod`). */
     lod?: ParsedModelLevels;
+    /** Light the node holds (glTF `KHR_lights_punctual`). */
+    light?: ParsedModelLight;
     /** Whether the node is a joint of a skin. */
     joint: boolean;
     /** Index of the node in `ParsedModelData.skeleton`, when it is one of its bones. */

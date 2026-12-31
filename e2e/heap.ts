@@ -230,6 +230,15 @@ export async function engineBytesPerFrame(
                             cube.sector = i % 2 === 0 ? "near" : "far";
                             // One layer, or one of two combinations in turn
                             cube.renderLayers = i % 4 === 0 ? 1 : i % 8 === 2 ? 3 : 5;
+                            // Lights that turn with their object
+                            if (i % 10 === 0) {
+                                cube.addLight(
+                                    new B.BrioLight(`own${i}`, "spot", {
+                                        position: { x: 0.5, y: 0.5, z: 0 },
+                                        range: 5.5,
+                                    }),
+                                );
+                            }
                         }
                         cube.transform.position.x =
                             (i % 20) - 10 + (shadows && i % 2 === 0 ? 60 : 0);
