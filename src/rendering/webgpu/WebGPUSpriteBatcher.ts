@@ -10,6 +10,7 @@ import {
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
 } from "../gpu/SpritePacking";
+import { textureBytes } from "../gpu/GpuMemory";
 import type { CompilerWatch } from "./CompilerWatch";
 import { GpuArena } from "./GpuArena";
 import { pushShaderParameters } from "./ShaderParameters";
@@ -121,6 +122,11 @@ export class WebGPUSpriteBatcher {
     #lastMaterial: BrioMaterial | undefined;
     #lastPipeline: CanvasPipeline | undefined;
     #textures = new WeakMap<SpriteImage, SpriteTexture>();
+    /** Destroys the texture of an image that was garbage-collected. */
+    readonly #finalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<SpriteTexture>((entry) => this.#destroy(entry))
+            : undefined;
     readonly #batches: SpriteBatch[] = [];
     #batchCount: number = 0;
     /** Number of the last batch, never reused, so an image knows whether its slots belong to it. */
@@ -529,6 +535,7 @@ export class WebGPUSpriteBatcher {
             true,
             reuse ? entry?.copy.texture : undefined,
         );
+        this.#resources.memory.set("textures", texture, textureBytes(width, height, mipmaps));
         const copy =
             entry && reuse
                 ? entry.copy
@@ -540,7 +547,10 @@ export class WebGPUSpriteBatcher {
                       smooth: undefined,
                   };
         if (entry) {
-            if (!reuse) this.#retired.push(entry.copy.texture);
+            if (!reuse) {
+                this.#retired.push(entry.copy.texture);
+                this.#resources.memory.remove("textures", entry.copy.texture);
+            }
             entry.copy = copy;
             entry.width = width;
             entry.height = height;
@@ -564,10 +574,29 @@ export class WebGPUSpriteBatcher {
             smoothSlot: -1,
         };
         this.#textures.set(image, created);
+        this.#finalizer?.register(image, created, created);
         // A new src decodes into the same element: upload it again then
         (image as HTMLImageElement).addEventListener?.("load", () => {
             created.stale = true;
         });
         return created;
+    }
+
+    /** Destroys the texture of `image`; it is uploaded again if drawn later. */
+    public release(image: SpriteImage): void {
+        const entry = this.#textures.get(image);
+        if (!entry) return;
+        this.#textures.delete(image);
+        this.#finalizer?.unregister(entry);
+        if (this.#lastImage === image) {
+            this.#lastImage = undefined;
+            this.#current = undefined;
+        }
+        this.#destroy(entry);
+    }
+
+    #destroy(entry: SpriteTexture): void {
+        entry.copy.texture.destroy();
+        this.#resources.memory.remove("textures", entry.copy.texture);
     }
 }

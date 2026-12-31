@@ -19,6 +19,7 @@ test.describe("game loop allocation budget", () => {
         ["text", 5, 100],
         ["tilemap", 2, 40],
         ["boxes3d", 5, 100],
+        ["scaled3d", 5, 100],
         ["shadows3d", 6, 100],
         ["instances3d", 3, 20],
         ["skinned3d", 5, 100],
@@ -26,6 +27,7 @@ test.describe("game loop allocation budget", () => {
         ["props3d", 5, 100],
         ["particles", 4, 40],
         ["physics", 10, 200],
+        ["ground3d", 10, 100],
     ] as [Scenario, number, number][]) {
         test(`${scenario}: engine garbage does not grow with the object count`, async ({
             page,

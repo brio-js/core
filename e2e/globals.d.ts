@@ -1,4 +1,4 @@
-import type { BrioStorage, BrioTextReveal } from "../src/index";
+import type { BrioStorage, BrioObject3D, BrioTextReveal } from "../src/index";
 
 /**
  * Values the e2e pages and page scripts put on `window`, so the specs read them with their types. Each page sets only
@@ -18,6 +18,11 @@ declare global {
         __brioBackendGL?: WebGL2RenderingContext;
         /** The context-loss extension of that context. */
         __brioLoseContext?: WEBGL_lose_context;
+        /** The ground and the robot of the uneven steps example. */
+        steps?: {
+            groundAt(x: number, z: number): { height: number };
+            hero(): BrioObject3D;
+        };
         /** Runs `n` frames of the heap scenario. */
         __run?: (n: number) => void;
     }

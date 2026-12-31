@@ -6,6 +6,121 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+Most code written for 0.6 needs no change; read "Changed" if a game uses glTF models, changes `game.scenes` directly, or
+preloads assets twice under one name. `@brio-js/xr` needs 0.1.0-beta.4 or later with this version.
+
+### Added
+
+- **Procedural animation** (A-09), in a separate entry, `@brio-js/core/procedural`, whose solvers edit the pose after the
+  clips from `animator.postPose()`:
+  - `BrioTwoBoneIK` bends a limb so its end reaches a world point, with a `pole` for the knee or elbow, a `weight`, and a
+    `normal` that tilts a foot to the ground.
+  - `BrioLookAt` turns a bone to a world point within `maxYaw` and `maxPitch`, with a soft start and stop.
+  - `BrioSpringBones` swings a chain of bones behind the movement of the character, for hair, tails and antennas.
+- **Level meshes as colliders** (P-04): `object.addMeshCollider(BrioCollisionMesh.fromModel(model))` makes rays, casts,
+  overlaps, `BrioCharacterBody3D` and bodies meet the triangles of a level, with its position, rotation and scale. The
+  triangles are sorted into a bounding volume hierarchy, so a query tests the few near it.
+- **Capsules and turned boxes** (P-04): the collider shape `"capsule"`, `collision.oriented` for boxes, spheres and capsules
+  that turn with their object, and `game.physics.capsuleCast3D()`. `BrioCharacterBody3D` takes a capsule.
+- **Render scale** (Q-01): `game.rendering.renderScale` and `camera.renderScale` draw the 3D passes with fewer pixels, down to
+  a quarter per side, and enlarge them (`upscale`: `"linear"` or `"nearest"`). 2D layers, texts and the UI stay sharp.
+  `game.rendering.dynamicResolution` lowers the scale while frames take too long. WebGPU and WebGL2; `Canvas2DBackend`
+  draws at full resolution and says so once.
+- **Pixel art on any screen** (Q-01): `game.useFullScreen("integer")` gives every logical pixel a whole number of screen
+  pixels, and `camera2D.pixelSnap` draws the view and its objects at whole canvas pixels.
+- `game.useFullScreen(mode, element)` follows the size of an element instead of the window.
+- `renderStats.renderScale3D`.
+- **Several scenes at once** (C-02): `game.scenes` is a `BrioSceneManager`. `load(name, { mode: "additive", activate })` loads
+  a scene while the others run and returns a `BrioSceneLoad` with `onProgress()`, `ready`, `allowActivation()`, `done` and
+  `cancel()`; `unload(name)` frees a scene and its assets; `setActive(name)` picks the scene whose cameras, sounds and
+  requests come first; `push(name)` opens a pause menu over the scenes, which stop, and `pop()` closes it. `scene.order`,
+  `scene.visible` and `scene.view` say how the open scenes are drawn: with `view = "active"`, a scene is drawn through the
+  cameras of the active one, in the same 3D passes and with the lights of both.
+- **Scene transitions** (C-03): `game.scenes.transition(name, { type, duration, color })` covers the canvas with a `"fade"`, a
+  `"wipe"`, an `"iris"` or a function of yours, changes the scene behind it and uncovers it. `loading` names a scene to show
+  while the new one loads, and the actions of `game.input` report nothing meanwhile unless `blockInput` is `false`. When the
+  new scene cannot be loaded, the old one shows again and `done` rejects.
+- `game.input.blocked` makes every action report nothing, for cutscenes.
+- **Cameras that draw into an image** (P-05): `camera3D.renderTarget` for minimaps, mirrors and screens; a material shows the
+  image of the same frame with `target.texture()`. WebGPU and WebGL2; `Canvas2DBackend` leaves these cameras out and says so
+  once.
+- **Reverb zones** (S-04): positional sounds inside a `BrioReverbZone` (`game.audio.addReverbZone()`) echo, with `decay`,
+  `damping`, `wet` and a `fade` around the zone. The echo is made in code, so it needs no file.
+- **Sounds behind walls** (S-04): sounds played with `occlusion: true` are muffled while a solid collider stands between them
+  and the listener. `game.audio.occlusion` has the collision `groups`, the `cutoff` and the `interval` between checks.
+- **Material maps** (R-03): `normalMap` with `normalScale`, `metallicRoughnessMap`, `occlusionMap` with
+  `occlusionStrength`, and `emissiveMap`, on WebGL2 and WebGPU. Normal maps need no tangents. `Canvas2DBackend` ignores
+  them, as it ignores `texture`.
+- **Blended textures** (R-03): `material.alphaMode` is `"opaque"`, `"mask"` or `"blend"`. A blended material mixes each pixel
+  by its alpha and is drawn after the opaque ones, from back to front.
+- glTF materials (R-03): the loader reads every core texture, `KHR_materials_unlit` and `KHR_texture_transform`, and
+  `model.toGLB()` writes the new maps. The option `shading` of `BrioModel` chooses the shading of the materials.
+- **2D visuals** (T-02):
+  - `BrioNineSlice` gives a panel or a button any size with borders that do not stretch (`insets`, `fill: "repeat"`,
+    `center`, `borderScale`).
+  - `BrioRepeatedSprite` fills an area with copies of a sprite and scrolls them (`scroll()`, `offset`, `tileScale`). Only the
+    copies on screen are drawn.
+  - `BrioShape2D` draws rectangles, with round corners too, circles, ellipses, lines and polygons with `fill` and `stroke`.
+  - `BrioBitmapFont` and `BrioBitmapText` draw text with the characters of an image, from a grid or a BMFont description
+    (text, XML or JSON) with one image, with kerning, alignment, line breaks and a whole `scale`.
+  - `BrioPalette` shows colors of an image as others: `object.palette` swaps them, and `cycle()` moves them for water, lava
+    and lights.
+  - `BrioFont` loads a font file in `preload()`, so texts are measured and drawn with it from the first frame.
+- **Tile maps** (T-02): turned tiles (`setTile(col, row, id, { x, y, diagonal })`, `getTileFlip()`), several sheets
+  (`addTileset(sheet, firstId)`) and animated tiles (`animateTile(id, frames)`). `BrioTileMap.fromTiled()` reads all three;
+  `tilesets` gives it the sheets in the order of the file.
+- Checkpoints, saves and `game.restart()` cover every open scene, and leave out those opened with `push()`.
+- **Loading that can be followed and survives errors** (C-01): `game.loading` lists what is loading with its bytes, tries and
+  errors, `ratio` and `on("start" | "progress" | "end" | "error")`. `retries` and `retryDelay` try again after a network
+  failure, `onError = "placeholder"` goes on with a magenta image or box, or with silence, and `urlModifier` changes the
+  URL of every file. `game.preload()` and `scene.preload()` take `cache`, `onError` and `retries` for one load.
+- `game.loadAssets(assets, { owner })` loads assets while the game runs, and `game.releaseAssets(owner)` frees those that
+  nobody else asked for.
+- `renderStats.memory`: geometries, textures and estimated bytes on the GPU. Backends report it in `memory` and free the
+  images of 2D sprites with `releaseImage()`.
+- **Models written as glTF** (A-10): `await model.toGLB()` gives the bytes of a `.glb` file with the nodes, meshes, materials
+  and textures, skins, clips, lights and levels of detail of a model. Loading it gives the same data, with the events,
+  `loop` and `duration` of clips too.
+- **Rigs made in code** (A-08): `BrioModel.fromData()` takes `{ skeleton, skin, clips }`, so its instances have an animator,
+  and `BrioSkinBinder` (`@brio-js/core/rigging`) computes which bones move each vertex of a mesh, smoothly or rigidly.
+  `normalize()`, `mirror()` and `weightMesh()` edit and show the weights.
+- `BrioModel.skins`.
+- `BrioSpring` and `BrioSpring3`: a number or a point that follows a target like a mass on a damped spring. The motion is
+  exact for any time step.
+- `animator.postPose()` functions also receive the seconds since their last call.
+- Example `3d-uneven-steps`: a robot whose feet land on blocks of different heights and slopes.
+
+### Changed
+
+- glTF models look closer to their files (R-03): a material with a metallic-roughness texture is `"standard"` instead of
+  `"lambert"`, `alphaMode: "BLEND"` blends the texture instead of cutting it at half alpha, `KHR_materials_unlit` takes no
+  light, and emissive textures glow. `new BrioModel(name, url, { shading: "lambert" })` keeps the earlier shading.
+- `BrioModel.registerExtension()` refuses `KHR_materials_unlit`, `KHR_materials_emissive_strength` and
+  `KHR_texture_transform`, which the loader now reads itself.
+- `BrioTileMap.fromTiled()` draws flipped and rotated tiles as the map says, and plays its animated tiles; the flags were
+  dropped before. `captureTiles()` returns twice as many numbers for a map with turned tiles.
+- `game.scenes` reads like the `Map` it was (`get`, `has`, `size`, `keys`, `values`, `entries`, `forEach`, iteration), but has
+  no `set`, `delete` or `clear`: use `game.addScene()` and `game.removeScene()`.
+- `game.setScene()` called during a frame, for a scene that is already loaded, takes effect when the frame ends.
+- A scene stopped with `scene.pause()` also stops its physics, animators and particles, and reports no contacts.
+- An asset preloaded again under the same name from the same file is not loaded again: the loaded one is used (`cache:
+  "reuse"`). Pass `cache: "ignore"` for the behavior of 0.6.
+- `BrioSprite`s of one `src` share their image, with sprite sheets and atlases too, so the GPU keeps one copy. Setting
+  `sprite.src` now gives the sprite another `element` instead of changing the shared one.
+
+### Fixed
+
+- Unloading a sprite, sheet or atlas left the GPU copy that 2D sprites draw with until the browser collected the image.
+- Removing a scene left on the GPU an asset hidden by another one of the same name, and removing the scene of the visible one
+  took the name from the scene that still used it.
+- A preload with two broken assets reported an unhandled rejection for the second one.
+- A character body with a sphere or circle collider climbs ledges within `stepHeight`. Its round foot met the edge at a slant
+  and took it for a wall.
+- Sorting 3D objects by depth made garbage for every comparison.
+- `pose.updateWorld()` inside `animator.postPose()` gave the matrices of the previous frame.
+
 ## [0.6.0] - 2026-12-31
 
 Code written for 0.5 needs no change, unless it registers its own decoder for `KHR_lights_punctual`, which is now built
@@ -789,7 +904,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1

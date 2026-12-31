@@ -35,6 +35,15 @@ export class FakeGain extends FakeNode {
     gain = new FakeAudioParam();
 }
 
+export class FakeBiquadFilter extends FakeNode {
+    type = "lowpass";
+    frequency = new FakeAudioParam(350);
+}
+
+export class FakeConvolver extends FakeNode {
+    buffer: { length: number } | null = null;
+}
+
 export class FakePanner extends FakeNode {
     panningModel = "equalpower";
     distanceModel = "inverse";
@@ -132,6 +141,9 @@ export class FakeAudioContext {
     destination = new FakeNode();
     sources: FakeBufferSource[] = [];
     gains: FakeGain[] = [];
+    filters: FakeBiquadFilter[] = [];
+    convolvers: FakeConvolver[] = [];
+    sampleRate = 1000;
     panners: (FakePanner | FakeLegacyPanner)[] = [];
     stereoPanners: FakeStereoPanner[] = [];
     /** Makes new contexts behave like Firefox: listener and panners without position `AudioParam`s. */
@@ -151,6 +163,23 @@ export class FakeAudioContext {
         const panner = FakeAudioContext.legacy ? new FakeLegacyPanner() : new FakePanner();
         this.panners.push(panner);
         return panner;
+    }
+    createBiquadFilter(): FakeBiquadFilter {
+        const filter = new FakeBiquadFilter();
+        this.filters.push(filter);
+        return filter;
+    }
+    createConvolver(): FakeConvolver {
+        const convolver = new FakeConvolver();
+        this.convolvers.push(convolver);
+        return convolver;
+    }
+    createBuffer(
+        channels: number,
+        length: number,
+    ): { length: number; getChannelData(channel: number): Float32Array } {
+        const data = Array.from({ length: channels }, () => new Float32Array(length));
+        return { length, getChannelData: (channel) => data[channel] };
     }
     createStereoPanner(): FakeStereoPanner {
         const panner = new FakeStereoPanner();

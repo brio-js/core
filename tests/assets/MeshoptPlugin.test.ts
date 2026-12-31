@@ -155,8 +155,8 @@ describe("meshopt plugin (EXT_meshopt_compression / KHR_meshopt_compression)", (
     });
 });
 
-describe("meshopt plugin packaging", () => {
-    it("is not reachable from the core entry point", () => {
+describe("packaging of the opt-in modules", () => {
+    it("keeps them out of the core entry point", () => {
         const sources = new Set<string>();
         const pending = [resolve(__dirname, "../../src/index.ts")];
         while (pending.length > 0) {
@@ -170,22 +170,24 @@ describe("meshopt plugin packaging", () => {
                 pending.push(must(candidates.find((c) => c.endsWith(".ts") && existsSync(c))));
             }
         }
-        const plugins = [...sources].filter((file) => file.includes("/assets/plugins/"));
+        const plugins = [...sources].filter((file) =>
+            /\/assets\/plugins\/|\/procedural\.ts$|\/BrioSkinBinder\.ts$/.test(file),
+        );
         expect(plugins).toEqual([]);
         expect(sources.size).toBeGreaterThan(50);
     });
 
-    it("is published as the @brio-js/core/meshopt entry point", () => {
+    it.each([
+        ["./meshopt", "assets/plugins/meshopt"],
+        ["./procedural", "animation/procedural"],
+        ["./rigging", "animation/BrioSkinBinder"],
+    ])("publishes the entry point %s", (entry, file) => {
         const pkg: unknown = JSON.parse(
             readFileSync(resolve(__dirname, "../../package.json"), "utf8"),
         );
+        expect(existsSync(resolve(__dirname, `../../src/${file}.ts`))).toBe(true);
         expect(pkg).toMatchObject({
-            exports: {
-                "./meshopt": {
-                    types: "./dist/assets/plugins/meshopt.d.ts",
-                    import: "./dist/assets/plugins/meshopt.js",
-                },
-            },
+            exports: { [entry]: { types: `./dist/${file}.d.ts`, import: `./dist/${file}.js` } },
         });
     });
 });

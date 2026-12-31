@@ -2,6 +2,8 @@ import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioVec3, Mat4, Matrix4, Vec3, Vector3 } from "../math/index";
 import { ScratchVec3 } from "../math/scratch";
 import type { BrioObject3D } from "../objects/BrioObject3D";
+import type { BrioRenderTarget } from "../rendering/BrioRenderTarget";
+import type { UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import type { BrioCamera2D } from "./BrioCamera2D";
 import type { LayerView } from "./layerView";
 
@@ -113,10 +115,26 @@ export interface BrioCamera3DOptions {
     fog?: BrioFog;
     /** Render layers the camera draws, as bit flags (defaults to all of them). */
     cullingMask?: number;
+    /** Resolution relative to the viewport (see `BrioCamera3D.renderScale`). */
+    renderScale?: number;
+    /** How a lower resolution is enlarged (see `BrioCamera3D.upscale`). */
+    upscale?: UpscaleFilter;
+    /** Image that the camera draws into instead of the canvas (see `BrioCamera3D.renderTarget`). */
+    renderTarget?: BrioRenderTarget;
     /** Place of the camera among the 2D layers (see `BrioCamera3D.layerOrder`). */
     layerOrder?: number;
     /** 2D camera to match in pixels (see `BrioCamera3D.pixelCamera`). */
     pixelCamera?: BrioCamera2D;
+}
+
+/**
+ * The first camera of `cameras` that draws on the canvas.
+ *
+ * @internal
+ */
+export function firstCanvasCamera(cameras: readonly BrioCamera3D[]): BrioCamera3D | undefined {
+    for (let i = 0; i < cameras.length; i++) if (!cameras[i].renderTarget) return cameras[i];
+    return undefined;
 }
 
 /**
@@ -186,6 +204,42 @@ export class BrioCamera3D {
      * Defaults to `-1`, every layer.
      */
     public cullingMask: number = -1;
+    /**
+     * Resolution this camera draws with, relative to its viewport: `0.25` to `1` (the default), multiplied by
+     * `game.rendering.renderScale`. At `0.5` a pass draws a quarter of the pixels and is then enlarged. 2D layers,
+     * texts and the UI keep the full resolution. Needs a GPU backend.
+     *
+     * @example
+     * ```ts
+     * minimapCamera.renderScale = 0.5;
+     * ```
+     */
+    public renderScale: number = 1;
+    /** How a `renderScale` below `1` is enlarged; `undefined` (the default) follows `game.rendering.upscale`. */
+    public upscale?: UpscaleFilter;
+    /**
+     * Image that the camera draws into instead of the canvas, for a minimap, a mirror or a security screen: a material
+     * shows it with `renderTarget.texture()`. These cameras draw first in each frame, `viewport` is a part of the
+     * image, and `renderScale`, `layerOrder` and `pixelCamera` do not apply. They are never the camera that hears sounds
+     * or that `game.pick()` uses by default. The image is upright on the meshes that the engine makes, and upside down on
+     * those of glTF files, whose V goes down. Needs WebGPU or WebGL2.
+     *
+     * @example
+     * ```ts
+     * const map = new BrioRenderTarget("rt_map", { width: 256, height: 256 });
+     * game.addCamera(
+     *     new BrioCamera3D("cam_map", {
+     *         projection: "orthographic",
+     *         orthoSize: 20,
+     *         position: { x: 0, y: 40, z: 0.01 },
+     *         clearColor: "#102030",
+     *         renderTarget: map,
+     *     }),
+     * );
+     * const screen = new BrioMaterial("mat_map", { shading: "unlit", texture: map.texture() });
+     * ```
+     */
+    public renderTarget?: BrioRenderTarget;
     /**
      * Name of the sector this camera is in (see `BrioSectors`). `""` (default) finds it from the volumes of the
      * sectors. Set it for a camera placed elsewhere, such as a map that shows what the player sees.
@@ -279,6 +333,9 @@ export class BrioCamera3D {
         this.exposure = Math.max(0, options.exposure ?? 1);
         this.fog = options.fog;
         this.cullingMask = options.cullingMask ?? -1;
+        this.renderScale = options.renderScale ?? 1;
+        this.upscale = options.upscale;
+        this.renderTarget = options.renderTarget;
         this.layerOrder = options.layerOrder;
         this.pixelCamera = options.pixelCamera;
     }

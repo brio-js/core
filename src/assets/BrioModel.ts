@@ -1,15 +1,16 @@
 import { BrioLOD, MAX_LOD_LEVELS } from "./BrioLOD";
 import { BrioMesh } from "./BrioMesh";
-import { BrioMaterial } from "./BrioMaterial";
+import { BrioMaterial, type MaterialShadingMode } from "./BrioMaterial";
 import { Vec3 } from "../math/vec3";
 import { Matrix4, type Mat4 } from "../math/index";
 import type { BrioAnimationClip } from "../animation/BrioAnimationClip";
 import { BrioAnimator } from "../animation/BrioAnimator";
-import { BrioPose, type BrioSkeleton, type BrioSkin } from "../animation/BrioSkeleton";
+import { BONE_FLOATS, BrioPose, BrioSkin, type BrioSkeleton } from "../animation/BrioSkeleton";
 import { bendVertices } from "../animation/skinning";
 import { BrioLight } from "../objects/BrioLight";
 import { BrioObject3D } from "../objects/BrioObject3D";
 import { BrioSkinnedMesh } from "../objects/BrioSkinnedMesh";
+import { BROWSER_FILES, type AssetFiles } from "./assetFetch";
 import type { ParsedModelData, ParsedModelNode } from "./loaders/OBJLoader";
 import {
     registerModelExtension,
@@ -35,6 +36,8 @@ export interface BrioModelOptions {
      * builds one flat object (defaults to `false`). See `GLTFLoadOptions.bake`.
      */
     bake?: boolean;
+    /** glTF only: shading of the materials, in place of the one that the file suggests. See `GLTFLoadOptions.shading`. */
+    shading?: MaterialShadingMode;
 }
 
 /**
@@ -45,6 +48,19 @@ export interface BrioInstantiateOptions {
     lights?: boolean;
     /** Multiplies the intensity of those lights (`1` by default). */
     lightScale?: number;
+}
+
+/** Skeleton of a model made in code, for `BrioModel.fromData()`. */
+export interface BrioModelRig {
+    /** Bones, whose rest pose the meshes were modeled in. */
+    skeleton: BrioSkeleton;
+    /**
+     * Skin of the meshes with `joints` (defaults to `BrioSkin.fromRestPose()`, whose joints are the bones in order).
+     * Meshes without joints do not move with the bones.
+     */
+    skin?: BrioSkin;
+    /** Animations of the skeleton. */
+    clips?: Iterable<BrioAnimationClip>;
 }
 
 /**
@@ -195,6 +211,21 @@ export class BrioModel {
         return this.#clips;
     }
 
+    /** Skins of the model; `node.skin` is an index into them. `undefined` for one of the file that cannot be used. */
+    public get skins(): readonly (BrioSkin | undefined)[] {
+        return this.#skins;
+    }
+
+    /**
+     * Equal for two models that load the same content.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public get sourceKey(): string {
+        const { bake, mtlSource, format, shading } = this.#options;
+        return `${this.#url}|${format ?? "auto"}|${bake ?? false}|${shading ?? ""}|${mtlSource ?? ""}`;
+    }
+
     /** Non-fatal problems reported by the last `load()` (e.g. textures that failed to decode). */
     public get warnings(): readonly string[] {
         return this.#warnings;
@@ -209,9 +240,10 @@ export class BrioModel {
      * Asynchronously loads and decodes the 3D model asset.
      * Called automatically during `game.preload()`.
      *
+     * @param files How the files are read; `game.preload()` passes its own
      * @returns This `BrioModel` instance once loading finishes
      */
-    public async load(): Promise<this> {
+    public async load(files: AssetFiles = BROWSER_FILES): Promise<this> {
         let detectedFormat = this.#format;
         if (detectedFormat === "auto") {
             const cleanUrl = this.#url.split("?")[0].toLowerCase();
@@ -232,17 +264,24 @@ export class BrioModel {
         // Loaders are imported on demand, so games that never load a model do not bundle them eagerly
         if (detectedFormat === "glb") {
             const { GLBLoader } = await import("./loaders/GLBLoader");
-            parsedData = await GLBLoader.load(this.#url, this.#name, { bake: this.#options.bake });
+            parsedData = await GLBLoader.load(this.#url, this.#name, {
+                bake: this.#options.bake,
+                shading: this.#options.shading,
+                fetch: files.fetch,
+            });
         } else if (detectedFormat === "gltf") {
             const { GLTFLoader } = await import("./loaders/GLTFLoader");
             parsedData = await GLTFLoader.load(this.#url, this.#name, {
                 bake: this.#options.bake,
+                shading: this.#options.shading,
+                fetch: files.fetch,
             });
         } else if (detectedFormat === "obj") {
             const { OBJLoader } = await import("./loaders/OBJLoader");
             parsedData = await OBJLoader.load(this.#url, {
                 mtlSource: this.#options.mtlSource,
                 modelName: this.#name,
+                fetch: files.fetch,
             });
         } else {
             throw new Error(
@@ -250,6 +289,48 @@ export class BrioModel {
             );
         }
 
+        return this.#take(parsedData);
+    }
+
+    /**
+     * Takes the content of `other`, already loaded from the same file, instead of loading it again: both share meshes,
+     * materials and clips.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public shareFrom(other: BrioModel): this {
+        return this.#take({
+            meshes: [...other.#meshes.values()],
+            materials: [...other.#materials.values()],
+            meshMaterials: [...other.#meshes.keys()].map(
+                (name) => other.#meshMaterials.get(name) ?? "",
+            ),
+            nodes: [...other.#nodes],
+            warnings: [...other.#warnings],
+            skeleton: other.#skeleton,
+            skins: [...other.#skins],
+            clips: [...other.#clips.values()],
+        });
+    }
+
+    /**
+     * Shows a magenta box, for a file that failed to load.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public usePlaceholder(): this {
+        const material = new BrioMaterial(`${this.#name}_placeholder`, {
+            color: "#ff00ff",
+            shading: "unlit",
+        });
+        return this.#take({
+            meshes: [BrioMesh.createBox(`${this.#name}_placeholder`)],
+            materials: [material],
+            meshMaterials: [material.name],
+        });
+    }
+
+    #take(parsedData: ParsedModelData): this {
         this.#meshes.clear();
         for (const mesh of parsedData.meshes) {
             this.#meshes.set(mesh.name, mesh);
@@ -558,17 +639,23 @@ export class BrioModel {
      * @param name Unique model identifier
      * @param meshes Array of geometric meshes
      * @param materials Optional array of surface materials
+     * @param rig Skeleton, skin and clips of an animated model; meshes with `joints` are then bent by its bones
      * @returns Instantiated and pre-populated `BrioModel`
      * @example
      * ```ts
      * const boxMesh = BrioMesh.createBox("mesh_box", 2, 2, 2);
      * const model = BrioModel.fromData("mod_box", [boxMesh]);
+     *
+     * // A creature made in code, whose instances have an animator (`BrioSkinBinder` is in "@brio-js/core/rigging")
+     * const { mesh, skin } = BrioSkinBinder.bind(wormMesh, worm);
+     * const animated = BrioModel.fromData("mod_worm", [mesh], [], { skeleton: worm, skin, clips: [crawl] });
      * ```
      */
     public static fromData(
         name: string,
         meshes: BrioMesh[],
         materials: BrioMaterial[] = [],
+        rig?: BrioModelRig,
     ): BrioModel {
         const model = new BrioModel(name, "");
         for (const mesh of meshes) {
@@ -577,9 +664,78 @@ export class BrioModel {
         for (const mat of materials) {
             model.#materials.set(mat.name, mat);
         }
+        if (rig) model.#setRig(rig, meshes);
         model.#recomputeBoundingBox();
         model.#isLoaded = true;
         return model;
+    }
+
+    /** Adopts the rig of a model made in code: a node per bone, as in a file, and one per mesh. */
+    #setRig({ skeleton, skin, clips }: BrioModelRig, meshes: readonly BrioMesh[]): void {
+        this.#skeleton = skeleton;
+        this.#skins = [skin ?? BrioSkin.fromRestPose(`${this.#name}_skin`, skeleton)];
+        for (const clip of clips ?? []) this.#clips.set(clip.name, clip);
+        this.#nodes = skeleton.boneNames.map((name, bone) => {
+            const [x, y, z, qx, qy, qz, qw, sx, sy, sz] = skeleton.rest.subarray(
+                bone * BONE_FLOATS,
+                (bone + 1) * BONE_FLOATS,
+            );
+            return {
+                name,
+                parent: skeleton.parents[bone],
+                translation: { x, y, z },
+                rotation: { x: qx, y: qy, z: qz, w: qw },
+                scale: { x: sx, y: sy, z: sz },
+                meshes: [],
+                joint: true,
+                bone,
+            };
+        });
+        meshes.forEach((mesh, i) => {
+            this.#nodes.push({
+                name: mesh.name,
+                parent: -1,
+                translation: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+                scale: { x: 1, y: 1, z: 1 },
+                meshes: [i],
+                joint: false,
+                skin: mesh.joints ? 0 : undefined,
+            });
+        });
+    }
+
+    /**
+     * Writes the model as a binary glTF file (`.glb`), which this engine and other programs can open: its nodes, meshes,
+     * materials with their textures, skins, clips, lights and levels of detail. Loading the file gives the same data.
+     *
+     * Some things have no place in the format. Custom shaders and wireframes are left out, and so is the reference of
+     * an additive clip (`additiveFrom()`). The events, `loop` and `duration` of clips are written where only this engine
+     * reads them. The loader reads every material as `"lambert"`, although `"standard"` and `"unlit"` are written.
+     * Images are copied from their files when those can be read, or stored as PNG. Without a canvas (Node.js) a texture
+     * that cannot be read is left out, with a warning.
+     *
+     * @returns The bytes of the file
+     * @example
+     * ```ts
+     * const bytes = await model.toGLB();
+     * link.href = URL.createObjectURL(new Blob([bytes], { type: "model/gltf-binary" }));
+     * ```
+     */
+    public async toGLB(): Promise<Uint8Array<ArrayBuffer>> {
+        // On demand, like the loaders: most games never write a model
+        const { writeGLB } = await import("./loaders/GLBWriter");
+        const meshes = Array.from(this.#meshes.values());
+        return writeGLB({
+            name: this.#name,
+            meshes,
+            materials: Array.from(this.#materials.values()),
+            meshMaterials: meshes.map((mesh, i) => this.#materialFor(mesh, i)),
+            nodes: this.#nodes,
+            skeleton: this.#skeleton,
+            skins: this.#skins,
+            clips: Array.from(this.#clips.values()),
+        });
     }
 
     /**

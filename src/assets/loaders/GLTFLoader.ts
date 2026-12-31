@@ -60,13 +60,17 @@ export class GLTFLoader {
         modelName?: string,
         options: GLTFLoadOptions = {},
     ): Promise<ParsedModelData> {
-        const gltfBytes = await fetchLimited(url, "glTF asset");
+        const gltfBytes = await fetchLimited(url, "glTF asset", options.fetch);
         assertByteLimit("glTF JSON", gltfBytes.byteLength, getModelLoaderLimits().maxJsonBytes);
         const gltfText = new TextDecoder("utf-8").decode(gltfBytes);
         const baseUrl = url.substring(0, url.lastIndexOf("/") + 1);
 
         // Indexed like json.buffers; data: URIs are left undefined and decoded by parse()
-        const binBuffers = await fetchGLTFExternalBuffers(JSON.parse(gltfText), baseUrl);
+        const binBuffers = await fetchGLTFExternalBuffers(
+            JSON.parse(gltfText),
+            baseUrl,
+            options.fetch,
+        );
 
         const resolvedName =
             modelName ??
@@ -79,7 +83,7 @@ export class GLTFLoader {
         const buffers = resolveGLTFBuffers(json, binBuffers);
         await applyModelExtensions(json, buffers);
         const data = GLBLoader.extractModelData(json, buffers, resolvedName, options);
-        const failures = await GLBLoader.decodeTextures(data, baseUrl);
+        const failures = await GLBLoader.decodeTextures(data, baseUrl, options.fetch);
         data.warnings = [...(data.warnings ?? []), ...failures];
         return data;
     }

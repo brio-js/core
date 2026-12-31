@@ -22,6 +22,10 @@ import {
 import { BrioEasing as Easing } from "./animation/BrioEasing";
 import { BrioMesh as Mesh } from "./assets/BrioMesh";
 import { BrioMaterial as Material } from "./assets/BrioMaterial";
+import { BrioBitmapFont as BitmapFont } from "./assets/BrioBitmapFont";
+import { BrioPalette as Palette } from "./assets/BrioPalette";
+import { BrioBitmapText as BitmapText } from "./objects/BrioBitmapText";
+import { BrioFont as Font } from "./assets/BrioFont";
 import { BrioShader as Shader } from "./assets/BrioShader";
 import { BrioModel as Model } from "./assets/BrioModel";
 import { OBJLoader } from "./assets/loaders/OBJLoader";
@@ -36,6 +40,9 @@ import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioParticleEmitter2D as ParticleEmitter2D } from "./particles/BrioParticleEmitter2D";
 import { BrioSprite3D as Sprite3D } from "./objects/BrioSprite3D";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
+import { BrioNineSlice as NineSlice } from "./objects/BrioNineSlice";
+import { BrioRepeatedSprite as RepeatedSprite } from "./objects/BrioRepeatedSprite";
+import { BrioShape2D as Shape2D } from "./objects/BrioShape2D";
 import { BrioText as Text } from "./objects/BrioText";
 import { BrioTransform2D as Transform2D } from "./objects/BrioTransform2D";
 import { BrioTransform3D as Transform3D } from "./objects/BrioTransform3D";
@@ -55,6 +62,7 @@ import {
 } from "./cameras/BrioCameraControls";
 import { BrioAudio as Audio } from "./assets/BrioAudio";
 import { BrioAudioMixer as AudioMixer } from "./audio/BrioAudioMixer";
+import { BrioReverbZone as ReverbZone } from "./audio/BrioReverbZone";
 import {
     BrioSpatialAudio as SpatialAudio,
     BrioAudioEmitter as AudioEmitter,
@@ -71,9 +79,14 @@ import {
 } from "./ui/BrioVirtualControls";
 import { BrioVirtualInput as VirtualInput } from "./input/BrioVirtualInput";
 import { BrioDialogue as Dialogue } from "./ui/BrioDialogue";
+import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
+import { BrioSceneLoad as SceneLoad } from "./game/BrioSceneLoad";
+import { BrioSceneTransition as SceneTransition } from "./game/BrioSceneTransition";
+import { BrioSceneManager as SceneManager } from "./game/BrioSceneManager";
 import { BrioTextReveal as TextReveal } from "./ui/BrioTextReveal";
 import { parseTextMarkup } from "./ui/BrioTextMarkup";
 import { BrioRandom as Random } from "./math/BrioRandom";
+import { BrioSpring as Spring, BrioSpring3 as Spring3 } from "./math/BrioSpring";
 import {
     configureModelLoaderLimits,
     getModelLoaderLimits,
@@ -81,6 +94,7 @@ import {
     ModelLimitError,
 } from "./assets/loaders/limits";
 import { BrioCollision as Collision } from "./math/BrioCollision";
+import { BrioCollisionMesh as CollisionMesh } from "./math/BrioCollisionMesh";
 import { BrioSaveFileError } from "./storage/BrioSaveFile";
 import { BrioProfiler } from "./debugging/BrioProfiler";
 import { BrioRigidBody as RigidBody } from "./physics/BrioRigidBody";
@@ -137,7 +151,10 @@ export type { SpriteType, SpriteProperties, SpriteSourceRect } from "./assets/Br
 export type { Atlas as AtlasData } from "./assets/BrioAtlas";
 export type {
     MergedTileCollider,
+    TileAnimationFrame,
     TileCoord,
+    TileFlip,
+    TileMapTileset,
     FlatTileGrid,
     TiledImportOptions,
 } from "./assets/BrioTileMap";
@@ -152,6 +169,7 @@ export type {
 export type { BrioShadowOptions } from "./objects/BrioLight";
 export type {
     BrioInstantiateOptions,
+    BrioModelRig,
     BrioModelOptions,
     ModelFormat,
     ModelBoundingBox,
@@ -177,7 +195,9 @@ export type {
     BrioVoiceStats,
 } from "./audio/BrioAudioMixer";
 export type { BrioMusicOptions } from "./audio/BrioMusicPlayer";
+export type { BrioReverbZoneOptions } from "./audio/BrioReverbZone";
 export type {
+    BrioOcclusionSettings,
     BrioSpatialSoundOptions,
     BrioAudioListenerPose,
     BrioAudioListenerSource,
@@ -238,6 +258,7 @@ export type {
 } from "./ui/BrioStateStore";
 export type { LightingEnvironment } from "./rendering/lighting";
 export type { BrioRandomSeed } from "./math/BrioRandom";
+export type { BrioSpringOptions } from "./math/BrioSpring";
 export type { RandomSource } from "./math/BrioMath";
 export type { ModelLoaderLimits } from "./assets/loaders/limits";
 export type { BrioModelDocument, BrioModelExtensionHandler } from "./assets/loaders/extensions";
@@ -251,6 +272,12 @@ export type {
 export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject3D";
 export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
+export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSlice";
+export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
+export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
+export type { BrioFontOptions } from "./assets/BrioFont";
+export type { BrioBitmapFontGrid } from "./assets/BrioBitmapFont";
+export type { BrioBitmapTextOptions } from "./objects/BrioBitmapText";
 export type { BrioTextOptions, TextAlign, TextDrawContext } from "./objects/BrioText";
 export type {
     BrioRasterPlaneOptions,
@@ -369,7 +396,7 @@ export type { BrioUpdater } from "./game/BrioUpdater";
 export type { CollisionListeners } from "./physics/BrioCollisionEvents";
 export type { CompositorSource } from "./rendering/BrioCompositor";
 export type { GLTFBinaryBuffers, GLTFLoadOptions } from "./assets/loaders/GLBLoader";
-export type { MaterialShadingMode } from "./assets/BrioMaterial";
+export type { MaterialAlphaMode, MaterialShadingMode } from "./assets/BrioMaterial";
 export type { PendingTexture } from "./assets/loaders/OBJLoader";
 export type { SpriteSheetCellRect } from "./assets/BrioSpriteSheet";
 export type { Transform2D as Transform2DProps } from "./objects/BrioTransform2D";
@@ -379,6 +406,7 @@ export type {
     SquareCollisionType,
     CircleCollisionType,
 } from "./math/BrioCollision";
+export type { BrioCollisionMeshModelOptions } from "./math/BrioCollisionMesh";
 export type { BrioRigidBodyOptions, BrioRigidBodyState } from "./physics/BrioRigidBody";
 export type {
     BrioPhysics,
@@ -430,7 +458,34 @@ export type {
     RasterPlaneDraw,
     SpriteDraw,
     SpriteImage,
+    UpscaleFilter,
+    RenderMemory,
 } from "./rendering/contracts/RenderBackend";
+export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
+export type {
+    BrioAssetCacheMode,
+    BrioAssetErrorPolicy,
+    BrioAssetKind,
+    BrioLoadingEvent,
+    BrioLoadingItem,
+    BrioLoadingListener,
+    BrioLoadingStatus,
+    BrioLoadOptions,
+} from "./game/BrioLoadingTracker";
+export type {
+    BrioSceneLoadMode,
+    BrioSceneLoadStatus,
+    BrioSceneProgressListener,
+} from "./game/BrioSceneLoad";
+export type { BrioSceneLoadOptions, BrioScenePushOptions } from "./game/BrioSceneManager";
+export type {
+    BrioSceneTransitionOptions,
+    SceneTransitionDirection,
+    SceneTransitionDraw,
+    SceneTransitionFrame,
+    SceneTransitionPhase,
+} from "./game/BrioSceneTransition";
+export type { AssetFetch, AssetFiles } from "./assets/assetFetch";
 export type { SubmittedDraw, SubmittedInstances } from "./rendering/gpu/RenderSubmission";
 export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBatch";
 export type {
@@ -493,6 +548,10 @@ export {
     Mesh as BrioMesh,
     Material as BrioMaterial,
     Shader as BrioShader,
+    Font as BrioFont,
+    BitmapFont as BrioBitmapFont,
+    BitmapText as BrioBitmapText,
+    Palette as BrioPalette,
     Model as BrioModel,
     OBJLoader,
     GLBLoader,
@@ -508,6 +567,9 @@ export {
     ParticleEmitter2D as BrioParticleEmitter2D,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
+    NineSlice as BrioNineSlice,
+    RepeatedSprite as BrioRepeatedSprite,
+    Shape2D as BrioShape2D,
     Transform2D as BrioTransform2D,
     Transform3D as BrioTransform3D,
     Utils as BrioUtils,
@@ -526,6 +588,7 @@ export {
     BrioThirdPersonControls,
     Audio as BrioAudio,
     AudioMixer as BrioAudioMixer,
+    ReverbZone as BrioReverbZone,
     SpatialAudio as BrioSpatialAudio,
     AudioEmitter as BrioAudioEmitter,
     MusicPlayer as BrioMusicPlayer,
@@ -536,16 +599,23 @@ export {
     VirtualStick as BrioVirtualStick,
     VirtualButton as BrioVirtualButton,
     VirtualInput as BrioVirtualInput,
+    LoadingTracker as BrioLoadingTracker,
+    SceneLoad as BrioSceneLoad,
+    SceneTransition as BrioSceneTransition,
+    SceneManager as BrioSceneManager,
     Dialogue as BrioDialogue,
     TextReveal as BrioTextReveal,
     parseTextMarkup,
     Light as BrioLight,
     Random as BrioRandom,
+    Spring as BrioSpring,
+    Spring3 as BrioSpring3,
     configureModelLoaderLimits,
     getModelLoaderLimits,
     BrioModelLimitError,
     ModelLimitError,
     Collision as BrioCollision,
+    CollisionMesh as BrioCollisionMesh,
     RigidBody as BrioRigidBody,
     BrioCharacterBody2D,
     BrioCharacterBody3D,
@@ -629,6 +699,13 @@ const Brio = {
     ParticleEmitter2D,
     StaticBatch,
     Text,
+    Font,
+    BitmapFont,
+    BitmapText,
+    Palette,
+    NineSlice,
+    RepeatedSprite,
+    Shape2D,
     Transform2D,
     Transform3D,
     Utils,
@@ -642,6 +719,7 @@ const Brio = {
     Camera3D,
     Audio,
     AudioMixer,
+    ReverbZone,
     SpatialAudio,
     AudioEmitter,
     MusicPlayer,
@@ -652,12 +730,19 @@ const Brio = {
     VirtualStick,
     VirtualButton,
     VirtualInput,
+    LoadingTracker,
+    SceneLoad,
+    SceneTransition,
+    SceneManager,
     Dialogue,
     TextReveal,
     parseTextMarkup,
     Light,
     Random,
+    Spring,
+    Spring3,
     Collision,
+    CollisionMesh,
     RigidBody,
     SpatialHash2D,
     SpatialHash3D,

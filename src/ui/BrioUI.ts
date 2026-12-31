@@ -24,8 +24,8 @@ export interface BrioUIOwner {
 /** Options of `game.ui.onRequest()`. */
 export interface BrioRequestOptions {
     /**
-     * Scene that owns the handler. A scene handler runs only while its scene is the active scene, before the game's
-     * own handler for the same name, and is removed when the scene is destroyed.
+     * Scene that owns the handler. A scene handler runs only while its scene is open, before the game's own handler for
+     * the same name, and is removed when the scene is destroyed. The active scene comes before the other open ones.
      */
     readonly scene?: BrioUIOwner;
 }
@@ -38,6 +38,8 @@ export interface BrioRequestOptions {
 export interface BrioUIHost {
     /** The scene whose handlers run first. */
     activeScene(): BrioUIOwner | undefined;
+    /** The scenes that run and are drawn, from the first drawn to the last. */
+    openScenes(): readonly BrioUIOwner[];
     /** Records a handled request while `game.input.record()` runs. */
     recordRequest(name: string, payload: unknown): void;
 }
@@ -327,7 +329,7 @@ export class BrioUI {
         root.layout(view);
         root.setPaused(this.#paused);
         if (options.scene !== undefined)
-            root.setSceneActive(options.scene === this.#host.activeScene());
+            root.setSceneActive(this.#host.openScenes().includes(options.scene));
         this.#observeContainer();
         return root;
     }
@@ -368,14 +370,14 @@ export class BrioUI {
     }
 
     /**
-     * Shows the roots of the active scene and hides those of other scenes.
+     * Shows the roots of the open scenes and hides those of other scenes.
      *
-     * @internal Called by `BrioGame` when the active scene changes.
+     * @internal Called by `BrioGame` when the open scenes change.
      */
     public sceneChanged(): void {
-        const active = this.#host.activeScene();
+        const open = this.#host.openScenes();
         for (const root of this.#roots) {
-            if (root.scene !== undefined) root.setSceneActive(root.scene === active);
+            if (root.scene !== undefined) root.setSceneActive(open.includes(root.scene));
         }
     }
 
@@ -489,6 +491,19 @@ export class BrioUI {
         return this.#state.dispose();
     }
 
+    /** The handler of the open scene drawn last that has one. */
+    #openHandler(
+        owners: ReadonlyMap<object, BrioRequestHandler> | undefined,
+    ): BrioRequestHandler | undefined {
+        if (!owners) return undefined;
+        const open = this.#host.openScenes();
+        for (let i = open.length - 1; i >= 0; i--) {
+            const handler = owners.get(open[i]);
+            if (handler) return handler;
+        }
+        return undefined;
+    }
+
     #handleRequests(): void {
         const requests = this.#requests;
         if (requests.length === 0) return;
@@ -500,7 +515,9 @@ export class BrioUI {
             const { name, payload } = requests[i];
             const owners = this.#handlers.get(name);
             const handler =
-                (scene !== undefined ? owners?.get(scene) : undefined) ?? owners?.get(GAME_SCOPE);
+                (scene !== undefined ? owners?.get(scene) : undefined) ??
+                this.#openHandler(owners) ??
+                owners?.get(GAME_SCOPE);
             if (handler === undefined) {
                 if (!this.#warned.has(name)) {
                     this.#warned.add(name);

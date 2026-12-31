@@ -22,7 +22,7 @@ export interface ParsedModelLight {
 }
 
 /** Property `key` of an untrusted value, or `undefined`. */
-function property(value: unknown, key: string): unknown {
+export function property(value: unknown, key: string): unknown {
     return typeof value === "object" && value !== null
         ? (value as Record<string, unknown>)[key]
         : undefined;

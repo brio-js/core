@@ -162,6 +162,62 @@ test.describe("3d-skeleton-parade", () => {
     });
 });
 
+test.describe("3d-uneven-steps", () => {
+    const PAGE = "/examples/3d-uneven-steps/";
+    test.setTimeout(120_000);
+
+    test("puts the feet on the blocks, the same way in every run", async ({ page }) => {
+        /** Smallest distance from each foot to the ground under it over some frames, and the last pose. */
+        const walk = (frames: number) =>
+            page.evaluate((frames) => {
+                const game = window.__game();
+                const { groundAt, hero } = window.__must(window.steps, "steps");
+                const animator = window.__must(hero().animator, "animator");
+                const { pose, skeleton } = animator;
+                const lowest = [Infinity, Infinity];
+                const draw = game.renderFrame;
+                game.renderFrame = () => {};
+                for (let i = 0; i < frames; i++) {
+                    game.step(1 / 60);
+                    pose.updateWorld();
+                    const m = hero().transform.worldMatrix;
+                    ["Foot.L", "Foot.R"].forEach((name, foot) => {
+                        const o = skeleton.boneIndex(name) * 16 + 12;
+                        const [x, y, z] = [0, 1, 2].map(
+                            (r) =>
+                                m[r] * pose.world[o] +
+                                m[4 + r] * pose.world[o + 1] +
+                                m[8 + r] * pose.world[o + 2] +
+                                m[12 + r],
+                        );
+                        lowest[foot] = Math.min(lowest[foot], y - groundAt(x, z).height);
+                    });
+                }
+                game.renderFrame = draw;
+                return { lowest, pose: Array.from(pose.local) };
+            }, frames);
+
+        await openExample(page, PAGE, { frozen: true });
+        await step(page, 60);
+        await hideTexts(page);
+        await expect(page.locator("#game canvas")).toHaveScreenshot("steps.png");
+        const first = await walk(400);
+        // The ankle is 0.08 above the sole
+        for (const gap of first.lowest) {
+            expect(gap).toBeGreaterThan(0.04);
+            expect(gap).toBeLessThan(0.1);
+        }
+
+        await openExample(page, PAGE, { frozen: true });
+        await step(page, 60);
+        expect(await walk(400)).toEqual(first);
+        // Without the solver the feet go through the blocks
+        await page.keyboard.press("1");
+        await step(page, 1);
+        expect(Math.min(...(await walk(400)).lowest)).toBeLessThan(0);
+    });
+});
+
 test.describe("3d-lod-forest", () => {
     const PAGE = "/examples/3d-lod-forest/?trees=800";
     test.setTimeout(120_000);

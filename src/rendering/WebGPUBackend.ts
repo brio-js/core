@@ -17,6 +17,9 @@ import type {
     RenderPassDescriptor,
     RasterPlaneDraw,
     SpriteDraw,
+    UpscaleFilter,
+    RenderMemory,
+    SpriteImage,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -34,6 +37,7 @@ import {
 } from "./gpu/FrameBlocks";
 import { MIN_AUTO_INSTANCES, packInstances, SKINNED_INSTANCE_FLOATS } from "./gpu/InstancePacking";
 import {
+    FEATURE_DETAIL_MAPS,
     FEATURE_MAP,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
@@ -45,6 +49,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
@@ -55,6 +60,7 @@ import {
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
+import { WebGPUScaledTarget } from "./webgpu/WebGPUScaledTarget";
 import { GpuArena } from "./webgpu/GpuArena";
 import { pushShaderParameters } from "./webgpu/ShaderParameters";
 import {
@@ -63,6 +69,8 @@ import {
     STATE_MIRRORED,
     STATE_TRANSPARENT,
     STATE_WIREFRAME,
+    DETAIL_BINDING,
+    DETAIL_MAPS,
     WebGPUPipelines,
     type PassTarget,
     type ShaderVariant,
@@ -71,6 +79,7 @@ import {
     COLOR_FORMATS,
     DEPTH_FORMAT,
     WebGPUResources,
+    type GpuDetailImages,
     type GpuGeometry,
     type GpuImage,
     type GpuTarget,
@@ -104,12 +113,15 @@ const WEBGPU_CAPABILITIES: RenderCapabilities = Object.freeze({
     customShaders: true,
     gpuTimer: false,
     maxColorAttachments: 4,
+    renderScale: true,
     floatRenderTargets: true,
     sprites2D: true,
 });
 
 /** Uncaptured GPU errors reported per device: an error that repeats every frame must not flood the console. */
 const MAX_REPORTED_ERRORS = 8;
+/** `memory` before the device exists and after it is gone. */
+const NO_MEMORY: RenderMemory = Object.freeze({ geometries: 0, textures: 0, bytes: 0 });
 /** Presented frames after which a device counts as healthy again. */
 const HEALTHY_FRAMES = 120;
 /** Losses in a row, without `HEALTHY_FRAMES` between them, after which the backend gives up. */
@@ -134,6 +146,8 @@ interface DrawCommand {
     geometry: GpuGeometry | undefined;
     wireframe: boolean;
     image: GpuImage | undefined;
+    /** Images of a material with detail maps, used instead of `image`. */
+    details: GpuDetailImages | undefined;
     /** Byte offsets of the material block and of the hook parameters, fragment then vertex. */
     readonly offsets: Uint32Array;
     /** Instance data, or `undefined` for the instances recorded by the pass. */
@@ -156,6 +170,7 @@ class CommandList {
             geometry: undefined,
             wireframe: false,
             image: undefined,
+            details: undefined,
             offsets: new Uint32Array(3),
             instances: undefined,
             colors: undefined,
@@ -172,11 +187,19 @@ class CommandList {
             command.pipeline = undefined;
             command.geometry = undefined;
             command.image = undefined;
+            command.details = undefined;
             command.instances = undefined;
             command.colors = undefined;
         }
         this.count = 0;
     }
+}
+
+/** Changes one image of `details`, whose bind group is then made again. */
+function setImage(details: GpuDetailImages, index: number, image: GpuImage): void {
+    if (details.images[index] === image) return;
+    details.images[index] = image;
+    details.group = undefined;
 }
 
 /** Everything that belongs to one device and is made again after it is lost. */
@@ -186,6 +209,7 @@ interface DeviceState {
     readonly report: (error: GPUError) => void;
     readonly resources: WebGPUResources;
     readonly pipelines: WebGPUPipelines;
+    readonly details: WeakMap<BrioMaterial, GpuDetailImages>;
     readonly sprites: WebGPUSpriteBatcher;
     readonly compiler: CompilerWatch;
     readonly timer: WebGPUTimer | undefined;
@@ -214,6 +238,8 @@ interface DeviceState {
     frameShadow: GPUTextureView | undefined;
     matrixGroup: GPUBindGroup | undefined;
     colorGroup: GPUBindGroup | undefined;
+    /** Smaller image of the passes with a `renderScale` below 1. */
+    scaled: WebGPUScaledTarget | undefined;
 }
 
 /**
@@ -273,6 +299,11 @@ export class WebGPUBackend implements RenderBackend {
     // Current pass
     #open: boolean = false;
     #target: BrioRenderTarget | undefined;
+    /** Whether the pass draws into the smaller image of `renderScale`, of `#reducedWidth x #reducedHeight` pixels. */
+    #reduced: boolean = false;
+    #reducedWidth: number = 0;
+    #reducedHeight: number = 0;
+    #upscale: UpscaleFilter = "linear";
     #targetWidth: number = 0;
     #targetHeight: number = 0;
     /** Pixel rectangle of the pass, clipped to its target. */
@@ -296,6 +327,7 @@ export class WebGPUBackend implements RenderBackend {
     #lastLightsHigh: number = 0;
     #lastVariant: ShaderVariant | undefined;
     #lastImage: GpuImage | undefined;
+    #lastDetails: GpuDetailImages | undefined;
     readonly #lastOffsets = new Uint32Array(3);
     readonly #materialData = new Float32Array(MATERIAL_FLOATS);
     readonly #passOffsets = new Uint32Array(2);
@@ -419,6 +451,7 @@ export class WebGPUBackend implements RenderBackend {
             resources,
             compiler,
             pipelines: new WebGPUPipelines(device, compiler),
+            details: new WeakMap(),
             sprites: new WebGPUSpriteBatcher(device, resources, {
                 format,
                 samples: this.#sampleCount,
@@ -443,6 +476,7 @@ export class WebGPUBackend implements RenderBackend {
             color: undefined,
             colorView: undefined,
             depth: undefined,
+            scaled: undefined,
             depthView: undefined,
             width: 0,
             height: 0,
@@ -575,6 +609,13 @@ export class WebGPUBackend implements RenderBackend {
             target !== undefined,
         );
         this.#keepColor = pass.keepColor === true && !target;
+        const scale = pass.renderScale;
+        this.#reduced = !target && isReduced(scale);
+        this.#upscale = pass.upscale ?? "linear";
+        if (isReduced(scale)) {
+            this.#reducedWidth = scaledSize(this.#width, scale, width);
+            this.#reducedHeight = scaledSize(this.#height, scale, height);
+        }
 
         const data = this.#passData;
         packPassParameters(data, parameters, this.#colors);
@@ -664,7 +705,8 @@ export class WebGPUBackend implements RenderBackend {
         if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
         if (shadowPass) this.#encodeShadowPass(state, encoder, matrixOffset);
-        this.#encodePass(state, encoder, passTarget, target, clearOffset);
+        if (this.#reduced) this.#encodeReduced(state, encoder);
+        else this.#encodePass(state, encoder, passTarget, target, clearOffset);
         device.queue.submit([encoder.finish()]);
         if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
 
@@ -673,6 +715,7 @@ export class WebGPUBackend implements RenderBackend {
         this.#queue.reset();
         this.#lastVariant = undefined;
         this.#lastImage = undefined;
+        this.#lastDetails = undefined;
         stats.programs = state.pipelines.count;
         if (!this.#target) {
             this.#canvasStale = false;
@@ -917,6 +960,7 @@ export class WebGPUBackend implements RenderBackend {
             command.pipeline = state.pipelines.pipeline(variant, flags, target);
             command.wireframe = (flags & STATE_WIREFRAME) !== 0;
             command.image = this.#lastImage;
+            command.details = this.#lastDetails;
             command.offsets.set(this.#lastOffsets);
         } else {
             command.pipeline = state.pipelines.shadowPipeline(flags, skinned);
@@ -970,6 +1014,9 @@ export class WebGPUBackend implements RenderBackend {
         block[7] = material.alphaCutoff;
         block[8] = material.roughness;
         block[9] = material.metalness;
+        // White as a normal leans to one side: without its map the relief is flat
+        block[10] = this.#detailImage(state, material.normalMap, true) ? material.normalScale : 0;
+        block[11] = material.occlusionStrength;
         writeLightSet(block, 12, item.lightsLow, item.lightsHigh);
         const offsets = this.#lastOffsets;
         offsets[0] = state.uniforms.push(block);
@@ -990,14 +1037,59 @@ export class WebGPUBackend implements RenderBackend {
             (features & FEATURE_MAP) !== 0 && material.texture
                 ? (resources.image(material.texture) ?? resources.white)
                 : resources.white;
+        this.#lastDetails =
+            (variant.features & FEATURE_DETAIL_MAPS) !== 0
+                ? this.#detailsOf(state, material, this.#lastImage)
+                : undefined;
         return variant;
+    }
+
+    /** The images of a material with detail maps, white for a missing one. Kept, with its bind group, per material. */
+    #detailsOf(state: DeviceState, material: BrioMaterial, map: GpuImage): GpuDetailImages {
+        const { white } = state.resources;
+        let details = state.details.get(material);
+        if (!details) {
+            details = {
+                images: new Array<GpuImage>(1 + DETAIL_MAPS).fill(white),
+                group: undefined,
+                groupBuffer: undefined,
+            };
+            state.details.set(material, details);
+        }
+        setImage(details, 0, map);
+        setImage(details, 1, this.#detailImage(state, material.normalMap, true) ?? white);
+        setImage(
+            details,
+            2,
+            this.#detailImage(state, material.metallicRoughnessMap, true) ?? white,
+        );
+        setImage(details, 3, this.#detailImage(state, material.occlusionMap, true) ?? white);
+        setImage(details, 4, this.#detailImage(state, material.emissiveMap, false) ?? white);
+        return details;
+    }
+
+    /** GPU copy of a detail map; `undefined` without one, while it loads, or when the pass draws into it. */
+    #detailImage(
+        state: DeviceState,
+        texture: BrioTexture | undefined,
+        linear: boolean,
+    ): GpuImage | undefined {
+        if (!texture) return undefined;
+        const attachment = renderTargetAttachment(texture);
+        if (attachment && attachment.target === this.#target) return undefined;
+        return state.resources.image(texture, linear);
     }
 
     /** Map bits of the material: `0` without a texture, or while it cannot be sampled. */
     #mapFeatures(material: BrioMaterial): number {
-        const texture = material.texture;
         const state = this.#state;
-        if (!texture || material.wireframe || !state) return 0;
+        if (material.wireframe || !state) return 0;
+        const detail = material.hasDetailMaps ? FEATURE_DETAIL_MAPS : 0;
+        return detail | this.#colorMapFeatures(state, material.texture);
+    }
+
+    #colorMapFeatures(state: DeviceState, texture: BrioTexture | undefined): number {
+        if (!texture) return 0;
         // A pass never samples the render target it draws into (a feedback loop): the texture is left out
         const attachment = renderTargetAttachment(texture);
         if (attachment && attachment.target === this.#target) return 0;
@@ -1127,6 +1219,66 @@ export class WebGPUBackend implements RenderBackend {
         pass.end();
     }
 
+    /** Encodes the color pass into the smaller image, and the pass that enlarges it into the viewport. */
+    #encodeReduced(state: DeviceState, encoder: GPUCommandEncoder): void {
+        const width = this.#reducedWidth;
+        const height = this.#reducedHeight;
+        const scaled = (state.scaled ??= new WebGPUScaledTarget(
+            state.device,
+            this.#format,
+            DEPTH_FORMAT,
+            this.#sampleCount,
+        ));
+        scaled.reserve(width, height);
+        const { colorView, depthView, resolveView } = scaled;
+        if (!colorView || !depthView) return;
+        const keep = this.#keepColor;
+        const scene = encoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: colorView,
+                    resolveTarget: resolveView,
+                    clearValue: keep ? [0, 0, 0, 0] : this.#clearValue,
+                    loadOp: "clear",
+                    storeOp: resolveView ? "discard" : "store",
+                },
+            ],
+            depthStencilAttachment: {
+                view: depthView,
+                depthClearValue: 1,
+                depthLoadOp: "clear",
+                depthStoreOp: "discard",
+            },
+            timestampWrites: state.timer?.next(),
+        });
+        scene.setViewport(0, 0, width, height, 0, 1);
+        scene.setScissorRect(0, 0, width, height);
+        if (this.#draws.count > 0 && state.frameGroup) {
+            scene.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 2);
+            this.#encodeDraws(state, scene, this.#draws, true);
+        }
+        scene.end();
+
+        const view = this.#canvasView(state);
+        const multisampled = this.#sampleCount > 1 ? state.colorView : undefined;
+        const canvas = encoder.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: multisampled ?? view,
+                    resolveTarget: multisampled ? view : undefined,
+                    clearValue: [0, 0, 0, 0],
+                    loadOp: this.#canvasStale ? "clear" : "load",
+                    storeOp: "store",
+                },
+            ],
+            timestampWrites: state.timer?.next(),
+        });
+        canvas.setViewport(this.#x, this.#y, this.#width, this.#height, 0, 1);
+        canvas.setScissorRect(this.#x, this.#y, this.#width, this.#height);
+        scaled.draw(canvas, width, height, this.#upscale, keep);
+        canvas.end();
+    }
+
     /** Encodes recorded draws, setting only what changed since the previous one. */
     #encodeDraws(
         state: DeviceState,
@@ -1140,6 +1292,7 @@ export class WebGPUBackend implements RenderBackend {
         let wireframe = false;
         let instances: GPUBuffer | undefined;
         let image: GpuImage | undefined;
+        let details: GpuDetailImages | undefined;
         let material = -1;
         let bones = false;
         for (let i = 0; i < list.count; i++) {
@@ -1175,10 +1328,19 @@ export class WebGPUBackend implements RenderBackend {
                 pass.setVertexBuffer(3, buffer);
             }
             if (command.colors) pass.setVertexBuffer(4, command.colors);
-            if (command.image && (command.image !== image || command.offsets[0] !== material)) {
+            if (
+                command.image &&
+                (command.image !== image ||
+                    command.details !== details ||
+                    command.offsets[0] !== material)
+            ) {
                 image = command.image;
+                details = command.details;
                 material = command.offsets[0];
-                pass.setBindGroup(1, this.#materialGroup(state, image), command.offsets, 0, 3);
+                const group = details
+                    ? this.#detailGroup(state, details)
+                    : this.#materialGroup(state, image);
+                pass.setBindGroup(1, group, command.offsets, 0, 3);
             }
             pass.drawIndexed(
                 wireframe ? mesh.wireCount : mesh.indexCount,
@@ -1207,6 +1369,30 @@ export class WebGPUBackend implements RenderBackend {
             ],
         });
         return image.group;
+    }
+
+    /** Bind group of the material uniforms with the images of a material with detail maps. */
+    #detailGroup(state: DeviceState, details: GpuDetailImages): GPUBindGroup {
+        const buffer = state.uniforms.buffer;
+        if (details.group && details.groupBuffer === buffer) return details.group;
+        const parameters = { buffer, size: MAX_PARAMETER_FLOATS * 4 };
+        const [map, ...maps] = details.images;
+        details.groupBuffer = buffer;
+        details.group = state.device.createBindGroup({
+            layout: state.pipelines.detailLayout,
+            entries: [
+                { binding: 0, resource: { buffer, size: MATERIAL_FLOATS * 4 } },
+                { binding: 1, resource: map.view },
+                { binding: 2, resource: map.sampler },
+                { binding: 3, resource: parameters },
+                { binding: 4, resource: parameters },
+                ...maps.flatMap((image, i) => [
+                    { binding: DETAIL_BINDING + i * 2, resource: image.view },
+                    { binding: DETAIL_BINDING + i * 2 + 1, resource: image.sampler },
+                ]),
+            ],
+        });
+        return details.group;
     }
 
     /** The canvas image of this frame, with the canvas and its multisampled buffers at the size of the surface. */
@@ -1269,6 +1455,20 @@ export class WebGPUBackend implements RenderBackend {
      */
     public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
         this.#state?.resources.release(resource);
+    }
+
+    /**
+     * Frees the GPU copy of the image of a 2D sprite (it is uploaded again if drawn later).
+     *
+     * @param image Image whose texture is released
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#state?.sprites.release(image);
+    }
+
+    /** What the backend holds on the GPU now. */
+    public get memory(): RenderMemory {
+        return this.#state?.resources.memory ?? NO_MEMORY;
     }
 
     /** Starts measuring the GPU time of the following passes. */

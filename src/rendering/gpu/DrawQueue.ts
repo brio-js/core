@@ -194,7 +194,7 @@ export class DrawQueue {
         // Grouped by program (features), then material: the order of the former two-field comparison
         item.stateKey = packStateKey(item.features, this.#materialId(material));
 
-        this.list.push(item, material.opacity * opacity < 1);
+        this.list.push(item, material.alphaMode === "blend" || material.opacity * opacity < 1);
     }
 
     /** Queues one draw for the shadow map only (call it only while a light casts shadows). */

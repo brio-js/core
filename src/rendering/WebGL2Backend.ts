@@ -17,6 +17,9 @@ import {
     SHADOW_RECEIVE,
     type RasterPlaneDraw,
     type SpriteDraw,
+    type UpscaleFilter,
+    type RenderMemory,
+    type SpriteImage,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -42,6 +45,7 @@ import {
 } from "./gpu/InstancePacking";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_KEY_SPAN,
     FEATURE_LIT,
@@ -56,10 +60,13 @@ import {
     type RenderSubmission,
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
+import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { SpriteRunRect } from "./gpu/SpritePacking";
+import { isReduced, scaledSize } from "./gpu/SceneSize";
+import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
@@ -91,9 +98,16 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     maxColorAttachments: 4,
     floatRenderTargets: false,
     sprites2D: true,
+    renderScale: true,
 });
 
 /** Clear value of the extra color attachments of a render target. */
+/** First texture unit of the detail maps, after the color map, the shadow map and the bones. */
+const DETAIL_UNIT = 3;
+/** Uniforms of the detail maps, by unit. */
+const DETAIL_SAMPLERS = ["uNormalMap", "uSurfaceMap", "uOcclusionMap", "uEmissiveMap"] as const;
+/** Texture units that the backend uses. */
+const TEXTURE_UNITS = DETAIL_UNIT + DETAIL_SAMPLERS.length;
 const ZERO_COLOR = new Float32Array(4);
 
 /** Internal formats of `RenderTargetColorFormat`. */
@@ -168,6 +182,7 @@ export function buildShaderSources(
     if (features & FEATURE_STANDARD) defines.push("#define STANDARD_SHADING");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
+    if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
@@ -376,6 +391,14 @@ uniform sampler2D uMap;
 uniform float uAlphaCutoff;
 uniform vec3 uEmissive;
 uniform vec2 uRoughnessMetalness;
+#ifdef USE_DETAIL_MAPS
+uniform sampler2D uNormalMap;
+uniform sampler2D uSurfaceMap;
+uniform sampler2D uOcclusionMap;
+uniform sampler2D uEmissiveMap;
+// x: normal scale, y: occlusion strength
+uniform vec2 uDetail;
+#endif
 #ifdef USE_SHADOW
 uniform highp sampler2DShadow uShadowMap;
 uniform mat4 uShadowMatrix;
@@ -550,6 +573,27 @@ vec3 toneMap(vec3 color, float mode) {
     return mix(color, vec3(newPeak), g);
 }
 
+#ifdef USE_DETAIL_MAPS
+// Adapted from three.js src/renderers/shaders/ShaderChunk/normalmap_pars_fragment.glsl.js @ r170 (MIT), after
+// http://www.thetenthplanet.de/archives/1180. See THIRD_PARTY_NOTICES.md.
+// Normal of the relief, in the frame that the texture coordinates draw on the surface. Green points up, against V
+vec3 reliefNormal(vec3 normal) {
+    vec3 dx = dFdx(vWorldPosition);
+    vec3 dy = dFdy(vWorldPosition);
+    vec2 uvX = dFdx(vUv);
+    vec2 uvY = dFdy(vUv);
+    vec3 across = cross(dy, normal);
+    vec3 along = cross(normal, dx);
+    vec3 tangent = across * uvX.x + along * uvY.x;
+    vec3 bitangent = across * uvX.y + along * uvY.y;
+    float size = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    float side = (gl_FrontFacing ? 1.0 : -1.0) * (size == 0.0 ? 0.0 : inversesqrt(size));
+    vec3 relief = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
+    relief.xy *= uDetail.x;
+    return normalize((tangent * relief.x - bitangent * relief.y) * side + normal * relief.z);
+}
+#endif
+
 void main() {
     vec4 base = uColor;
 #ifdef USE_INSTANCING
@@ -574,6 +618,17 @@ void main() {
     vec3 emissive = uEmissive;
     float surfaceRoughness = uRoughnessMetalness.x;
     float surfaceMetalness = uRoughnessMetalness.y;
+    float occlusion = 1.0;
+#ifdef USE_DETAIL_MAPS
+    // The shadow map is read along the normal of the mesh: relief has no place in it
+    vec3 meshNormal = normal;
+    normal = reliefNormal(normal);
+    vec4 surfaceTexel = texture(uSurfaceMap, vUv);
+    surfaceRoughness *= surfaceTexel.g;
+    surfaceMetalness *= surfaceTexel.b;
+    occlusion = 1.0 + uDetail.y * (texture(uOcclusionMap, vUv).r - 1.0);
+    emissive *= texture(uEmissiveMap, vUv).rgb;
+#endif
 #ifdef USE_SURFACE_HOOK
     BrioSurface hookSurface = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, vWorldPosition, vUv);
     surface(hookSurface);
@@ -589,11 +644,15 @@ void main() {
     vec3 color = base.rgb;
 #ifdef USE_LIGHTING
     float hemisphere = normal.y * 0.5 + 0.5;
-    vec3 ambient = uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere);
+    vec3 ambient = (uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere)) * occlusion;
     int directionalCount = int(uLightCount.x);
     int punctualCount = int(uLightCount.y);
 #ifdef USE_SHADOW
+#ifdef USE_DETAIL_MAPS
+    float shadow = shadowFactor(meshNormal);
+#else
     float shadow = shadowFactor(normal);
+#endif
     int shadowLight = int(uShadowParams.w);
 #else
     float shadow = 1.0;
@@ -609,7 +668,7 @@ void main() {
     float NoV = max(dot(normal, V), 1e-4);
     vec3 reflected = reflect(-V, normal);
     vec3 skyReflection = mix(uGroundColor.rgb, uSkyColor.rgb, reflected.y * 0.5 + 0.5) + uAmbient.rgb;
-    vec3 lit = ambient * diffuseColor + skyReflection * environmentBRDF(f0, roughness, NoV);
+    vec3 lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
         float visibility = i == shadowLight ? shadow : 1.0;
@@ -698,6 +757,7 @@ interface ProgramInfo {
     uAlphaCutoff: WebGLUniformLocation | null;
     uEmissive: WebGLUniformLocation | null;
     uRoughnessMetalness: WebGLUniformLocation | null;
+    uDetail: WebGLUniformLocation | null;
     uLightSet: WebGLUniformLocation | null;
     uShadowMap: WebGLUniformLocation | null;
     uShadowMatrix: WebGLUniformLocation | null;
@@ -725,6 +785,9 @@ interface ProgramInfo {
     /** Last `uRoughnessMetalness`. */
     roughness: number;
     metalness: number;
+    /** Last `uDetail`. */
+    normalScale: number;
+    occlusionStrength: number;
     /** Last `uLightSet`, packed (`-2`: never uploaded). */
     lightsLow: number;
     lightsHigh: number;
@@ -871,6 +934,10 @@ export class WebGL2Backend implements RenderBackend {
 
     #geometries = new WeakMap<BrioMesh, GpuGeometry>();
     #textures = new WeakMap<BrioTexture, WebGLTexture>();
+    /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
+    #linearTextures = new WeakMap<BrioTexture, WebGLTexture>();
+    /** A white pixel, for the detail maps that a material does not have. */
+    #white: WebGLTexture | undefined;
     /** Every GL resource created, so `dispose()` can free them (WeakMaps are not iterable). */
     #ownedBuffers: WebGLBuffer[] = [];
     #ownedVaos: WebGLVertexArrayObject[] = [];
@@ -889,6 +956,17 @@ export class WebGL2Backend implements RenderBackend {
     #passFramebuffer: WebGLFramebuffer | null = null;
     /** Whether the current pass draws nothing (its render target could not be allocated). */
     #skipPass = false;
+    /** Smaller image of the passes with a `renderScale` below 1. */
+    readonly #scaled = new WebGL2ScaledTarget();
+    /** Whether the current pass draws into `#scaled`; its rectangle on the canvas is `#viewX` to `#viewH`. */
+    #reduced: boolean = false;
+    #upscale: UpscaleFilter = "linear";
+    /** Whether the current pass draws over what is under its viewport. */
+    #keep: boolean = false;
+    #viewX: number = 0;
+    #viewY: number = 0;
+    #viewW: number = 0;
+    #viewH: number = 0;
     /** Destination of the readback in `finish()`. */
     readonly #finishPixel = new Uint8Array(4);
     #programs = new Map<number, ProgramInfo>();
@@ -968,9 +1046,9 @@ export class WebGL2Backend implements RenderBackend {
     #frontFaceCW: boolean | null = null;
     /** Texture unit selected by `activeTexture`, and the 2D texture bound to units 0 (map), 1 (shadow map) and 2 (bones). */
     #activeUnit = -1;
-    #boundTexture0: WebGLTexture | null | undefined = undefined;
-    #boundTexture1: WebGLTexture | null | undefined = undefined;
-    #boundTexture2: WebGLTexture | null | undefined = undefined;
+    readonly #boundTextures: (WebGLTexture | null | undefined)[] = new Array<undefined>(
+        TEXTURE_UNITS,
+    ).fill(undefined);
     /** Bumped each time the shadow map is rendered (its matrix may have moved), see `ProgramInfo.shadowVersion`. */
     #shadowVersion = 0;
 
@@ -1019,7 +1097,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #colorScratch = new Float32Array(4);
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
-    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color));
+    readonly #memory = new GpuMemory();
+    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
     readonly #planes = new WebGL2PlaneRenderer();
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
@@ -1273,7 +1352,14 @@ export class WebGL2Backend implements RenderBackend {
      * @param pass Viewport, clear color, camera matrix and parameters of the pass
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
-        this.#beginPassCore(pass.viewport, pass.clearColor, pass.target, pass.keepColor);
+        this.#upscale = pass.upscale ?? "linear";
+        this.#beginPassCore(
+            pass.viewport,
+            pass.clearColor,
+            pass.target,
+            pass.keepColor,
+            pass.renderScale,
+        );
         this.setPassParameters(pass.parameters);
         this.#passData.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#viewProjPending = false;
@@ -1310,6 +1396,7 @@ export class WebGL2Backend implements RenderBackend {
             return;
         }
         this.#drawPass(gl);
+        if (this.#reduced) this.#presentReduced(gl);
         if (!this.#target && !this.#passTarget)
             this.#passes.add(this.#px, this.#py, this.#pw, this.#ph, this.#clearOn2D);
     }
@@ -1452,9 +1539,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#currentProgram = null;
         this.#currentVao = null;
         this.#activeUnit = -1;
-        this.#boundTexture0 = undefined;
-        this.#boundTexture1 = undefined;
-        this.#boundTexture2 = undefined;
+        this.#boundTextures.fill(undefined);
     }
 
     /**
@@ -1478,6 +1563,20 @@ export class WebGL2Backend implements RenderBackend {
         else this.releaseTexture(resource);
     }
 
+    /**
+     * Frees the GPU copy of the image of a 2D sprite (it is uploaded again if drawn later).
+     *
+     * @param image Image whose texture is released
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#sprites.release(image);
+    }
+
+    /** What the backend holds on the GPU now. */
+    public get memory(): RenderMemory {
+        return this.#memory;
+    }
+
     /** Frees the framebuffer and attachments allocated for `target`. */
     #releaseRenderTarget(target: BrioRenderTarget): void {
         const gpu = this.#renderTargets.get(target);
@@ -1498,9 +1597,9 @@ export class WebGL2Backend implements RenderBackend {
         const textures = gpu.depth ? [...gpu.colors, gpu.depth] : gpu.colors;
         for (const texture of textures) {
             removeItem(this.#ownedTextures, texture);
+            this.#memory.remove("textures", texture);
             if (live) gl.deleteTexture(texture);
-            if (this.#boundTexture0 === texture) this.#boundTexture0 = undefined;
-            if (this.#boundTexture1 === texture) this.#boundTexture1 = undefined;
+            this.#forgetBinding(texture);
         }
     }
 
@@ -1559,6 +1658,11 @@ export class WebGL2Backend implements RenderBackend {
                 texture,
                 0,
             );
+            this.#memory.set(
+                "textures",
+                texture,
+                textureBytes(width, height, false, target.colors[i] === "rgba16f" ? 8 : 4),
+            );
             colors.push(texture);
             drawBuffers.push(gl.COLOR_ATTACHMENT0 + i);
         }
@@ -1568,6 +1672,7 @@ export class WebGL2Backend implements RenderBackend {
             this.#ownedTextures.push(depth);
             this.#bindTexture(gl, 0, depth);
             gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+            this.#memory.set("textures", depth, textureBytes(width, height, false));
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1677,11 +1782,13 @@ export class WebGL2Backend implements RenderBackend {
         clearColor: string | undefined,
         renderTarget?: BrioRenderTarget,
         keepColor?: boolean,
+        renderScale?: number,
     ): void {
         // A run never ended (an exception mid-frame) left the 2D state behind
         if (this.#spriteRunOpen) this.#abandonSprites();
         this.#queue.reset();
         this.#skipPass = false;
+        this.#reduced = false;
         this.#passTarget = renderTarget;
         const gl = this.#gl;
         if (!gl || !this.#surface || !this.#glCanvas || this.#contextLost) return;
@@ -1726,6 +1833,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowReady = false;
 
         const keep = keepColor === true && !renderTarget;
+        this.#keep = keep;
         if (!target && !renderTarget && this.#canvasStale) {
             // The union composite of present() also copies the space between viewports: keep it transparent
             this.#canvasStale = false;
@@ -1735,12 +1843,16 @@ export class WebGL2Backend implements RenderBackend {
                 gl.clear(gl.COLOR_BUFFER_BIT);
             }
         }
-        gl.viewport(this.#px, glY, this.#pw, this.#ph);
-        gl.scissor(this.#px, glY, this.#pw, this.#ph);
+        if (!target && !renderTarget && isReduced(renderScale)) {
+            this.#beginReduced(gl, renderScale, w, h);
+        }
+        gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
+        gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
 
         // Without an opaque clear color the 2D content under the viewport is erased, like Canvas2DBackend
         if (keep) {
             this.#clearOn2D = false;
+            if (this.#reduced) gl.clearColor(0, 0, 0, 0);
         } else if (clearColor) {
             const clear = this.#clearValue;
             const linear = renderTarget !== undefined;
@@ -1753,7 +1865,11 @@ export class WebGL2Backend implements RenderBackend {
         }
         this.#setDepthMask(true);
         if (offscreen?.drawAll) gl.drawBuffers(offscreen.drawAll);
-        gl.clear(keep ? gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clear(
+            keep && !this.#reduced
+                ? gl.DEPTH_BUFFER_BIT
+                : gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT,
+        );
         if (offscreen?.drawAll && offscreen.drawFirst) {
             // Extra attachments hold data, not color: they start each pass at zero. Built-in programs write one
             // output, and attachments a program does not write are undefined, so only the first stays enabled
@@ -1762,6 +1878,62 @@ export class WebGL2Backend implements RenderBackend {
             }
             gl.drawBuffers(offscreen.drawFirst);
         }
+    }
+
+    /** Moves the pass into the smaller image, unless the context cannot provide one. */
+    #beginReduced(
+        gl: WebGL2RenderingContext,
+        scale: number,
+        canvasWidth: number,
+        canvasHeight: number,
+    ): void {
+        const width = scaledSize(this.#pw, scale, canvasWidth);
+        const height = scaledSize(this.#ph, scale, canvasHeight);
+        const framebuffer = this.#scaled.framebuffer(gl, width, height);
+        this.#forgetBindings();
+        this.#reduced = framebuffer !== undefined;
+        if (framebuffer) {
+            this.#viewX = this.#px;
+            this.#viewY = this.#py;
+            this.#viewW = this.#pw;
+            this.#viewH = this.#ph;
+            this.#px = 0;
+            this.#py = 0;
+            this.#pw = width;
+            this.#ph = height;
+            this.#glY = 0;
+            this.#passFramebuffer = framebuffer;
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
+    }
+
+    /** Enlarges the smaller image of the pass that ended into its viewport on the canvas. */
+    #presentReduced(gl: WebGL2RenderingContext): void {
+        const canvas = this.#glCanvas;
+        if (!canvas) return;
+        const y = canvas.height - this.#viewY - this.#viewH;
+        this.#scaled.present(
+            gl,
+            this.#pw,
+            this.#ph,
+            this.#upscale,
+            this.#keep,
+            this.#viewX,
+            y,
+            this.#viewW,
+            this.#viewH,
+        );
+        gl.enable(gl.DEPTH_TEST);
+        this.#forgetBindings();
+        this.#cullEnabled = null;
+        this.#blendEnabled = null;
+        this.#reduced = false;
+        this.#passFramebuffer = null;
+        this.#px = this.#viewX;
+        this.#py = this.#viewY;
+        this.#pw = this.#viewW;
+        this.#ph = this.#viewH;
+        this.#glY = y;
     }
 
     /** Uploads the joint matrices written for this pass and binds the bone texture. */
@@ -1891,6 +2063,7 @@ export class WebGL2Backend implements RenderBackend {
         const geometry = this.#geometries.get(mesh);
         if (!geometry) return;
         this.#geometries.delete(mesh);
+        this.#memory.remove("geometries", geometry);
         const gl = this.#gl;
         const buffers = geometry.wireBuffer
             ? [...geometry.buffers, geometry.wireBuffer]
@@ -1914,14 +2087,18 @@ export class WebGL2Backend implements RenderBackend {
      * @param texture Texture whose GPU copy is released
      */
     public releaseTexture(texture: BrioTexture): void {
-        const handle = this.#textures.get(texture);
+        this.#releaseCopy(this.#textures, texture);
+        this.#releaseCopy(this.#linearTextures, texture);
+    }
+
+    #releaseCopy(copies: WeakMap<BrioTexture, WebGLTexture>, texture: BrioTexture): void {
+        const handle = copies.get(texture);
         if (!handle) return;
-        this.#textures.delete(texture);
+        copies.delete(texture);
         removeItem(this.#ownedTextures, handle);
+        this.#memory.remove("textures", handle);
         if (this.#gl && !this.#contextLost) this.#gl.deleteTexture(handle);
-        // A deleted texture no longer counts as bound: the next draw binds again
-        if (this.#boundTexture0 === handle) this.#boundTexture0 = undefined;
-        if (this.#boundTexture1 === handle) this.#boundTexture1 = undefined;
+        this.#forgetBinding(handle);
     }
 
     /**
@@ -1947,6 +2124,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const query of this.#pendingQueries) gl.deleteQuery(query);
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
             this.#sprites.dispose(gl);
+            this.#scaled.release(gl);
             this.#planes.dispose(gl);
         }
         this.#resetResources();
@@ -2017,6 +2195,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#gpuTime = undefined;
         this.#geometries = new WeakMap();
         this.#textures = new WeakMap();
+        this.#linearTextures = new WeakMap();
+        this.#white = undefined;
+        this.#memory.clear();
         this.#ownedBuffers = [];
         this.#ownedVaos = [];
         this.#ownedTextures = [];
@@ -2024,6 +2205,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#renderTargets = new WeakMap();
         this.#failedTargets = new WeakMap();
         this.#passFramebuffer = null;
+        this.#scaled.forget();
+        this.#reduced = false;
         this.#sprites.reset();
         this.#planes.reset();
         this.#spriteRunOpen = false;
@@ -2054,15 +2237,24 @@ export class WebGL2Backend implements RenderBackend {
         this.#depthMask = null;
         this.#frontFaceCW = null;
         this.#activeUnit = -1;
-        this.#boundTexture0 = undefined;
-        this.#boundTexture1 = undefined;
-        this.#boundTexture2 = undefined;
+        this.#boundTextures.fill(undefined);
     }
 
     /** Map bits of the material: `0` without a texture, or while it cannot be sampled. */
     #mapFeatures(material: BrioMaterial): number {
-        const texture = material.texture;
-        if (!texture || material.wireframe) return 0;
+        if (material.wireframe) return 0;
+        const color = this.#colorMapFeatures(material.texture);
+        if (!material.hasDetailMaps) return color;
+        // Uploaded while the pass is queued, like the color map: a draw then only binds
+        this.#detailTexture(material.normalMap, true);
+        this.#detailTexture(material.metallicRoughnessMap, true);
+        this.#detailTexture(material.occlusionMap, true);
+        this.#detailTexture(material.emissiveMap, false);
+        return color | FEATURE_DETAIL_MAPS;
+    }
+
+    #colorMapFeatures(texture: BrioTexture | undefined): number {
+        if (!texture) return 0;
         // A pass never samples the render target it draws into (a feedback loop): the texture is left out
         const attachment = renderTargetAttachment(texture);
         if (attachment && attachment.target === this.#passTarget) return 0;
@@ -2457,6 +2649,8 @@ export class WebGL2Backend implements RenderBackend {
             this.#uploadColor(gl, info, material, item.opacity);
         }
 
+        // Before the color map: a texture uploaded here goes through its unit
+        if ((features & FEATURE_DETAIL_MAPS) !== 0) this.#useDetailMaps(gl, info, material);
         const map = (item.features & FEATURE_MAP) !== 0 && material.texture;
         const handle = map ? this.#textureFor(map) : undefined;
         if (handle) this.#bindTexture(gl, 0, handle);
@@ -2513,6 +2707,47 @@ export class WebGL2Backend implements RenderBackend {
 
         this.#setCull(!material.doubleSided && !material.wireframe);
         return info;
+    }
+
+    /** Binds the detail maps of `material`, white for a missing one, and uploads their strengths. */
+    #useDetailMaps(gl: WebGL2RenderingContext, info: ProgramInfo, material: BrioMaterial): void {
+        const white = this.#whiteTexture(gl);
+        const normal = this.#detailTexture(material.normalMap, true);
+        const surface = this.#detailTexture(material.metallicRoughnessMap, true);
+        const occlusion = this.#detailTexture(material.occlusionMap, true);
+        const emissive = this.#detailTexture(material.emissiveMap, false);
+        this.#bindTexture(gl, DETAIL_UNIT, normal ?? white);
+        this.#bindTexture(gl, DETAIL_UNIT + 1, surface ?? white);
+        this.#bindTexture(gl, DETAIL_UNIT + 2, occlusion ?? white);
+        this.#bindTexture(gl, DETAIL_UNIT + 3, emissive ?? white);
+        // White as a normal leans to one side: without its map the relief is flat
+        const scale = normal ? material.normalScale : 0;
+        const strength = material.occlusionStrength;
+        if (info.normalScale === scale && info.occlusionStrength === strength) return;
+        gl.uniform2f(info.uDetail, scale, strength);
+        info.normalScale = scale;
+        info.occlusionStrength = strength;
+    }
+
+    /** GPU copy of a detail map; `undefined` without one, while it loads, or when the pass draws into it. */
+    #detailTexture(texture: BrioTexture | undefined, linear: boolean): WebGLTexture | undefined {
+        if (!texture) return undefined;
+        const attachment = renderTargetAttachment(texture);
+        if (attachment && attachment.target === this.#passTarget) return undefined;
+        return this.#textureFor(texture, linear);
+    }
+
+    #whiteTexture(gl: WebGL2RenderingContext): WebGLTexture {
+        if (this.#white) return this.#white;
+        const white = gl.createTexture();
+        this.#ownedTextures.push(white);
+        this.#bindTexture(gl, 0, white);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+        const pixel = new Uint8Array([255, 255, 255, 255]);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        this.#white = white;
+        return white;
     }
 
     /** Uploads the base color of `material` when it differs from the one the program holds. */
@@ -2606,6 +2841,7 @@ export class WebGL2Backend implements RenderBackend {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.#memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
 
@@ -2677,12 +2913,17 @@ export class WebGL2Backend implements RenderBackend {
         geometry.wireVao = vao;
         geometry.wireBuffer = lineBuffer;
         geometry.wireCount = lines.length;
+        this.#memory.set("geometries", geometry, geometryBytes(mesh) + lines.byteLength);
         return vao;
     }
 
-    /** Uploads (once) a decoded `BrioTexture` as sRGB with mipmaps; `undefined` while it is still decoding. */
-    #textureFor(texture: BrioTexture): WebGLTexture | undefined {
-        const cached = this.#textures.get(texture);
+    /**
+     * Uploads (once) a decoded `BrioTexture` with mipmaps, as sRGB or, when `linear`, as plain numbers; `undefined` while
+     * it is still decoding.
+     */
+    #textureFor(texture: BrioTexture, linear: boolean = false): WebGLTexture | undefined {
+        const copies = linear ? this.#linearTextures : this.#textures;
+        const cached = copies.get(texture);
         if (cached) return cached;
         const gl = this.#gl;
         if (!gl) return undefined;
@@ -2708,7 +2949,8 @@ export class WebGL2Backend implements RenderBackend {
         const levels = nearest
             ? 1
             : Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1;
-        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.SRGB8_ALPHA8, texture.width, texture.height);
+        const format = linear ? gl.RGBA8 : gl.SRGB8_ALPHA8;
+        gl.texStorage2D(gl.TEXTURE_2D, levels, format, texture.width, texture.height);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
         if (!nearest) gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(
@@ -2727,7 +2969,8 @@ export class WebGL2Backend implements RenderBackend {
                 this.#anisotropy.max,
             );
         }
-        this.#textures.set(texture, handle);
+        copies.set(texture, handle);
+        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, !nearest));
         return handle;
     }
 
@@ -2818,6 +3061,7 @@ export class WebGL2Backend implements RenderBackend {
             uAlphaCutoff: gl.getUniformLocation(program, "uAlphaCutoff"),
             uEmissive: gl.getUniformLocation(program, "uEmissive"),
             uRoughnessMetalness: gl.getUniformLocation(program, "uRoughnessMetalness"),
+            uDetail: gl.getUniformLocation(program, "uDetail"),
             uLightSet: gl.getUniformLocation(program, "uLightSet"),
             uShadowMap: gl.getUniformLocation(program, "uShadowMap"),
             uShadowMatrix: gl.getUniformLocation(program, "uShadowMatrix"),
@@ -2837,6 +3081,8 @@ export class WebGL2Backend implements RenderBackend {
             lightsHigh: 0,
             roughness: Number.NaN,
             metalness: Number.NaN,
+            normalScale: Number.NaN,
+            occlusionStrength: Number.NaN,
             shadowVersion: -1,
         };
         // Programs read the shared BrioLights (lit variants) and BrioPass uniform buffers
@@ -2855,6 +3101,11 @@ export class WebGL2Backend implements RenderBackend {
         gl.uniform1i(info.uShadowMap, 1);
         const bones = gl.getUniformLocation(program, "uBones");
         if (bones) gl.uniform1i(bones, 2);
+        if (info.uDetail) {
+            for (let i = 0; i < DETAIL_SAMPLERS.length; i++) {
+                gl.uniform1i(gl.getUniformLocation(program, DETAIL_SAMPLERS[i]), DETAIL_UNIT + i);
+            }
+        }
         return info;
     }
 
@@ -3158,22 +3409,20 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /** Binds `texture` to texture unit `unit`, skipping the unit switch and the bind when already set. */
-    #bindTexture(gl: WebGL2RenderingContext, unit: 0 | 1 | 2, texture: WebGLTexture | null): void {
-        const bound =
-            unit === 0
-                ? this.#boundTexture0
-                : unit === 1
-                  ? this.#boundTexture1
-                  : this.#boundTexture2;
-        if (bound === texture) return;
+    #bindTexture(gl: WebGL2RenderingContext, unit: number, texture: WebGLTexture | null): void {
+        if (this.#boundTextures[unit] === texture) return;
         if (this.#activeUnit !== unit) {
             gl.activeTexture(gl.TEXTURE0 + unit);
             this.#activeUnit = unit;
         }
         gl.bindTexture(gl.TEXTURE_2D, texture);
-        if (unit === 0) this.#boundTexture0 = texture;
-        else if (unit === 1) this.#boundTexture1 = texture;
-        else this.#boundTexture2 = texture;
+        this.#boundTextures[unit] = texture;
+    }
+
+    /** A deleted texture no longer counts as bound: the next draw binds again. */
+    #forgetBinding(texture: WebGLTexture): void {
+        const bound = this.#boundTextures;
+        for (let i = 0; i < bound.length; i++) if (bound[i] === texture) bound[i] = undefined;
     }
 
     #bindVao(gl: WebGL2RenderingContext, vao: WebGLVertexArrayObject): void {

@@ -68,7 +68,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, not in snapshots | R-12 |
-| WP-17 standard material | Scalar roughness and metalness, emissive | R-03 |
+| WP-17 standard material | Maps, alpha modes and glTF materials done; vertex colors, vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
@@ -76,19 +76,19 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-23 canvas domain, shader lab | Open | T-01, X-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
-| WP-30 asset manager | `unloadAsset`, progress and reference counting on scene removal exist | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) done; scenes open | C-02, C-03, C-05 |
+| WP-30 asset manager | Done in C-01 | C-01 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes wait for R-06 | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
-| WP-37 text | `BrioText` done; `FontFace` loading and bitmap fonts open | T-02 |
-| WP-38 tile maps | Chunks and Tiled import done; flips, animated tiles, several tilesets open (`ROADMAP.md`) | T-02 |
+| WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
+| WP-38 tile maps | Done | T-02 |
 | WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
-| WP-43 canvas scaling | DPR and `"fit"` done; integer scale and render scale open | Q-01 |
-| WP-44 camera controllers | Pointer Lock done; controllers, follow, shake, render-target camera open | P-05 |
+| WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
+| WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
 | WP-45 input | Input map, injection and virtual controls done | U-02 for canvas-widget controls |
-| WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); colliders in the buffer, controller open | P-01 to P-04 |
-| WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02) done; effects open | S-04 |
+| WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
+| WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
 | WP-49 to WP-51 demos | Lantern Courtyard and the showcase games exist; the three target demos do not | X-04 |
 | WP-52 benchmark, WP-53 release | Benchmark done; release open | F-03, X-03 |
@@ -146,7 +146,7 @@ Next steps, in this order (the performance track the maintainer asked for, most 
 1. **R-10** grid of static objects, when a game needs it.
 
 Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
-P-05 slice 2 (render-target cameras for minimaps, now unblocked by R-01 slice 3), and V-00 phases 0 to 2, which need
+and V-00 phases 0 to 2, which need
 the maintainer's headset.
 
 Measurement caveats for these packages:
@@ -297,7 +297,7 @@ P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
 Accept: as in WP-13.
 
-#### R-03 Standard material maps and alpha blending `[ ]`
+#### R-03 Standard material maps and alpha blending `[~]` (vertex colors, vertex tangents and toon open)
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -307,6 +307,21 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 - glTF: core material textures, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`.
 
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
+
+Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0` and `TANGENT` wait for the
+vertex attributes of R-02, and `"toon"` is open. Decisions:
+- One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
+  would make sixteen programs of each material program.
+- Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image
+  can serve as color and as data and `BrioTexture` needs no `colorSpace` for it.
+- The shadow map is read along the normal of the mesh, not of the relief. Occlusion acts on ambient light and on the
+  reflection of the sky, not on lights.
+- `KHR_texture_transform` goes into the texture coordinates when the model loads: it costs nothing to draw. Textures of one
+  material that are placed in different ways follow the first one, with a warning.
+- A glTF material without a metallic-roughness texture stays `"lambert"`: many files leave the factors out, whose default
+  is a rough metal, which is dark without image-based lighting (R-05). The option `shading` overrides it.
+- The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
+  of sample assets, whose license would have to be checked.
 
 #### R-04 Shader API completion and program cache `[ ]`
 
@@ -685,7 +700,7 @@ Done on 2026-12-31. The builders came with A-03 and A-04; this package added `su
   translations are fitted to the lengths of the new bones.
 - The option `skeleton` of a clip checks bone names while it is built. Export to glTF is A-10.
 
-#### A-08 Skin binding `[ ]`
+#### A-08 Skin binding `[x]`
 
 P2, M. Depends on A-03, A-07. Tier: opt-in module (loaded on demand). Stone: `animation`.
 
@@ -701,7 +716,15 @@ BrioSkinBinder.normalize(skinned); BrioSkinBinder.mirror(skinned, "x");
 
 Engine: the binder and utilities. Developer or tool: judging the result. Accept: a cylinder bound to a three-bone chain bends without collapsing in a golden test; weights always sum to one.
 
-#### A-09 Procedural animation: inverse kinematics and springs `[ ]`
+Done on 2026-12-31: `BrioSkinBinder` in `@brio-js/core/rigging`, with the golden scene `binding` on both GPU backends.
+Decisions:
+- `bind()` returns `{ mesh, skin, milliseconds }`, since a mesh with weights is of no use without its skin.
+- `falloff` is 4 by default instead of 2: with 2 the far bones still move a vertex by several percent.
+- A bone without children goes on in the direction of the bone above, by the length of that bone or `tipLength`.
+- `weightMesh()` puts the weight in the texture coordinates, because meshes have no vertex colors.
+- `BrioModel.fromData()` takes a rig, so a bound mesh is instantiated, animated and saved like a loaded model.
+
+#### A-09 Procedural animation: inverse kinematics and springs `[x]`
 
 P2, M. Depends on A-04. Tier: opt-in module. Design reference: Godot's two-bone IK and spring bone nodes, named in the earlier backlog; check `COPYRIGHT.txt` before porting.
 
@@ -711,13 +734,33 @@ P2, M. Depends on A-04. Tier: opt-in module. Design reference: Godot's two-bone 
 
 Accept: a foot-placement example; solver results are deterministic under `game.step`.
 
-#### A-10 glTF writer `[ ]`
+Done on 2026-12-31: `BrioTwoBoneIK`, `BrioLookAt` and `BrioSpringBones` in `@brio-js/core/procedural`, `BrioSpring` and
+`BrioSpring3` in `math`, and the example `3d-uneven-steps`. Written from the geometry, nothing was ported. Decisions:
+- Targets are world points, since that is what a game has (ground height, an enemy). The solvers convert them.
+- The solvers are plain objects called from `postPose()`, not registered in the animator: the order is the order of the calls.
+- `BrioSpring` uses the exact solution of the damped oscillator, so its motion does not depend on the time step. Spring
+  bones are stepped at 60 Hz or finer, because each bone hangs from one that moves.
+- `postPose()` functions receive the seconds since their last call, which with `updateRate` is more than one frame.
+- Spring bones do not collide with the body. Limits per joint are only in `BrioLookAt`.
+
+#### A-10 glTF writer `[x]`
 
 P2, M. Depends on A-07. Tier: opt-in module. Stone: `assets`.
 
 - `BrioModel.toGLB(model)`: nodes, meshes, materials with their textures, skins and clips. Output passes the engine's own loader and limits.
 
 Why: rigs and clips authored in the engine must be savable, and the MCP tools need an interchange format. Accept: load, write, load again gives equal data; the Khronos validator reports no error on a written file (run as a development check, not a dependency).
+
+Done on 2026-12-31: `model.toGLB()`, loaded on demand like the loaders. Checked with `gltf-validator` 2.0.0-dev.3.10, outside
+the repository, on 49 models of the benchmark site, the robot of the examples and two made in code: no errors, and equal
+data after loading. Decisions:
+- It is a method of the model instead of a static function, like `clip.toJSON()`.
+- Events, `loop` and `duration` of clips go in `extras.brio` of the animation, which the loader reads and checks.
+- Normals are written with length 1, so quantized ones change by up to 1 %.
+- Skinned meshes are written as roots, where the loader puts them, so their place in the tree of the first file is lost.
+- Images are copied from their files when those can be fetched, and otherwise stored as PNG through a canvas, which loses
+  the color of fully transparent pixels.
+- Not written: custom shaders, wireframe, and the reference of additive clips.
 
 #### A-11 2D skeletal animation `[ ]`
 
@@ -806,7 +849,7 @@ Done (slice 4, 2026-12-31):
   copies the pixels. It would put a second visible canvas in the page, and `game.ctx` is public API. To be opened again
   if a run on a hardware GPU shows the copy among the main costs; that run is still pending.
 
-#### T-02 2D visual set, fonts, tile map remainder `[~]` (planes and layer scaling)
+#### T-02 2D visual set, fonts, tile map remainder `[x]`
 
 P1, M. Depends on T-01. Design: WP-36, WP-37 and WP-38 remainders.
 
@@ -825,7 +868,7 @@ Recorded on 2026-12-18 from the benchmark site review, scope to confirm before t
 
 Done of that list: `BrioRasterPlane` (affine and perspective planes with a parameter table per line, as an object and not
 through `canvas` shaders) and layer scaling (`scale`, `scaleOrigin`, `zoomFactor`,
-`filter`). Open: palettes, and shapes, nine-slices, fonts and the tile map remainder of the first list. A plane has one point of view, so a split screen needs one plane per view, and its state is not
+`filter`). Palettes came later, see below. A plane has one point of view, so a split screen needs one plane per view, and its state is not
 part of checkpoints.
 
 Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `BrioLayer.ySort`. Decisions:
@@ -835,6 +878,32 @@ Done on 2026-12-31: `BrioObject2D.tint`, `blendMode` and `ySortOffset`, and `Bri
 - `ySort` works inside one `transform.depth`, by the bottom edge in the world. It sorts in every frame without allocating.
 - An additive object on a `"static"` layer is drawn in every frame: the cached picture of the layer cannot add light to the
   layers below.
+
+Done after v0.6.0: `BrioNineSlice`, `BrioRepeatedSprite`, `BrioShape2D`, `BrioFont`, and turned tiles, several tilesets and
+animated tiles in `BrioTileMap`. Decisions:
+- The three objects are `SelfDrawn2D`: each part is one quad in the sprite batches, and no batch or shader was added. An
+  `isLive` flag keeps particles out of the picture of a `"static"` layer and lets these objects in.
+- A rectangle without round corners and a line are quads of a white pixel. The other shapes keep a picture of themselves,
+  drawn again when they change or when their size on screen changes by a fourth of a power of two.
+- On the 2D canvas the edges of the parts go to whole pixels when the object is not turned, since blended edges would show
+  lines between them. Where a small image is stretched with smoothing, that canvas reads texels beside the source
+  rectangle; the GPU does not.
+- Flips are kept beside the tile IDs and not in their upper bits, so `getTile()`, colliders and `tileData` did not change.
+- A change of frame of an animated tile draws again the chunks that show it. Its time is not in checkpoints.
+- The tests compare the GPU with the 2D canvas in the same run instead of with golden images.
+
+Done after that: `BrioBitmapFont`, `BrioBitmapText` and `BrioPalette`, which close the package. Tests:
+`tests/assets/BitmapFont.test.ts`, `tests/assets/BrioPalette.test.ts`, and `e2e/pixel-art.spec.ts` with its WebGPU twin,
+which read every pixel. Decisions:
+- A bitmap text is one more list of image parts (`PatchedObject2D`), so it needed no change in the batches.
+- A font has one image. Fonts of several images, usual for Asian scripts, are refused with a message; a `BrioFont` serves
+  those. The binary form of BMFont is refused too.
+- A palette lists the colors that the image was drawn with, instead of images whose pixels are indexes: browsers decode
+  indexed files to full color, and any pixel-art file works as it is.
+- The colors change on a copy of the image, kept per palette and drawn again when a color changes, so both 2D paths and
+  custom shaders see the same picture. Large images that cycle would be faster with a lookup in the shader; that waits
+  for a game that needs it.
+- Tile maps and particles take no palette yet.
 
 #### T-03 Particles `[~]`
 
@@ -925,7 +994,7 @@ Done on 2026-12-31. Decisions:
 
 ### Track Q: resolution and image quality
 
-#### Q-01 Render scale and presentation `[ ]`
+#### Q-01 Render scale and presentation `[x]`
 
 P1, M. Depends on R-01. Design: WP-43 remainder and render study section 5.2. Stones: `game`, `rendering`, `cameras`.
 
@@ -935,6 +1004,15 @@ P1, M. Depends on R-01. Design: WP-43 remainder and render study section 5.2. St
 - Optional dynamic resolution: the scale follows a frame-time target between two bounds. Off by default; excluded from deterministic replays.
 
 Accept: goldens at scale 0.5 for each filter; text stays at native resolution; input coordinates unchanged.
+
+Done on 2026-12-31. `RenderPassDescriptor.renderScale` and `upscale` (render contract), `WebGL2ScaledTarget` and `WebGPUScaledTarget`, `src/game/DynamicResolution.ts`, `BrioCamera2D.pixelSnap`, `useFullScreen("integer")` and `useFullScreen(mode, element)` with a `ResizeObserver`. Tests in `tests/rendering/RenderScale.test.ts`; golden frames of both filters and the "2D stays sharp" check in `e2e/render-scale.spec.ts`; three scenes compared between WebGL2 and WebGPU; the allocation scenario `scaled3d`. Decisions taken:
+
+- The smaller image belongs to the backend, not to a `BrioRenderTarget`: it holds encoded colors with the format and the samples of the canvas, so translucent objects blend as they do at full resolution and the same pipelines draw into both. R-06 replaces it with the HDR target.
+- It grows to the largest pass and stays, because dynamic resolution changes the scale often; only a part of it is drawn and enlarged.
+- Passes into a render target or a presentation target (XR) ignore the scale: their size is already the caller's choice.
+- `Canvas2DBackend` draws at full resolution and warns once: its cost is per triangle, not per pixel.
+- Dynamic resolution reads the time between frames, not GPU time, which few browsers report. A display with a fixed rate hides how much time is left, so the scale goes up by trying, and the wait before the next try doubles after each failure.
+- `pixelSnap` snaps to canvas pixels, not to logical ones, so a scaled-up game still scrolls smoothly. Children move with their topmost parent.
 
 #### Q-02 FSR 1 upscaling and sharpening `[ ]`
 
@@ -1262,7 +1340,7 @@ Done: `src/audio/BrioMusicPlayer.ts` (`game.music`), `BrioAudioMixer.duck()`, an
 - Ducking is a rule on the mixer (`duck(target, { by, amount, attack, release })`), counted per bus from voice start and end. While several rules apply to one bus the lowest amount wins, and bus volume changes keep the duck factor.
 - In the `HTMLAudioElement` fallback, crossfades and ducking are skipped: tracks switch at once, and the loop region is followed from `timeupdate`, which fires only a few times per second, so the loop point is approximate. `suspend()` pauses the elements that were playing and `resume()` restarts only those.
 
-#### S-04 Environment effects `[ ]`
+#### S-04 Environment effects `[x]`
 
 P3, M. Depends on S-02, P-02.
 
@@ -1270,6 +1348,14 @@ P3, M. Depends on S-02, P-02.
 - Occlusion: a low-pass `BiquadFilterNode` per emitter driven by a raycast from the listener, at a reduced rate.
 
 Accept: entering a zone ramps the send; an occluder between listener and emitter lowers the cutoff.
+
+Done on 2026-12-31: `src/audio/BrioReverbZone.ts`, and the sends, filter and `game.audio.occlusion` in `src/audio/BrioSpatialAudio.ts`. Tests: `tests/audio/AudioEnvironment.test.ts` with fake Web Audio for both acceptance points, and `e2e/audio-environment.spec.ts`, which renders the echo offline in Chromium and measures how it dies out. Decisions taken while building it:
+
+- The zone of a sound is that of its emitter, not of the listener: a voice in a cave echoes when heard from outside. A sound in several zones is sent to all of them.
+- The send leaves after the distance gain and the filter, so the echo falls with distance and is muffled too. It is taken before the volume of the audio, so the send carries that volume itself; a change of `audio.volume` reaches the echo at the next frame.
+- The noise comes from a `BrioRandom` with a fixed seed, never from `game.random`: the sound of a zone must not change a replay.
+- Occlusion is asked per sound (`occlusion: true`), because each check casts a ray. The body around the listener and the object that makes the sound never count; its children do. One ray gives a yes or a no: partial occlusion would need several.
+- Without Web Audio neither effect exists.
 
 ### Track P: physics, queries, controllers
 
@@ -1331,7 +1417,7 @@ Done: `BrioCharacterBody2D` and `BrioCharacterBody3D` (`src/physics/BrioCharacte
 - A moving floor carries the character by the floor's displacement since the last move, read from its position, so platforms need no velocity of their own.
 - The body writes positions into the ECS slot, as the physics step does, and passes numbers between its parts through fields: a move allocates nothing once warm. It runs once per frame, so the JIT optimizes it later than per-object code; the heap scenario warms it up for 2400 frames.
 
-#### P-04 Static mesh colliders `[ ]`
+#### P-04 Static mesh colliders `[x]`
 
 P2, L. Depends on P-02.
 
@@ -1339,7 +1425,20 @@ P2, L. Depends on P-02.
 
 Accept: a character walks on an imported level mesh.
 
-#### P-05 Camera controllers `[~]`
+Done on 2026-12-31: `BrioCollisionMesh` and `object.addMeshCollider()`, the shape `"capsule"`, `collision.oriented` and
+`capsuleCast3D`. `tests/physics/MeshColliders.test.ts` walks a capsule over a level read from a GLB file (ramp, ledge, thin
+wall) and compares the queries with a test of every triangle; `ground3d` in `e2e/heap.spec.ts` holds the budget. On 100,000
+triangles, building took 0.3 s and a query 0.2 to 6 microseconds (Node, on the development machine). Decisions:
+- One pair of functions covers every pair of shapes: a simple shape is a box, segment or point grown by a radius, measured
+  by GJK when apart and by separating axes when not. Upright boxes and spheres keep their shorter code, and the tests hold
+  the two to the same answers.
+- A mesh is a surface with two solid sides, without an inside. Two meshes never touch.
+- A model gives one mesh for its root object, because queries see root objects only.
+- `collision.oriented` is off by default, so existing colliders of turned objects do not change.
+- A save keeps the name of the mesh, not its triangles.
+- Not in this package: joints, which `ROADMAP.md` listed under this number without a design here.
+
+#### P-05 Camera controllers `[x]`
 
 P1, M. Depends on R-01; the third-person arm uses P-02. Design: WP-44.
 
@@ -1354,21 +1453,53 @@ Slice 1 done: the three controls in `src/cameras/BrioCameraControls.ts`, `BrioCa
 - The arm returns with exponential smoothing; `BrioSpring` comes with A-09 and can replace it.
 - The shake moves the eye and the target together inside the view matrix, so code reading `camera.position` never sees it.
 
-Slice 2 (open): render-target cameras for minimaps, after render targets (R-01 slice 3).
+Slice 2 done on 2026-12-31: `BrioCamera3D.renderTarget`. Tests: `tests/rendering/CameraRenderTarget.test.ts`, and `e2e/camera-target.spec.ts` with its WebGPU twin, where a screen shows two objects that only the other camera sees. Decisions taken:
+
+- These cameras draw first in the frame, those of the game before those of its scenes, so every pass on the canvas shows the image of the same frame. They are not sorted among themselves: one that sees the screen of a camera drawn after it sees its image of the frame before.
+- They never count as the first camera of a scene, which hears sounds and picks objects.
+- Only 3D cameras: 2D cameras draw on the 2D canvas, which is not a render target. A 2D minimap uses a second `BrioCamera2D` with its own viewport.
 
 ### Track C: content flow
 
-#### C-01 Asset manager v2 `[ ]`
+#### C-01 Asset manager v2 `[x]`
 
 P1, M. Depends on R-01. Design: WP-30. Fixes D-05 fully. Accept: as in WP-30.
 
-#### C-02 Scene manager `[ ]`
+Done on 2026-12-31: `game.loading` (`src/game/BrioLoadingTracker.ts`), `src/game/AssetLibrary.ts`, `game.loadAssets()`, `game.releaseAssets()` and `renderStats.memory`. Acceptance: `e2e/assets.spec.ts` and `e2e/webgpu/assets.spec.ts` visit a level with models, sprites, a sheet and a textured material 20 times; the GPU goes back to 0 geometries, 0 textures and 0 bytes after each visit, and the JavaScript heap stays flat after a warm-up. Unit tests: `tests/game/AssetLoading.test.ts`. Decisions taken while building it:
+
+- The cache modes `"reuse"`, `"replace"` and `"ignore"` work on an asset with its name, because objects refer to assets by name. `"reuse"` compares the source (URL and options) and gives the new instance the content of the loaded one, so a variable that holds it works. Meshes, materials, shaders and atlases have no source to compare and are always registered.
+- Two assets that ask for the same URL at the same time share one download. Later ones rely on the HTTP cache of the browser.
+- Owners are any object, so `release(owner)` is `game.releaseAssets(owner)`: the registries are not public as `game.assets`. When two owners load different assets under one name, the last one is visible and the other comes back when it is released.
+- `BrioSprite` shares its image through `TextureRegistry`, which now holds textures weakly.
+- Images and `<audio>` elements load by themselves, so they count as assets but report no bytes.
+- A shader has no placeholder; its materials draw with the built-in shader. The visible error material belongs to R-04.
+
+#### C-02 Scene manager `[x]`
 
 P1, M. Depends on C-01. Design: WP-31. Accept: as in WP-31.
 
-#### C-03 Transitions `[ ]`
+Done on 2026-12-31: `src/game/BrioSceneManager.ts` and `src/game/BrioSceneLoad.ts`. Acceptance, with a double load, a cancel, and an unload during a load: `tests/game/SceneManager.test.ts`. `e2e/scenes.spec.ts` and `e2e/webgpu/scenes.spec.ts` check that two joined scenes draw the pixels of one scene with everything. Decisions taken while building it:
+
+- A scene that closes keeps its content, as `setScene()` always did, so there are three states: registered, loaded and open. `unload()` is what frees it.
+- `ready` and `done` resolve with `false` when a load is cancelled or gives way to a `setScene()`, instead of rejecting: only a failure is an error. A failed load is written to the console and leaves the game running; a failed `setScene()` stops its lifecycle, as before.
+- A `"single"` load gives up every earlier one, held or not, so a held load never blocks a `setScene()`. Loads of `push()` have a queue of their own, so a held load does not keep a pause menu from opening.
+- Sharing only the lights of the active scene was not enough for a world that streams in: two passes do not hide each other's objects. `scene.view = "active"` shares its cameras, its 3D passes and the lights of both.
+- A paused scene keeps its contacts: they neither end nor start again when it goes on (`CollisionEventSystem.hold()`).
+- Saves and checkpoints leave overlays out, so a game saved from its pause menu loads without it.
+- `game.addObject()` and the rest of the game-level API still add to the game, not to the active scene: scenes have methods of their own.
+- Setting an active scene does not change render settings (`game.rendering`): they belong to the game and to cameras.
+
+#### C-03 Transitions `[x]`
 
 P2, S. Depends on C-02, R-06. Design: WP-32. Accept: as in WP-32.
+
+Done on 2026-12-31, without shader wipes: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
+
+- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader stay with R-06, as one more `type`.
+- The cover waits for the new scene, so a slow load is never seen half done. With `loading`, that scene opens as an overlay, which stops the old one, and the load is held until the canvas is covered again.
+- The time is that of the game, after its clamp of long frames: a frame that took long does not jump over the transition.
+- Holding input back works on actions (`game.input`). Raw devices and DOM interfaces still answer. A key held through the transition counts as down afterwards, and not as pressed again.
+- Another change of scene ends the transition with `done` as `false`; a new transition goes on from what is covered.
 
 #### C-04 Storage v2 `[x]`
 

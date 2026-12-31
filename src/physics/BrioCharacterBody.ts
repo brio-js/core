@@ -146,6 +146,9 @@ abstract class CharacterCore<T, V> {
     protected readonly hit = new CastHit<T>();
     /** The hit that blocked the move, kept while a step is tried. */
     readonly #blocked = new CastHit<T>();
+    /** What the character comes down on at the end of a step, and the horizontal direction of the step. */
+    readonly #landing = new CastHit<T>();
+    readonly #forward = new ScratchVec3();
     readonly #contacts: Contact<T, V>[] = [];
     #contactCount = 0;
 
@@ -248,6 +251,11 @@ abstract class CharacterCore<T, V> {
     protected abstract applyShift(): void;
     /** Pushes the character out of every solid collider it overlaps, then keeps `margin` from them. @internal */
     protected abstract depenetrate(): void;
+    /**
+     * Casts a ray from `query`'s center along its direction for `query.maxT`; fills `hit` on a hit.
+     * @internal
+     */
+    protected abstract castRay(): boolean;
     /** World position of an object, for platform tracking. @internal */
     protected abstract positionOf(object: T, out: ScratchVec3): void;
     /** Whether `object` is still registered, so its platform motion is meaningful. @internal */
@@ -420,6 +428,26 @@ abstract class CharacterCore<T, V> {
     }
 
     /**
+     * Whether `#landing` is the edge of a floor. A round foot meets an edge with a slanted normal long before its middle is
+     * over the ledge, so what counts is the surface just behind the edge. Leaves that surface's normal in `hit`.
+     */
+    #isOverLedge(): boolean {
+        const up = this.#up;
+        const query = this.query;
+        const { point } = this.#landing;
+        const reach = 10 * this.margin;
+        query.cx = point.x + (this.#forward.x + up.x) * reach;
+        query.cy = point.y + (this.#forward.y + up.y) * reach;
+        query.cz = point.z + (this.#forward.z + up.z) * reach;
+        query.maxT = 2 * reach;
+        if (!this.castRay() || this.#classifyHit() !== "floor") return false;
+        this.hit.point.x = point.x;
+        this.hit.point.y = point.y;
+        this.hit.point.z = point.z;
+        return true;
+    }
+
+    /**
      * Tries to climb a ledge with the blocked motion left in `#m*`: up by at most `stepHeight`, forward, then down
      * onto a floor. Keeps the climb and returns `true` when it lands on a floor after moving forward; otherwise
      * puts the character back and returns `false`.
@@ -468,8 +496,20 @@ abstract class CharacterCore<T, V> {
             query.dy = -up.y;
             query.dz = -up.z;
             query.maxT = rise + margin;
-            if (this.castQuery() && this.#classifyHit() === "floor") {
-                const drop = Math.max(0, hit.t - margin);
+            const landing = this.#landing;
+            let landed = this.castQuery();
+            if (landed) {
+                landing.copy(hit);
+                landed = this.#classifyHit() === "floor";
+                if (!landed) {
+                    this.#forward.x = ux;
+                    this.#forward.y = uy;
+                    this.#forward.z = uz;
+                    landed = this.#isOverLedge();
+                }
+            }
+            if (landed) {
+                const drop = Math.max(0, landing.t - margin);
                 shift.x = -up.x * drop;
                 shift.y = -up.y * drop;
                 shift.z = -up.z * drop;
@@ -527,6 +567,8 @@ export class BrioCharacterBody2D extends CharacterCore<BrioObject2D, ScratchVec2
     readonly #physics: BrioPhysics;
 
     readonly #castHit: BrioRaycastHit2D;
+    readonly #rayFrom = new ScratchVec2();
+    readonly #rayWay = new ScratchVec2();
     /** The character's collider box: top-left corner and size. */
     readonly #corner = new ScratchVec2();
     readonly #size = new ScratchVec2();
@@ -681,7 +723,25 @@ export class BrioCharacterBody2D extends CharacterCore<BrioObject2D, ScratchVec2
     /** @internal */
     protected castQuery(): boolean {
         if (!this.#shape()) return false;
-        const out = this.#physics.castShape2D(this.query, this.#options, this.#castHit);
+        return this.#readHit(this.#physics.castShape2D(this.query, this.#options, this.#castHit));
+    }
+
+    /** @internal */
+    protected castRay(): boolean {
+        const query = this.query;
+        const from = this.#rayFrom;
+        const way = this.#rayWay;
+        from.x = query.cx;
+        from.y = query.cy;
+        way.x = query.dx;
+        way.y = query.dy;
+        return this.#readHit(
+            this.#physics.raycast2D(from, way, query.maxT, this.#options, this.#castHit),
+        );
+    }
+
+    /** Copies a hit of `game.physics` into `hit`; `false` without one. */
+    #readHit(out: BrioRaycastHit2D | null): boolean {
         if (out === null) return false;
         const hit = this.hit;
         hit.object = out.object;
@@ -777,9 +837,12 @@ export class BrioCharacterBody2D extends CharacterCore<BrioObject2D, ScratchVec2
 }
 
 /**
- * The 3D counterpart of `BrioCharacterBody2D`, for a `BrioObject3D` with a solid box or sphere collider: the same
- * move-and-slide loop, floor, wall and ceiling contacts, steps, floor snapping and moving platforms, through the
- * box and sphere casts of `game.physics`. The object should be a registered root. A capsule shape comes with P-04.
+ * The 3D counterpart of `BrioCharacterBody2D`, for a `BrioObject3D` with a solid capsule, box or sphere collider: the
+ * same move-and-slide loop, floor, wall and ceiling contacts, steps, floor snapping and moving platforms, through the
+ * shape casts of `game.physics`. It walks on every collider shape, level meshes included.
+ *
+ * The object should be a registered root. A capsule suits characters best: its round foot glides over edges that a box
+ * catches on. The collider stays upright; `collision.oriented` and `"mesh"` are for what the character walks on.
  *
  * @example
  * ```ts
@@ -798,6 +861,8 @@ export class BrioCharacterBody3D extends CharacterCore<BrioObject3D, ScratchVec3
     readonly #physics: BrioPhysics;
 
     readonly #castHit: BrioRaycastHit3D;
+    readonly #rayFrom = new ScratchVec3();
+    readonly #rayWay = new ScratchVec3();
     readonly #position = new ScratchVec3();
     readonly #mtv = new ScratchVec3();
     readonly #overlaps: BrioObject3D[] = [];
@@ -806,7 +871,7 @@ export class BrioCharacterBody3D extends CharacterCore<BrioObject3D, ScratchVec3
     /**
      * Creates a character body for `object`.
      *
-     * @param object The moved object; it needs a solid box or sphere collider
+     * @param object The moved object; it needs a solid capsule, box or sphere collider
      * @param physics The game's queries (`game.physics`)
      * @param options Slope, step, snap, margin, groups and up direction
      */
@@ -916,6 +981,15 @@ export class BrioCharacterBody3D extends CharacterCore<BrioObject3D, ScratchVec3
             query.cx = p.x + collision.pos.x + radius;
             query.cy = p.y + collision.pos.y + radius;
             query.cz = p.z + collision.pos.z + radius;
+        } else if (collision.shape === "capsule") {
+            const radius = collision.size.x / 2;
+            query.radius = radius;
+            query.hx = 0;
+            query.hy = Math.max(0, collision.size.y / 2 - radius);
+            query.hz = 0;
+            query.cx = p.x + collision.pos.x + radius;
+            query.cy = p.y + collision.pos.y + collision.size.y / 2;
+            query.cz = p.z + collision.pos.z + radius;
         } else {
             query.radius = 0;
             query.hx = Math.abs(collision.size.x) / 2;
@@ -931,7 +1005,27 @@ export class BrioCharacterBody3D extends CharacterCore<BrioObject3D, ScratchVec3
     /** @internal */
     protected castQuery(): boolean {
         if (!this.#shape()) return false;
-        const out = this.#physics.castShape3D(this.query, this.#options, this.#castHit);
+        return this.#readHit(this.#physics.castShape3D(this.query, this.#options, this.#castHit));
+    }
+
+    /** @internal */
+    protected castRay(): boolean {
+        const query = this.query;
+        const from = this.#rayFrom;
+        const way = this.#rayWay;
+        from.x = query.cx;
+        from.y = query.cy;
+        way.x = query.dx;
+        way.y = query.dy;
+        from.z = query.cz;
+        way.z = query.dz;
+        return this.#readHit(
+            this.#physics.raycast3D(from, way, query.maxT, this.#options, this.#castHit),
+        );
+    }
+
+    /** Copies a hit of `game.physics` into `hit`; `false` without one. */
+    #readHit(out: BrioRaycastHit3D | null): boolean {
         if (out === null) return false;
         const hit = this.hit;
         hit.object = out.object;

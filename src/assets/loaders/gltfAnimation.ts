@@ -1,5 +1,7 @@
 import {
     BrioAnimationClip,
+    type BrioAnimationClipOptions,
+    type BrioClipEvent,
     type BrioTrackInterpolation,
     type BrioTrackPath,
 } from "../../animation/BrioAnimationClip";
@@ -26,6 +28,41 @@ const INTERPOLATIONS: Readonly<Record<string, BrioTrackInterpolation | undefined
     STEP: "step",
     CUBICSPLINE: "cubic",
 };
+
+/** Property `key` of an untrusted value, or `undefined`. */
+function property(value: unknown, key: string): unknown {
+    return typeof value === "object" && value !== null
+        ? (value as Record<string, unknown>)[key]
+        : undefined;
+}
+
+/** Most events read from a clip of a file. */
+const MAX_EVENTS = 4096;
+
+/** What `BrioModel.toGLB()` keeps of a clip in `extras.brio`; members that are not valid are ignored. */
+function readSavedClip(extras: unknown): {
+    options: BrioAnimationClipOptions;
+    events: BrioClipEvent[];
+} {
+    const saved = property(extras, "brio");
+    const duration = property(saved, "duration");
+    const isTime = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0;
+    const events: BrioClipEvent[] = [];
+    const list = property(saved, "events");
+    for (const event of Array.isArray(list) ? (list as unknown[]).slice(0, MAX_EVENTS) : []) {
+        const time = property(event, "time");
+        const name = property(event, "name");
+        if (isTime(time) && typeof name === "string") events.push({ time, name });
+    }
+    return {
+        options: {
+            ...(property(saved, "loop") === false ? { loop: false } : {}),
+            ...(isTime(duration) && duration > 0 ? { duration } : {}),
+        },
+        events,
+    };
+}
 
 /**
  * Builds the rig of a glTF document: the bones are the joints of every skin and the nodes some animation moves, with
@@ -129,7 +166,8 @@ export function buildGLTFRig(
         let name = base;
         for (let k = 1; used.has(name); k++) name = `${base}_${k}`;
         used.add(name);
-        const clip = new BrioAnimationClip(name);
+        const saved = readSavedClip(animation?.extras);
+        const clip = new BrioAnimationClip(name, saved.options);
         let morphs = 0;
         for (const channel of Array.isArray(animation?.channels) ? animation.channels : []) {
             const kind = String(channel?.target?.path);
@@ -166,6 +204,7 @@ export function buildGLTFRig(
                 `Animation '${name}': ${morphs} morph target channel(s) ignored; morph targets are not supported yet.`,
             );
         }
+        for (const event of saved.events) clip.addEvent(event.time, event.name);
         if (clip.tracks.length > 0) clips.push(clip);
     }
     return { skeleton, skins, clips };

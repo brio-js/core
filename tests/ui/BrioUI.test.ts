@@ -72,7 +72,11 @@ describe("game.ui requests", () => {
     });
 
     it("runs the remaining requests when a handler throws, then rethrows the first error", () => {
-        const ui = new BrioUI({ activeScene: () => undefined, recordRequest: () => {} });
+        const ui = new BrioUI({
+            activeScene: () => undefined,
+            openScenes: () => [],
+            recordRequest: () => {},
+        });
         const done = vi.fn();
         ui.onRequest("fail", () => {
             throw new Error("boom");
@@ -144,7 +148,11 @@ describe("game.ui notices and stores", () => {
     });
 
     it("handles messages in a microtask while paused, so a pause menu works", async () => {
-        const ui = new BrioUI({ activeScene: () => undefined, recordRequest: () => {} });
+        const ui = new BrioUI({
+            activeScene: () => undefined,
+            openScenes: () => [],
+            recordRequest: () => {},
+        });
         const store = ui.state.define("menu", { defaults: { open: false } });
         const shown = vi.fn();
         store.subscribe(shown);

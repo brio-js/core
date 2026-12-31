@@ -134,6 +134,9 @@ describe("glTF extensions (R-11)", () => {
         expect(BrioModel.extensions).toEqual([
             "KHR_mesh_quantization",
             "KHR_lights_punctual",
+            "KHR_materials_emissive_strength",
+            "KHR_materials_unlit",
+            "KHR_texture_transform",
             "MSFT_lod",
             "EXT_test_xor",
         ]);

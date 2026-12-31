@@ -847,6 +847,26 @@ export class BrioInputMap<A extends string = string> {
     // #region --> QUERIES
 
     /**
+     * Whether every action reports `false` or `0`, for a dialog or a cutscene. The controllers go on: `game.keyboard` and
+     * the others still answer, and an action held while it is set back to `false` counts as down, not as pressed again.
+     *
+     * @default false
+     * @example
+     * ```ts
+     * game.input.blocked = true;
+     * await showDialog();
+     * game.input.blocked = false;
+     * ```
+     */
+    public blocked: boolean = false;
+    /** The same, for the scene transitions of the game. @internal */
+    public isHeldBack: boolean = false;
+
+    #isSilent(): boolean {
+        return this.blocked || this.isHeldBack || this.#capture !== undefined;
+    }
+
+    /**
      * Checks whether any binding of `action` is down. Always `false` while `captureNext()` is pending.
      *
      * @param action Action name
@@ -857,7 +877,7 @@ export class BrioInputMap<A extends string = string> {
      * ```
      */
     public isDown(action: A): boolean {
-        if (this.#capture !== undefined) return false;
+        if (this.#isSilent()) return false;
         const state = this.#states.get(action);
         return state !== undefined && this.#anyDown(state);
     }
@@ -876,7 +896,7 @@ export class BrioInputMap<A extends string = string> {
      * ```
      */
     public isPressed(action: A): boolean {
-        if (this.#capture !== undefined) return false;
+        if (this.#isSilent()) return false;
         const state = this.#states.get(action);
         if (state === undefined) return false;
         if (state.wasDown) return this.#pressedAgain(state);
@@ -896,7 +916,7 @@ export class BrioInputMap<A extends string = string> {
      * ```
      */
     public isUp(action: A): boolean {
-        if (this.#capture !== undefined) return false;
+        if (this.#isSilent()) return false;
         const state = this.#states.get(action);
         if (state === undefined) return false;
         if (this.#anyDown(state)) return state.wasDown && this.#pressedAgain(state);
@@ -916,7 +936,7 @@ export class BrioInputMap<A extends string = string> {
      * ```
      */
     public value(action: A): number {
-        if (this.#capture !== undefined) return 0;
+        if (this.#isSilent()) return 0;
         const state = this.#states.get(action);
         if (state === undefined) return 0;
         const { bindings, altKeys } = state;

@@ -96,7 +96,22 @@ export interface PersistedGameState {
     world: PersistedWorld;
     random: number[];
     audio: PersistedEmitter[];
-    scene?: { name: string; world: PersistedWorld };
+    /** The active scene. */
+    scene?: PersistedScene;
+    /** The other open scenes. */
+    scenes?: PersistedScene[];
+}
+
+/** An open scene in a save. @internal */
+export interface PersistedScene {
+    name: string;
+    world: PersistedWorld;
+    paused?: boolean;
+}
+
+/** The scenes of a save, the active one first. @internal */
+export function persistedScenes(state: PersistedGameState): PersistedScene[] {
+    return [...(state.scene ? [state.scene] : []), ...(state.scenes ?? [])];
 }
 
 /**
@@ -122,6 +137,8 @@ export interface BrioSavesHost {
     sceneName(): string | undefined;
     /** Activates the registered scene `name` and waits until it is active; `false` when it is not registered. */
     switchScene(name: string): Promise<boolean>;
+    /** Opens the registered scene `name` next to the active one; `false` when it is not registered. */
+    openScene(name: string): Promise<boolean>;
 }
 
 /** JSON section of a `.briosave` written by `BrioSaves`. */
@@ -411,6 +428,13 @@ export class BrioSaves {
         if (scene !== undefined && scene !== this.#host.sceneName()) {
             if (!(await this.#host.switchScene(scene))) {
                 warnings.push(`Scene '${scene}' is not registered; its objects are not restored.`);
+            }
+        }
+        for (const other of document.game.scenes ?? []) {
+            if (!(await this.#host.openScene(other.name))) {
+                warnings.push(
+                    `Scene '${other.name}' is not registered; its objects are not restored.`,
+                );
             }
         }
         this.#host.restore(document.game, sections, this.#references.get(document.id), warnings);

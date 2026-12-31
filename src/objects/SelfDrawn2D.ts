@@ -11,6 +11,8 @@ export interface SpritesById {
 
 /** What `BrioObject2D.selfDrawn` returns for an object that draws many images instead of its sprite. @internal */
 export interface SelfDrawn2D {
+    /** Whether it changes on its own in every frame, so no picture of its layer can be kept. */
+    readonly isLive: boolean;
     /**
      * Advances the simulation by `step[0]` seconds. `random` seeds it on its first run.
      *

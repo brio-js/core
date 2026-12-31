@@ -172,8 +172,52 @@ describe("BrioTileMap grid, helpers and snapshots", () => {
     });
 });
 
+describe("turned and animated tiles", () => {
+    it("turns a tile, and a new tile there is not turned", () => {
+        const map = new BrioTileMap("map", 16, 16, [[1, 2]]);
+        const version = map.version;
+        map.setTile(0, 0, 1, { x: true });
+        expect(map.version).toBe(version + 1);
+        map.setTile(0, 0, 1, { x: true });
+        expect(map.version).toBe(version + 1);
+        const saved = map.captureTiles();
+        map.setTile(0, 0, 1);
+        expect(map.getTileFlip(0, 0).x).toBe(false);
+        map.restoreTiles(saved);
+        expect(map.getTileFlip(0, 0).x).toBe(true);
+        map.fill(1, 0, 0, 2, 1);
+        expect(map.getTileFlip(0, 0).x).toBe(false);
+        expect(map.captureTiles()).toHaveLength(2);
+        expect(map.getTileFlip(9, 9)).toEqual({ x: false, y: false, diagonal: false });
+    });
+
+    it("draws again only the chunks of an animated tile, when its frame changes", () => {
+        const map = new BrioTileMap("map", 16, 16, { columns: 40, rows: 16, tiles: [] });
+        map.setTile(20, 3, 7);
+        map.animateTile(7, [
+            { tileId: 7, duration: 0.5 },
+            { tileId: 8, duration: 0.5 },
+        ]);
+        const before = [0, 1, 2].map((i) => map.getChunkVersion(i));
+        const version = map.version;
+        map.advance([0.4]);
+        expect(map.version).toBe(version);
+        map.advance([0.2]);
+        expect(map.version).toBe(version + 1);
+        expect([0, 1, 2].map((i) => map.getChunkVersion(i) - before[i])).toEqual([0, 1, 0]);
+        // Tiles set later are found too
+        map.setTile(0, 0, 7);
+        const first = map.getChunkVersion(0);
+        map.advance([0.5]);
+        expect(map.getChunkVersion(0)).toBe(first + 1);
+        map.animateTile(7, []);
+        expect(map.isAnimated).toBe(false);
+        expect(map.shownTile(7)).toBe(7);
+    });
+});
+
 describe("BrioTileMap.fromTiled", () => {
-    it("subtracts firstgid - 1 and strips the flip flag bits", () => {
+    it("subtracts firstgid - 1 and keeps the flips apart from the ids", () => {
         const flipH = 0x80000000;
         const flipV = 0x40000000;
         const flipD = 0x20000000;
@@ -190,7 +234,43 @@ describe("BrioTileMap.fromTiled", () => {
         const map = BrioTileMap.fromTiled(json);
         expect(map.name).toBe("ground");
         expect(map.tileWidth).toBe(16);
-        expect(map.captureTiles()).toEqual(new Uint32Array([0, 1, 2, 4]));
+        expect(map.tileData).toEqual(new Uint32Array([0, 1, 2, 4]));
+        expect(map.getTileFlip(1, 0)).toEqual({ x: false, y: false, diagonal: false });
+        expect(map.getTileFlip(0, 1)).toEqual({ x: true, y: false, diagonal: false });
+        expect(map.getTileFlip(1, 1)).toEqual({ x: false, y: true, diagonal: true });
+    });
+
+    it("reads the sheets and the animated tiles of several tilesets", () => {
+        const json = tiledMap([{ type: "tilelayer", name: "a", data: [1, 5, 6, 0] }], {
+            tilesets: [
+                { firstgid: 1 },
+                {
+                    firstgid: 5,
+                    tiles: [
+                        {
+                            id: 1,
+                            animation: [
+                                { tileid: 1, duration: 100 },
+                                { tileid: 3, duration: 300 },
+                                { tileid: "4", duration: 100 },
+                            ],
+                        },
+                        { id: 2, animation: "no" },
+                    ],
+                },
+            ],
+        });
+        const ground = new BrioSpriteSheet("sht_ground", "./ground.png", 16, 16, 2, 2);
+        const props = new BrioSpriteSheet("sht_props", "./props.png", 16, 16, 2, 2);
+        const map = BrioTileMap.fromTiled(json, { tilesets: [ground, props] });
+        expect(map.tileset).toBe(ground);
+        expect(map.tilesets.map((entry) => entry.firstId)).toEqual([5, 1]);
+        expect(map.shownTile(6)).toBe(6);
+        map.advance([0.15]);
+        expect(map.shownTile(6)).toBe(8);
+        map.advance([0.3]);
+        expect(map.shownTile(6)).toBe(6);
+        expect(map.getTile(0, 1)).toBe(6);
     });
 
     it("maps gids below firstgid to empty and keeps ids of later tilesets", () => {
