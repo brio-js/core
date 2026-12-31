@@ -260,6 +260,14 @@ _Avoid_: Mask, Hitbox, BoundingBox
 A collider mode that enforces physical obstruction by calculating the minimum translation vector and resolving penetration between colliding objects.
 _Avoid_: Blocker, HardCollider, Wall
 
+**Blend Space (`animator.addBlendSpace()`)**:
+Clips placed along one value, such as a speed; the two around the value play mixed.
+_Avoid_: Blend Tree, Mixer
+
+**Root Motion (`animator.setRootMotion()`)**:
+Movement of a character that comes from its clip: a bone's movement is taken from the pose and moves the object.
+_Avoid_: Baked Movement
+
 **Trigger**:
 A collider mode (`colliderType: "trigger"`) that detects spatial overlap without obstructing physical movement.
 Overlaps raise collision events like solid colliders do; a trigger makes `BrioCollision.resolveCollision` skip displacement.

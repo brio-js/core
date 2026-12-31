@@ -29,6 +29,10 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Animation state machine** (part of A-05): `BrioAnimationStateMachine` chooses the clip of a character from parameters
   (`set`, `trigger`), with states and transitions written as plain data: conditions, exit time, cross-fade, offset,
   priority and transitions from any state. It drives a `BrioAnimator`, or sprite clips with `forSprites()`.
+- **Blend spaces, root motion and update rate** (part of A-05): `BrioAnimator.addBlendSpace()` and `setBlend()` mix clips along
+  a value such as the speed, with their steps kept together, and the option `blend` of a state drives them from a
+  parameter. `setRootMotion()` lets the clips move the character, or a body through `rootDelta`. `updateRate` poses far
+  characters less often. The Skeleton Parade example jumps with Space, and a state machine chooses its clips.
 - **Clip tools** (A-07): `BrioAnimationClip.subclip()`, `reverse()`, `retarget()`, `additiveFrom()`, `fromPoses()`, `toJSON()`
   and `fromJSON()`; `BrioAnimator.capturePose()`, `BrioPose.clone()` and `BrioSkeleton.toBones()`. The option `skeleton` of a
   clip rejects unknown bones while the clip is written.

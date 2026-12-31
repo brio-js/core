@@ -1,8 +1,10 @@
 // Skeleton Parade: a character with bones, loaded from glTF, walks among dancing copies of itself.
-// Shows: BrioModel with a skeleton and clips, BrioAnimator cross-fades between idle, walk and run, a masked layer that
-// waves one arm on top of any motion, clip events for footsteps, postPose to look at the camera, an object attached to a
+// Shows: BrioModel with a skeleton and clips, a BrioAnimationStateMachine that chooses between idle, walk, run and jump, a
+// clip written in code (the jump), a masked layer that waves one arm on top of any motion, clip events for footsteps, postPose to look at the camera, an object attached to a
 // hand, skinned shadows, and a crowd drawn with instancing while every dancer keeps its own pose.
 import {
+    BrioAnimationClip,
+    BrioAnimationStateMachine,
     BrioGame,
     BrioLayer,
     BrioText,
@@ -20,6 +22,49 @@ const HEIGHT = 540;
 const WALK_SPEED = 1.45;
 const RUN_SPEED = 4.3;
 const MARKS = 14;
+const JUMP_SPEED = 3.4;
+const GRAVITY = 9.8;
+
+/** The motions of the hero: the game sets the parameters, and never starts a clip itself. */
+const HERO_STATES = {
+    initial: "idle",
+    parameters: { speed: 0, grounded: true },
+    states: {
+        idle: { clip: "Idle" },
+        walk: { clip: "Walk" },
+        run: { clip: "Run" },
+        jump: { clip: "Jump", loop: false },
+    },
+    transitions: [
+        { from: "*", to: "jump", when: { grounded: false }, duration: 0.1, priority: 1 },
+        { from: ["walk", "run"], to: "idle", when: { speed: 0 }, duration: 0.25 },
+        {
+            from: ["idle", "run"],
+            to: "walk",
+            when: { speed: { above: 0, below: 2 } },
+            duration: 0.25,
+        },
+        { from: ["idle", "walk"], to: "run", when: { speed: { above: 2 } }, duration: 0.25 },
+        { from: "jump", to: "run", when: { grounded: true, speed: { above: 2 } }, duration: 0.15 },
+        { from: "jump", to: "idle", when: { grounded: true }, duration: 0.2 },
+    ],
+};
+
+/** A jump, written in code: the knees come up and the arms go out, then everything stretches for the landing. */
+function jumpClip(skeleton) {
+    const bend = (angle) => [Math.sin(angle / 2), 0, 0, Math.cos(angle / 2)];
+    const swing = (angle) => [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)];
+    const times = [0, 0.3, 0.7];
+    const clip = new BrioAnimationClip("Jump", { skeleton, loop: false });
+    clip.rotation("Spine", times, [0.2, 0.25, 0.1].map(bend));
+    clip.rotation("Thigh.L", times, [-0.3, -1.2, -0.3].map(bend));
+    clip.rotation("Shin.L", times, [0.5, 1.5, 0.3].map(bend));
+    clip.rotation("Thigh.R", times, [0.2, -0.5, -0.1].map(bend));
+    clip.rotation("Shin.R", times, [0.4, 1.2, 0.2].map(bend));
+    clip.rotation("UpperArm.L", times, [0.3, 1.1, 0.6].map(swing));
+    clip.rotation("LowerArm.L", times, [-0.4, -0.5, -0.3].map(bend));
+    return clip;
+}
 
 const query = new URLSearchParams(location.search);
 const DANCERS = Math.min(200, Number(query.get("dancers") ?? 24));
@@ -41,7 +86,8 @@ game.input
     .bind("right", "d", "ArrowRight")
     .bind("forward", "w", "ArrowUp")
     .bind("back", "s", "ArrowDown")
-    .bind("run", "Shift", " ")
+    .bind("run", "Shift")
+    .bind("jump", " ")
     .bind("wave", "e")
     .bind("slow", "t")
     .bind("crowd", "c");
@@ -137,8 +183,11 @@ const hud = new BrioText("txt_hud", "", {
 const hero = {
     object: undefined,
     animator: undefined,
+    machine: undefined,
     heading: 0,
     speed: 0,
+    y: 0,
+    rise: 0,
     x: 0,
     z: 3,
     wave: 0,
@@ -197,10 +246,12 @@ game.load(() => {
     robot.clips.get("Walk")?.addEvent(0.25, "step.L").addEvent(0.75, "step.R");
     robot.clips.get("Run")?.addEvent(0.28, "step.L").addEvent(0.59, "step.R");
 
-    // The hero: a base layer that follows the speed, and an arm layer that waves on top of it
+    robot.clips.set("Jump", jumpClip(robot.skeleton));
+
+    // The hero: a base layer led by the state machine, and an arm layer that waves on top of it
     hero.object = robot.instantiate("obj_hero");
     hero.animator = hero.object.animator;
-    hero.animator.play("Idle");
+    hero.machine = new BrioAnimationStateMachine(HERO_STATES, hero.animator);
     hero.animator.addLayer("arm", { weight: 0, mask: hero.animator.boneMask("UpperArm.L") });
     hero.animator.play("Wave", { layer: "arm" });
     hero.animator.onEvent("step.L", footstep);
@@ -275,7 +326,7 @@ function control() {
     const input = game.input;
     const x = input.axis("left", "right");
     const z = input.axis("forward", "back");
-    if (x !== 0 || z !== 0 || input.isDown("wave")) driven = true;
+    if (x !== 0 || z !== 0 || input.isDown("wave") || input.isPressed("jump")) driven = true;
     if (!driven) return tour(game.time);
     const speed = x === 0 && z === 0 ? 0 : input.isDown("run") ? RUN_SPEED : WALK_SPEED;
     // Up on the keyboard is away from the camera
@@ -302,12 +353,17 @@ game.update((updater, frame) => {
         hero.x *= 5.9 / radius;
         hero.z *= 5.9 / radius;
     }
-    hero.object.transform.position = { x: hero.x, y: 0, z: hero.z };
+    if (hero.y === 0 && input.isPressed("jump")) hero.rise = JUMP_SPEED;
+    hero.y = Math.max(0, hero.y + hero.rise * dt);
+    hero.rise = hero.y > 0 ? hero.rise - GRAVITY * dt : 0;
+    hero.object.transform.position = { x: hero.x, y: hero.y, z: hero.z };
     hero.object.transform.rotation = { x: 0, y: hero.heading, z: 0 };
 
-    // Same clip again is a no-op, so the state can be asked for on every frame
-    const clip = want.speed === 0 ? "Idle" : want.speed > 2 ? "Run" : "Walk";
-    hero.animator.crossFade(clip, 0.25);
+    // Updated here and not by game.systems, so slow motion slows it too
+    hero.machine
+        .set("speed", want.speed)
+        .set("grounded", hero.y === 0)
+        .update(dt);
     hero.wave += ((want.wave ? 1 : 0) - hero.wave) * Math.min(1, dt * 9);
     hero.animator.setLayerWeight("arm", hero.wave);
     const rate = slow ? 0.2 : 1;
@@ -338,9 +394,9 @@ game.update((updater, frame) => {
         `Skeleton Parade   ${game.renderBackend?.backendType ?? "starting"}   ${dancers.length + 1} skeletons of ` +
         `${hero.animator.skeleton.boneCount} bones   ${stats.drawCalls3D} draw calls   ` +
         `${Math.round(stats.triangles3D / 1000)}k triangles\n` +
-        `clip: ${clip}${hero.wave > 0.5 ? " + Wave (arm layer)" : ""}   footsteps: ${steps}` +
+        `clip: ${hero.animator.current()}${hero.wave > 0.5 ? " + Wave (arm layer)" : ""}   footsteps: ${steps}` +
         `${slow ? "   slow motion" : ""}${driven ? "" : "   tour"}\n` +
-        "WASD: walk   Shift: run   E: wave   T: slow motion   C: crowd   Drag / wheel: camera";
+        "WASD: walk   Shift: run   Space: jump   E: wave   T: slow motion   C: crowd   Drag / wheel: camera";
 });
 
 window.brioGame = game;

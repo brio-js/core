@@ -101,6 +101,13 @@ export async function engineBytesPerFrame(
                 [0, 1, 2],
                 [0, 0, 0, 1, 0, 0, 0.38268, 0.92388, 0, 0, 0, 1],
             );
+            // Root motion there and back, mixed with the sway in a blend space (A-05). Posed in every frame: with an
+            // `updateRate` the JIT sees half the calls and would need a longer warm-up
+            const step = new B.BrioAnimationClip("step").translation(
+                "root",
+                [0, 0.5, 1],
+                [0, 0, 0, 0, 0, 0.1, 0, 0, 0],
+            );
             const character = (name: string) => {
                 const object = new B.BrioSkinnedMesh(
                     name,
@@ -109,8 +116,14 @@ export async function engineBytesPerFrame(
                     new B.BrioPose(skeleton),
                     skin,
                 );
-                object.animator = new B.BrioAnimator(object, object.pose, [sway]);
-                object.animator.play("sway");
+                const animator = new B.BrioAnimator(object, object.pose, [sway, step]);
+                object.animator = animator;
+                animator.addBlendSpace("mix", [
+                    { clip: "sway", at: 0 },
+                    { clip: "step", at: 1 },
+                ]);
+                animator.setRootMotion({ bone: "root" }).play("mix");
+                animator.setBlend("mix", 0.4);
                 return object;
             };
             const sheet = new B.BrioSpriteSheet("sht", svg(64, 16), 16, 16, 4, 1);

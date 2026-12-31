@@ -280,7 +280,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5 |
 | Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3) |
 | WebGPU backend | Implemented and compared with WebGL2 pixel by pixel in Chromium with a software GPU; still to be measured on hardware and in Firefox and Safari |
-| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), next release |
+| Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, next release |
 | Tools | Systems with frame phases, a profiler with a stats overlay, frame capture, and input injection, recording and replay (since v0.3) |
 | Storage | `state`, `session`, `local`, and IndexedDB in v0.2; per-game namespaces, OPFS files, file export and import, and quota handling since v0.3 |
 | Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets and the React package are planned |

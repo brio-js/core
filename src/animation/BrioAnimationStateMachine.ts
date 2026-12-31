@@ -19,8 +19,10 @@ export type AnimationCondition =
 
 /** One state of a `BrioAnimationStateMachine`: a clip and how it plays. */
 export interface AnimationState {
-    /** Name of the clip. */
+    /** Name of the clip, or of a blend space of the animator. */
     readonly clip: string;
+    /** Number parameter that drives the blend space called `clip`. */
+    readonly blend?: string;
     /** Whether the clip repeats (defaults to the clip's own `loop`). A sprite clip always follows its own. */
     readonly loop?: boolean;
     /** Playback rate, above 0 (defaults to `1`). */
@@ -80,6 +82,13 @@ export interface AnimationStatePlayer {
      * @param time Position in the clip to start from, in seconds
      */
     play(state: AnimationState, fade: number, time: number): void;
+    /**
+     * Moves the value of the blend space called `clip`, for states with `blend`.
+     *
+     * @param clip Name of the blend space
+     * @param value New value
+     */
+    setBlend?(clip: string, value: number): void;
 }
 
 /** A condition with its parameter resolved: the value lies in `[low, high]`, or strictly inside when `open`. */
@@ -156,6 +165,8 @@ export class BrioAnimationStateMachine implements BrioSystem {
     readonly #states: readonly AnimationState[];
     /** Length of each state in seconds at its own speed. */
     readonly #lengths: Float64Array;
+    /** Parameter that drives the blend space of each state, `-1` without one. */
+    readonly #blends: Int32Array;
     readonly #parameters = new Map<string, number>();
     readonly #kinds: readonly ("number" | "boolean" | "trigger")[];
     readonly #values: Float64Array;
@@ -163,6 +174,8 @@ export class BrioAnimationStateMachine implements BrioSystem {
     readonly #ways: readonly (readonly Way[])[];
     readonly #clock = new Float64Array(1);
     #current: number;
+    /** Whether a parameter changed since the blend space got its value: handing a number over allocates one. */
+    #changed: boolean = true;
 
     /**
      * Creates a machine and shows its first state.
@@ -193,8 +206,17 @@ export class BrioAnimationStateMachine implements BrioSystem {
         this.#values = Float64Array.from(parameters, ([, value]) =>
             value === "trigger" ? 0 : Number(value),
         );
+        this.#blends = Int32Array.from(this.#states, ({ blend }, i) => {
+            if (blend === undefined) return -1;
+            const index = this.#parameterIndex(blend);
+            if (this.#kinds[index] === "number" && this.#player.setBlend) return index;
+            throw new Error(
+                `BrioAnimationStateMachine: state '${this.#names[i]}' needs a number to blend by and an animator with blend spaces.`,
+            );
+        });
         this.#ways = this.#compile(definition.transitions);
         this.#current = this.#stateIndex(definition.initial, "initial");
+        this.#blend();
         this.#player.play(this.#states[this.#current], 0, 0);
     }
 
@@ -258,7 +280,11 @@ export class BrioAnimationStateMachine implements BrioSystem {
                 `BrioAnimationStateMachine: parameter '${parameter}' is a ${this.#kinds[index]}, not a ${typeof value}.`,
             );
         }
-        this.#values[index] = Number(value);
+        const next = Number(value);
+        if (this.#values[index] !== next) {
+            this.#values[index] = next;
+            this.#changed = true;
+        }
         return this;
     }
 
@@ -326,6 +352,7 @@ export class BrioAnimationStateMachine implements BrioSystem {
             this.#enter(way.to, way.duration, way.offset);
             return;
         }
+        if (this.#changed) this.#blend();
     }
 
     /** The state, its clock and the parameters, as plain data. The pose itself is in the animator. */
@@ -347,6 +374,7 @@ export class BrioAnimationStateMachine implements BrioSystem {
             if (name in saved.parameters) this.#values[index] = Number(saved.parameters[name]);
         }
         this.#current = next;
+        this.#blend();
         this.#clock[ELAPSED] = saved.elapsed;
         const state = this.#states[next];
         const length = this.#lengths[next];
@@ -364,8 +392,17 @@ export class BrioAnimationStateMachine implements BrioSystem {
         const state = this.#states[next];
         this.#current = next;
         this.#clock[ELAPSED] = offset * this.#lengths[next];
+        this.#blend();
         this.#player.play(state, fade, this.#clock[ELAPSED] * (state.speed ?? 1));
         this.onChange?.(this.state, previous);
+    }
+
+    /** Hands the parameter of the current state to its blend space. */
+    #blend(): void {
+        this.#changed = false;
+        const parameter = this.#blends[this.#current];
+        if (parameter < 0) return;
+        this.#player.setBlend?.(this.#states[this.#current].clip, this.#values[parameter]);
     }
 
     #allows(checks: readonly Check[]): boolean {
@@ -464,7 +501,8 @@ export class BrioAnimationStateMachine implements BrioSystem {
 
 function skeletalPlayer(animator: BrioAnimator): AnimationStatePlayer {
     return {
-        lengthOf: (clip) => animator.getClip(clip)?.duration,
+        lengthOf: (clip) => animator.duration(clip),
+        setBlend: (clip, value) => void animator.setBlend(clip, value),
         play({ clip, loop, speed }, fade, time) {
             animator.crossFade(clip, fade, { loop, speed, time, restart: true });
         },

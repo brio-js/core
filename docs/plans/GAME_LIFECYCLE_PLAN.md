@@ -631,7 +631,16 @@ Decisions:
 - One transition per update, and none from `"*"` to the state itself.
 - It is a `BrioSystem` that the game registers, like a sprite animator.
 
-Open: blend spaces, root motion, `updateRate`, and the walk-run-jump example.
+Slice 2 done on 2026-12-31: `animator.addBlendSpace()` and `setBlend()`, `setRootMotion()` with `rootDelta`, `updateRate`,
+the option `blend` of a state, and idle, walk, run and jump by a state machine in `3d-skeleton-parade`. Decisions:
+- A blend space is played by its name like a clip, so fades, layers, checkpoints and the state machine need nothing new.
+  Its clips run at the same part of their length, and the clip with the larger share reports its events.
+- Root motion takes the translation of one named bone on the axes asked for, in the space of the character, through the rest
+  pose of the bones above it (armatures exported with z up). The object is moved, or `rootDelta` is left to a body.
+- `updateRate` delays the pose only: clocks, events, fades and root motion advance in every update, and animators spread
+  their evaluations over the frames.
+
+Open: turning by root motion, 2D blend spaces, and a rate chosen by distance.
 
 #### A-06 Morph targets `[ ]`
 

@@ -353,6 +353,8 @@ export type {
 export type {
     BrioAnimatorEventListener,
     BrioAnimatorLayerOptions,
+    BrioBlendSpacePoint,
+    BrioRootMotionOptions,
     BrioAnimatorPlayOptions,
     BrioAnimatorState,
     BrioAnimatorUpdateMode,
