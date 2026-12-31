@@ -70,9 +70,12 @@ export async function engineBytesPerFrame(
                 );
             // The instanced scene draws hundreds of boxes near the camera, and the mixed one a plane under many
             // sprites: a small canvas keeps SwiftShader fast
+            // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: the scenes with
+            // the most fragments use a small canvas
+            const tiny = instanced || mixed || skinned || scenario === "particles";
             const game = new B.BrioGame({
-                width: instanced || mixed ? 160 : 640,
-                height: instanced || mixed ? 90 : 360,
+                width: tiny ? 160 : 640,
+                height: tiny ? 90 : 360,
                 container: window.__must(
                     document.getElementById("game"),
                     'document.getElementById("game")',
@@ -296,6 +299,7 @@ export async function engineBytesPerFrame(
                             rate: 30,
                             lifetime: [0.5, 1.5],
                             speed: [10, 60],
+                            size: 4,
                             gravity: { x: 0, y: 80 },
                             drag: 0.5,
                             sizeOverLife: [1, 0.2],
@@ -305,7 +309,7 @@ export async function engineBytesPerFrame(
                             blend: i % 2 ? "additive" : "normal",
                             space: i % 3 ? "world" : "local",
                         });
-                        emitter.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
+                        emitter.transform.position = { x: (i * 37) % 150, y: (i * 53) % 80 };
                         ui.addObject(emitter);
                         out.push(emitter);
                         moving.push(emitter);
