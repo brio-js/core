@@ -733,7 +733,7 @@ must, M. Depends on WP-35; 3D part needs WP-14. Stone: new `particles`.
 
 Accept: 10,000 particles at target frame time on the benchmark machine; no allocation once running.
 
-#### WP-41 UI `[ ]`
+#### WP-41 UI `[x]`
 
 must, L. Depends on WP-36, WP-37. Stone: new `ui`.
 

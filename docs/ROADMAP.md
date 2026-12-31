@@ -24,6 +24,7 @@ Last updated: 2026-12-31 (v0.8.0).
 The details are under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - 2D lights and normal maps on sprites.
+- Canvas widgets: menus and HUDs drawn in the game, for the mouse, touch, the keyboard and gamepads.
 
 ## Known issues
 

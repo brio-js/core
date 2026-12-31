@@ -88,6 +88,15 @@ const ANCHORS: Readonly<Record<BrioUIAnchor, readonly [number, number]>> = {
 
 let unnamed = 0;
 
+function encodeSize(size: BrioUISize | undefined): number {
+    return size === "fill" ? Infinity : (size ?? NaN);
+}
+
+function decodeSize(size: number): BrioUISize | undefined {
+    if (size === Infinity) return "fill";
+    return Number.isNaN(size) ? undefined : size;
+}
+
 /** Writes `sides` into `out` as left, top, right and bottom. @internal */
 export function readSides(sides: number | BrioUISides | undefined, out: Float64Array): void {
     if (typeof sides === "number") {
@@ -122,7 +131,8 @@ export abstract class BrioUIWidget {
     public readonly want = new Float64Array(2);
     /** Space around it: left, top, right, bottom. @internal */
     public readonly sides = new Float64Array(4);
-    readonly #size: [BrioUISize | undefined, BrioUISize | undefined];
+    /** Width and height it was given: pixels, `Infinity` for `"fill"`, `NaN` for that of its content. */
+    readonly #size = new Float64Array(2);
     #anchor: BrioUIAnchor;
     #margin: number | BrioUISides;
     #visible: boolean;
@@ -141,7 +151,8 @@ export abstract class BrioUIWidget {
     /** @param options Size, place and state */
     protected constructor(options: BrioUIWidgetOptions) {
         this.name = options.name ?? `widget${++unnamed}`;
-        this.#size = [options.width, options.height];
+        this.#size[0] = encodeSize(options.width);
+        this.#size[1] = encodeSize(options.height);
         this.#anchor = options.anchor ?? "top-left";
         this.#margin = options.margin ?? 0;
         readSides(this.#margin, this.sides);
@@ -155,21 +166,23 @@ export abstract class BrioUIWidget {
 
     /** Width in pixels, `"fill"`, or `undefined` for that of its content. */
     public get width(): BrioUISize | undefined {
-        return this.#size[0];
+        return decodeSize(this.#size[0]);
     }
     public set width(value: BrioUISize | undefined) {
-        if (value === this.#size[0]) return;
-        this.#size[0] = value;
+        const size = encodeSize(value);
+        if (Object.is(size, this.#size[0])) return;
+        this.#size[0] = size;
         this.invalidate();
     }
 
     /** Height in pixels, `"fill"`, or `undefined` for that of its content. */
     public get height(): BrioUISize | undefined {
-        return this.#size[1];
+        return decodeSize(this.#size[1]);
     }
     public set height(value: BrioUISize | undefined) {
-        if (value === this.#size[1]) return;
-        this.#size[1] = value;
+        const size = encodeSize(value);
+        if (Object.is(size, this.#size[1])) return;
+        this.#size[1] = size;
         this.invalidate();
     }
 
@@ -313,12 +326,12 @@ export abstract class BrioUIWidget {
 
     /** Whether it takes the space that its container has left along `axis`. @internal */
     public fills(axis: 0 | 1): boolean {
-        return this.#size[axis] === "fill";
+        return this.#size[axis] === Infinity;
     }
 
     /** Whether its size along `axis` is given in pixels. @internal */
     public isFixed(axis: 0 | 1): boolean {
-        return typeof this.#size[axis] === "number";
+        return Number.isFinite(this.#size[axis]);
     }
 
     /** Finds the size it asks for (`want`). @internal */
@@ -327,8 +340,7 @@ export abstract class BrioUIWidget {
         want[0] = want[1] = 0;
         this.measureContent(want);
         for (let axis = 0; axis < 2; axis++) {
-            const size = this.#size[axis];
-            if (typeof size === "number") want[axis] = size;
+            if (this.isFixed(axis === 0 ? 0 : 1)) want[axis] = this.#size[axis];
         }
     }
 

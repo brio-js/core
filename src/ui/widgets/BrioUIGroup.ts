@@ -181,22 +181,18 @@ export class BrioUIGroup extends BrioUIWidget {
         for (let i = 0; i < children.length; i++) children[i].arrange(visible, enabled, opacity);
     }
 
-    /** Puts `child` along `axis` in the span that starts at `start`, `size` pixels long. */
-    #fit(
-        child: BrioUIWidget,
-        axis: 0 | 1,
-        start: number,
-        size: number,
-        fraction: number,
-        stretch: boolean,
-    ): void {
-        const sides = child.sides;
-        const room = Math.max(0, size - sides[axis] - sides[axis + 2]);
+    /**
+     * Puts `child` along `axis` in `span`: where it starts and its length. `fraction` is the part of the free space that
+     * goes before the child.
+     */
+    #fit(child: BrioUIWidget, axis: 0 | 1, fraction: number, stretch: boolean): void {
+        const { sides, box } = child;
+        const room = Math.max(0, span[1] - sides[axis] - sides[axis + 2]);
         const fills = child.fills(axis) || (stretch && !child.isFixed(axis));
         const own = fills ? room : child.want[axis];
-        child.box[axis + 2] = own;
+        box[axis + 2] = own;
         // Whole pixels, or texts and thin lines blur
-        child.box[axis] = Math.round(start + sides[axis] + (room - own) * fraction);
+        box[axis] = Math.round(span[0] + sides[axis] + (room - own) * fraction);
     }
 
     #placeFree(): void {
@@ -204,10 +200,11 @@ export class BrioUIGroup extends BrioUIWidget {
         const children = this.#children;
         for (let i = 0; i < children.length; i++) {
             const child = children[i];
-            for (const axis of AXES) {
-                const size = box[axis + 2] - padding[axis] - padding[axis + 2];
-                const start = box[axis] + padding[axis];
-                this.#fit(child, axis, start, size, child.anchorAt(axis), false);
+            for (let a = 0; a < 2; a++) {
+                const axis = AXES[a];
+                span[0] = box[axis] + padding[axis];
+                span[1] = box[axis + 2] - padding[axis] - padding[axis + 2];
+                this.#fit(child, axis, child.anchorAt(axis), false);
             }
         }
     }
@@ -237,8 +234,12 @@ export class BrioUIGroup extends BrioUIWidget {
             if (!child.visible) continue;
             const own = child.fills(main) ? share : child.want[main];
             const length = own + child.sides[main] + child.sides[main + 2];
-            this.#fit(child, main, at, length, 0, false);
-            this.#fit(child, cross, start, size, fraction, stretch);
+            span[0] = at;
+            span[1] = length;
+            this.#fit(child, main, 0, false);
+            span[0] = start;
+            span[1] = size;
+            this.#fit(child, cross, fraction, stretch);
             at += length + gap;
         }
     }
@@ -290,8 +291,12 @@ export class BrioUIGroup extends BrioUIWidget {
             const column = cell % columns;
             const row = columns + Math.floor(cell / columns);
             if (column === 0) x = box[0] + padding[0];
-            this.#fit(child, 0, x, tracks[column] + extra, fraction, stretch);
-            this.#fit(child, 1, y, tracks[row], fraction, stretch);
+            span[0] = x;
+            span[1] = tracks[column] + extra;
+            this.#fit(child, 0, fraction, stretch);
+            span[0] = y;
+            span[1] = tracks[row];
+            this.#fit(child, 1, fraction, stretch);
             x += tracks[column] + extra + gap;
             if (column === columns - 1) y += tracks[row] + gap;
             cell++;
@@ -300,3 +305,5 @@ export class BrioUIGroup extends BrioUIWidget {
 }
 
 const AXES = [0, 1] as const;
+/** Start and length of the space of the widget being placed: as arguments, each would be an object in every frame. */
+const span = new Float64Array(2);

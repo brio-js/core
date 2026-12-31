@@ -15,6 +15,21 @@ While the major version is `0`, minor releases may include breaking changes.
   only. Without lights nothing changes.
 - **Normal maps of sprites** (T-04): `sprite.normalMap`, `sheet.normalMap` and `atlas.normalMap` give an image a relief that
   point lights show, also when the sprite is turned or mirrored.
+- **Canvas widgets** (U-02): `BrioUICanvas` draws menus and HUDs in the game itself, with `BrioUIPanel`, `BrioUILabel`,
+  `BrioUIImage`, `BrioUIButton`, `BrioUIProgressBar`, `BrioUISlider` and `BrioUIGroup`, which lays out columns, rows, grids
+  and anchored widgets. A theme sets fonts, colors and nine-slice images. They answer to the mouse, several fingers, and
+  the actions of `game.ui.focusNavigation` for the keyboard and gamepads, and are part of captured frames on every backend.
+  A press on one does not reach `game.mouse`, `game.touch` or the actions of the game.
+- `store.bind(key, map?)` (U-02): the value of a state store as an option of a widget, which follows it.
+
+### Changed
+
+- The example `2d-star-catcher` has a pause button and a pause menu made of canvas widgets.
+
+### Fixed
+
+- A `BrioShape2D` that changes its size in every frame, such as a health bar, no longer reads its colors again each time,
+  which made about 1 KB of garbage per shape and frame.
 
 ## [0.8.0] - 2026-12-31
 

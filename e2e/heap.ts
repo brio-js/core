@@ -18,6 +18,7 @@ export type Scenario =
     | "lights2d"
     | "collisions"
     | "text"
+    | "widgets"
     | "tilemap"
     | "boxes3d"
     | "scaled3d"
@@ -418,7 +419,7 @@ export async function engineBytesPerFrame(
                         map.position = { x: (i * 70) % 600, y: Math.floor(i / 9) * 70 };
                         ui.addTileMap(map);
                         out.push(map);
-                    } else {
+                    } else if (scenario !== "widgets") {
                         const object =
                             scenario === "text" || (mixed && i % 4 === 3)
                                 ? new B.BrioText(`t${i}`, `Label ${i}`, { strokeWidth: 2 })
@@ -504,6 +505,17 @@ export async function engineBytesPerFrame(
                 return out as never[];
             });
             await game.ready();
+            // A HUD of bars that all change in every frame, in nested containers: each frame places them again (U-02)
+            const bars: InstanceType<typeof B.BrioUIProgressBar>[] = [];
+            if (scenario === "widgets") {
+                for (let i = 0; i < count; i++)
+                    bars.push(new B.BrioUIProgressBar({ width: 40, height: 6, max: 100 }));
+                new B.BrioUICanvas(game, { padding: 4 }).add(
+                    new B.BrioUIPanel({}, [
+                        new B.BrioUIGroup({ layout: "grid", columns: 10, gap: 2 }, bars),
+                    ]),
+                );
+            }
             const actual = game.renderBackend?.backendType;
             if ((is3D || mixed) && actual !== backend)
                 throw new Error(`runs on ${actual}, not ${backend}`);
@@ -564,6 +576,13 @@ export async function engineBytesPerFrame(
                     if (is3D) {
                         if (typeof t.rotation !== "number") t.rotation.y += 0.01;
                     } else if (scenario !== "physics") t.position.x = (t.position.x + 1) % 600;
+                }
+                if (bars.length > 0) {
+                    frame++;
+                    for (let i = 0; i < bars.length; i++) {
+                        bars[i].value = (frame + i) % 100;
+                        bars[i].height = 6 + (frame % 3);
+                    }
                 }
                 if (scenario === "physics") {
                     query();

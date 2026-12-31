@@ -119,17 +119,17 @@ export class BrioUIProgressBar extends BrioUIWidget {
         const fill = this.#fill;
         if (!fill) return;
         const padding = this.#padding;
-        const { direction = "right" } = this.#options;
-        const [left, top, boxWidth, boxHeight] = this.box;
-        const width = Math.max(0, boxWidth - padding[0] - padding[2]);
-        const height = Math.max(0, boxHeight - padding[1] - padding[3]);
+        const direction = this.#options.direction ?? "right";
+        const box = this.box;
+        const width = Math.max(0, box[2] - padding[0] - padding[2]);
+        const height = Math.max(0, box[3] - padding[1] - padding[3]);
         const ratio = this.ratio;
         const across = direction === "right" || direction === "left";
         const w = across ? width * ratio : width;
         const h = across ? height : height * ratio;
         fill.place(
-            left + padding[0] + (direction === "left" ? width - w : 0),
-            top + padding[1] + (direction === "up" ? height - h : 0),
+            box[0] + padding[0] + (direction === "left" ? width - w : 0),
+            box[1] + padding[1] + (direction === "up" ? height - h : 0),
             w,
             h,
             this.isShown,

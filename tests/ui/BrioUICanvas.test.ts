@@ -376,6 +376,20 @@ describe("focus of canvas widgets", () => {
         expect(clicked).toEqual(["c", "a"]);
     });
 
+    it("goes to what is next in line, although its center is to a side", async () => {
+        const game = await makeGame();
+        useKeys(game);
+        const top = new BrioUIButton("", { width: 200, height: 20 });
+        const slider = new BrioUISlider({ width: 60, margin: { left: 140 } });
+        const bottom = new BrioUIButton("", { width: 200, height: 20 });
+        const canvas = new BrioUICanvas(game).add(new BrioUIPanel({}, [top, slider, bottom]));
+        canvas.focus(top);
+        press(game, "ArrowDown");
+        expect(canvas.focused).toBe(slider);
+        press(game, "ArrowDown");
+        expect(canvas.focused).toBe(bottom);
+    });
+
     it("changes a slider with left and right", async () => {
         const game = await makeGame();
         useKeys(game);

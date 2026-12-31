@@ -277,10 +277,14 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
             if (widget === current) continue;
             const ox = widget.box[0] + widget.box[2] / 2 - cx;
             const oy = widget.box[1] + widget.box[3] / 2 - cy;
-            // The same measure as in DOM roots: distance along the direction, plus twice the sideways offset
             const along = ox * dx + oy * dy;
             if (along <= 0.5) continue;
-            const score = along + 2 * Math.abs(ox * dy - oy * dx);
+            // What is not in line with the current one counts double. A short slider below a wide button is in line with it,
+            // though its center is not: centers only decide between two that are
+            const isAcross = dx === 0;
+            const sideways = Math.abs(isAcross ? ox : oy);
+            const reach = isAcross ? (from[2] + widget.box[2]) / 2 : (from[3] + widget.box[3]) / 2;
+            const score = along + 2 * Math.max(0, sideways - reach) + 0.1 * sideways;
             if (score < bestScore) {
                 bestScore = score;
                 best = widget;

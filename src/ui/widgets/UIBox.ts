@@ -4,6 +4,12 @@ import { BrioShape2D } from "../../objects/BrioShape2D";
 import type { BrioUIBoxStyle } from "./BrioUITheme";
 import type { BrioUIPart, BrioUIWidgetHost } from "./BrioUIWidget";
 
+/** The object that draws one style, and the size of its shape. */
+interface Look {
+    readonly object: BrioObject2D;
+    readonly geometry: { type: "rectangle"; width: number; height: number; radius: number };
+}
+
 /**
  * The box of a widget. It keeps one object for each style it was drawn with, so a button that changes its look only
  * shows another one.
@@ -12,7 +18,7 @@ import type { BrioUIPart, BrioUIWidgetHost } from "./BrioUIWidget";
  */
 export class UIBox implements BrioUIPart {
     readonly #host: BrioUIWidgetHost;
-    readonly #objects = new Map<BrioUIBoxStyle, BrioObject2D>();
+    readonly #looks = new Map<BrioUIBoxStyle, Look>();
     #current: BrioObject2D | undefined = undefined;
     #style: BrioUIBoxStyle | undefined;
     readonly #box = new Float64Array(4);
@@ -59,8 +65,8 @@ export class UIBox implements BrioUIPart {
     }
 
     public dispose(): void {
-        this.#objects.forEach((object) => this.#host.hide(object));
-        this.#objects.clear();
+        this.#looks.forEach(({ object }) => this.#host.hide(object));
+        this.#looks.clear();
         this.#current = undefined;
     }
 
@@ -68,16 +74,20 @@ export class UIBox implements BrioUIPart {
         const style = this.#style;
         const box = this.#box;
         const visible = this.#visible && box[2] > 0 && box[3] > 0;
-        let object = style && this.#objects.get(style);
-        if (style && !object && visible) {
-            object = createBox(style);
-            this.#objects.set(style, object);
-            this.#host.show(object);
+        let look = style && this.#looks.get(style);
+        if (style && !look && visible) {
+            look = {
+                object: createBox(style),
+                geometry: { type: "rectangle", width: -1, height: -1, radius: style.radius ?? 0 },
+            };
+            this.#looks.set(style, look);
+            this.#host.show(look.object);
         }
+        const object = look?.object;
         const previous = this.#current;
         if (previous && previous !== object) previous.transform.visibility = false;
         this.#current = object;
-        if (!style || !object) return;
+        if (!style || !look || !object) return;
         const transform = object.transform;
         transform.visibility = visible;
         if (!visible) return;
@@ -89,9 +99,11 @@ export class UIBox implements BrioUIPart {
             inset = style.stroke === undefined ? 0 : (style.strokeWidth ?? 1) / 2;
             const width = Math.max(0, box[2] - inset * 2);
             const height = Math.max(0, box[3] - inset * 2);
-            const shape = object.geometry;
-            if (shape.type !== "rectangle" || shape.width !== width || shape.height !== height) {
-                object.geometry = { type: "rectangle", width, height, radius: style.radius ?? 0 };
+            const geometry = look.geometry;
+            if (geometry.width !== width || geometry.height !== height) {
+                geometry.width = width;
+                geometry.height = height;
+                object.geometry = geometry;
             }
         } else {
             transform.size.x = box[2];

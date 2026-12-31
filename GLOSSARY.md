@@ -466,6 +466,18 @@ _Avoid_: Command, UI Event, Action (for this)
 An HTML element over the canvas (`game.ui.mount(name)`) where the interface is built with markup or a framework, sized so that one CSS pixel is one logical game pixel; it talks to the game only through state stores, requests and notices.
 _Avoid_: Overlay, HTML Layer, UI Layer (a **Layer** is a canvas rendering plane)
 
+**Canvas Widget (`BrioUIWidget`)**:
+A label, button, bar, slider, image or panel that the engine draws in the frame, placed by its container. It is not a game object: it is in no save and `game.objects` does not list it.
+_Avoid_: Control, UI Object, Component
+
+**UI Canvas (`BrioUICanvas`)**:
+A tree of canvas widgets on a `"ui"` layer of its own, which takes the presses that land on them before the game sees them. A modal one takes them all.
+_Avoid_: Screen, Overlay, HTML canvas (for this)
+
+**State Binding (`store.bind()`)**:
+A key of a state store given to a widget as an option, so the widget follows its value.
+_Avoid_: Observable, Two-way Binding (a widget never writes the store)
+
 **Dialogue Runner (`BrioDialogue`)**:
 Runs a dialogue script given as plain data (nodes of lines, then choices, with conditions over flags) and reports lines and choices as events, with no rendering of its own. Its position is plain data, so it is saved and replayed.
 _Avoid_: Dialogue System, Conversation Manager
