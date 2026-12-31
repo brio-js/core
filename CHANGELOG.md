@@ -6,6 +6,8 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
 ### Added
 
 - WebGPU backend (G-01 to G-04): the first tier of the cascade `WebGPU -> WebGL2 -> Canvas2D` (ADR 0001). It draws
@@ -68,7 +70,6 @@ While the major version is `0`, minor releases may include breaking changes.
   for `renderBackend: "webgl2"`.
 - 2D games follow the same cascade and `renderBackend`: before, they always asked for WebGL2, so
   `renderBackend: "canvas2d"` had no effect on their sprites. Now it draws them on the 2D canvas.
-
 - **2D on the GPU** (T-01, second slice): one batch mixes up to 8 textures; tile map chunks, upright text and
   `"static"` layers join it, so a frame of 2D usually needs a single composite. A static layer is drawn directly while
   its camera moves instead of being cached again each frame.
@@ -744,7 +745,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/brio-js/core/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/brio-js/core/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/brio-js/core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/brio-js/core/releases/tag/v0.3.0

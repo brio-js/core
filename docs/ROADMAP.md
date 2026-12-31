@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-21 (v0.4.0).
+Last updated: 2026-12-31 (v0.5.0).
 
 ## Known issues
 
@@ -54,13 +54,13 @@ Last updated: 2026-12-21 (v0.4.0).
   [WebGPU study, section 10.2](architecture/WEBGPU_BACKEND_STUDY.md).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
-  `game.renderStats` on `develop`).
+  `game.renderStats` since v0.5).
 - **Particles** (2D first).
 
 ## Later
 
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
-- Animation state machines and blend spaces (skeletons, clips and `BrioAnimator` are on `develop`).
+- Animation state machines and blend spaces (skeletons, clips and `BrioAnimator` are in v0.5).
 - Mesh colliders and joints (P-04).
 - Particles and scene transitions.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
@@ -71,6 +71,15 @@ Last updated: 2026-12-21 (v0.4.0).
 ## Done on `develop` (unreleased)
 
 Nothing yet: the details of each change go under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+## Done in v0.5.0
+
+The details are under `[0.5.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- WebGPU backend, first in the cascade of `renderBackend: "auto"`.
+- Skeletal animation: skins, clips and `BrioAnimator`, from glTF files or from code.
+- Level of detail, cull distances, render layers and sectors, and up to 64 point and spot lights per view.
+- 2D and 3D of a frame drawn into one GPU picture, custom shaders on 2D objects, raster planes and layer scaling.
 
 ## Done in v0.4.0
 
