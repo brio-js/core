@@ -151,6 +151,37 @@ export class BrioSkeleton {
             rest,
         );
     }
+
+    /**
+     * The bones as plain data, in the form `create()` takes: `BrioSkeleton.create(name, skeleton.toBones())` makes an
+     * equal skeleton. Numbers keep the 32-bit precision of the arrays.
+     *
+     * @returns One definition per bone; transforms equal to the identity are left out
+     * @throws {Error} When two bones share a name, which a list of names cannot describe
+     */
+    public toBones(): BrioBoneDefinition[] {
+        const names = this.#boneNames;
+        if (this.#indices.size !== names.length) {
+            const twice = names.find((name, i) => this.#indices.get(name) !== i);
+            throw new Error(`BrioSkeleton '${this.#name}': two bones are called '${twice}'.`);
+        }
+        return names.map((name, i) => {
+            const parent = this.parents[i];
+            const [x, y, z, qx, qy, qz, qw, sx, sy, sz] = this.rest.subarray(
+                i * BONE_FLOATS,
+                (i + 1) * BONE_FLOATS,
+            );
+            return {
+                name,
+                ...(parent < 0 ? {} : { parent: names[parent] }),
+                ...(x === 0 && y === 0 && z === 0 ? {} : { position: [x, y, z] as const }),
+                ...(qx === 0 && qy === 0 && qz === 0 && qw === 1
+                    ? {}
+                    : { rotation: [qx, qy, qz, qw] as const }),
+                ...(sx === 1 && sy === 1 && sz === 1 ? {} : { scale: [sx, sy, sz] as const }),
+            };
+        });
+    }
 }
 
 /**
@@ -273,6 +304,17 @@ export class BrioPose {
         this.skeleton = skeleton;
         this.local = skeleton.rest.slice();
         this.world = new Float32Array(skeleton.boneCount * 16);
+    }
+
+    /**
+     * A copy of the bones of this pose, independent of it.
+     *
+     * @returns A new pose of the same skeleton
+     */
+    public clone(): BrioPose {
+        const copy = new BrioPose(this.skeleton);
+        copy.local.set(this.local);
+        return copy;
     }
 
     /** Changes with every `markChanged()`; readers that keep derived data compare it. */

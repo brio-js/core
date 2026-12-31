@@ -7,6 +7,13 @@ import {
 import type { BrioSystem } from "../game/BrioSystems";
 import type { BrioObject2D } from "../objects/BrioObject2D";
 
+/** What a `BrioSpriteAnimator` animates: an object with a name and a sprite (`BrioObject2D`, `BrioSprite3D`). */
+export interface SpriteAnimatorTarget {
+    readonly name: string;
+    /** Name of the sprite shown. */
+    sprite: string;
+}
+
 /** Options of `BrioSpriteAnimator.play()`. */
 export interface BrioSpriteAnimatorPlayOptions {
     /** Start from the first frame even when `clip` is already playing (defaults to `false`). */
@@ -29,7 +36,9 @@ export interface BrioSpriteAnimatorPlayOptions {
  * animator.play(jump, { restart: true });
  * ```
  */
-export class BrioSpriteAnimator implements BrioSystem {
+export class BrioSpriteAnimator<T extends SpriteAnimatorTarget = BrioObject2D>
+    implements BrioSystem
+{
     /** Runs in the `"update"` phase, before a game's own systems. */
     public readonly phase = "update" as const;
     /** Engine animation order: before systems with the default order `0`. */
@@ -39,9 +48,9 @@ export class BrioSpriteAnimator implements BrioSystem {
     /** Playback rate multiplier (`1` = the clip's `fps`, `0.5` = half speed). */
     public speed: number = 1;
     /** Called when a non-looping clip shows its last frame. */
-    public onComplete?: (clip: BrioAnimation, animator: BrioSpriteAnimator) => void;
+    public onComplete?: (clip: BrioAnimation, animator: BrioSpriteAnimator<T>) => void;
 
-    readonly #target: BrioObject2D;
+    readonly #target: T;
     readonly #state = createSpriteClipState();
     #clip?: BrioAnimation;
 
@@ -50,7 +59,7 @@ export class BrioSpriteAnimator implements BrioSystem {
      *
      * @param target Object whose `sprite` the animator sets
      */
-    constructor(target: BrioObject2D) {
+    constructor(target: T) {
         this.#target = target;
     }
 
@@ -60,7 +69,7 @@ export class BrioSpriteAnimator implements BrioSystem {
     }
 
     /** Object whose `sprite` the animator sets. */
-    public get target(): BrioObject2D {
+    public get target(): T {
         return this.#target;
     }
 

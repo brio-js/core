@@ -1,3 +1,5 @@
+import { BONE_FLOATS, type BrioPose, type BrioSkeleton } from "./BrioSkeleton";
+
 /** Bone property an animation track drives. */
 export type BrioTrackPath = "translation" | "rotation" | "scale";
 
@@ -24,6 +26,8 @@ export interface BrioAnimationTrack {
      * Without it (or with another skeleton) the bone is found by name.
      */
     readonly boneIndex?: number;
+    /** Value that an additive layer measures the track from (`additiveFrom()`); without it, the first frame. */
+    readonly reference?: Float32Array;
 }
 
 /** A named moment of a clip, reported to `BrioAnimator.onEvent()` when playback crosses it. */
@@ -40,6 +44,26 @@ export interface BrioAnimationClipOptions {
     duration?: number;
     /** Whether the clip repeats when played without an explicit `loop` option (defaults to `true`). */
     loop?: boolean;
+    /** Skeleton the clip is written for: a track of a bone it does not have is then an error at once. */
+    skeleton?: BrioSkeleton;
+}
+
+/** A `BrioAnimationClip` as plain data that `JSON.stringify()` takes (`toJSON()`, `fromJSON()`). */
+export interface BrioAnimationClipData {
+    readonly name: string;
+    /** The fixed duration, when the clip has one. */
+    readonly duration?: number;
+    readonly loop: boolean;
+    readonly tracks: readonly {
+        readonly bone: string;
+        readonly path: BrioTrackPath;
+        readonly interpolation: BrioTrackInterpolation;
+        readonly times: readonly number[];
+        readonly values: readonly number[];
+        readonly boneIndex?: number;
+        readonly reference?: readonly number[];
+    }[];
+    readonly events: readonly BrioClipEvent[];
 }
 
 /** Values given to the track builders: a flat list, or one tuple per key. */
@@ -72,6 +96,7 @@ export class BrioAnimationClip {
     readonly #tracks: BrioAnimationTrack[] = [];
     readonly #events: BrioClipEvent[] = [];
     readonly #fixedDuration: number | undefined;
+    readonly #skeleton: BrioSkeleton | undefined;
     #lastKey: number = 0;
     /** Whether the clip repeats when `play()` is not told otherwise. */
     public loop: boolean;
@@ -91,6 +116,7 @@ export class BrioAnimationClip {
         }
         this.#name = name;
         this.#fixedDuration = duration;
+        this.#skeleton = options.skeleton;
         this.loop = options.loop ?? true;
     }
 
@@ -178,7 +204,8 @@ export class BrioAnimationClip {
      * @param interpolation Interpolation
      * @param boneIndex Index of the bone in the skeleton the clip belongs to, when known
      * @returns This clip
-     * @throws {Error} When times are not increasing or the value count does not match, naming the bone and key
+     * @throws {Error} When times are not increasing, the value count does not match, or the clip has a `skeleton`
+     *     without the bone, naming the bone and key
      */
     public addTrack(
         bone: string,
@@ -189,6 +216,9 @@ export class BrioAnimationClip {
         boneIndex?: number,
     ): this {
         const where = `BrioAnimationClip '${this.#name}': ${path} of bone '${bone}'`;
+        if (this.#skeleton && (boneIndex ?? this.#skeleton.boneIndex(bone)) < 0) {
+            throw new Error(`${where}: the skeleton '${this.#skeleton.name}' has no such bone.`);
+        }
         const t = Float32Array.from(times);
         if (t.length === 0) throw new Error(`${where} has no keys.`);
         for (let i = 0; i < t.length; i++) {
@@ -236,6 +266,362 @@ export class BrioAnimationClip {
         this.#events.sort((a, b) => a.time - b.time);
         return this;
     }
+
+    /**
+     * The part of this clip between two moments, as a clip that starts at 0. The motion is the same: keys are added at
+     * the cuts, and curves keep their shape. Events in the part come along.
+     *
+     * @param name Name of the new clip
+     * @param start First moment, in seconds
+     * @param end Last moment, in seconds
+     * @throws {RangeError} When the part is empty or outside the clip
+     * @example
+     * ```ts
+     * const swing = combo.subclip("swing", 0.4, 0.9);
+     * ```
+     */
+    public subclip(name: string, start: number, end: number): BrioAnimationClip {
+        if (!(start >= 0 && start < end && end <= this.duration + 1e-5)) {
+            throw new RangeError(
+                `BrioAnimationClip '${this.#name}': no part from ${start} to ${end} s in ${this.duration} s.`,
+            );
+        }
+        const clip = new BrioAnimationClip(name, { duration: end - start, loop: this.loop });
+        for (const track of this.#tracks) clip.#tracks.push(cut(track, start, end));
+        for (const event of this.#events) {
+            if (event.time >= start && event.time <= end) {
+                clip.#events.push({ time: event.time - start, name: event.name });
+            }
+        }
+        return clip;
+    }
+
+    /**
+     * This clip played backwards, as a new clip.
+     *
+     * @param name Name of the new clip
+     */
+    public reverse(name: string): BrioAnimationClip {
+        const duration = this.duration;
+        const clip = new BrioAnimationClip(name, { duration, loop: this.loop });
+        for (const track of this.#tracks) clip.#tracks.push(reversed(track, duration));
+        for (let i = this.#events.length - 1; i >= 0; i--) {
+            const { time, name: event } = this.#events[i];
+            if (time <= duration) clip.#events.push({ time: duration - time, name: event });
+        }
+        return clip;
+    }
+
+    /**
+     * This clip for another skeleton, as a new clip with the same name. Bones are matched by name; tracks of bones the
+     * other skeleton does not have are left out.
+     *
+     * @param skeleton Skeleton that will play the clip
+     * @param options `names` maps bone names of this clip to those of `skeleton`. `from` is the skeleton the clip was
+     *     made for: translations are then moved to the rest pose of the new bones and scaled by their lengths, so a
+     *     tall character does not shrink to the size of a short one.
+     * @throws {Error} When no bone matches
+     */
+    public retarget(
+        skeleton: BrioSkeleton,
+        options: { names?: Readonly<Record<string, string>>; from?: BrioSkeleton } = {},
+    ): BrioAnimationClip {
+        const { names, from } = options;
+        const clip = new BrioAnimationClip(this.#name, {
+            duration: this.duration > 0 ? this.duration : undefined,
+            loop: this.loop,
+        });
+        for (const track of this.#tracks) {
+            const bone = names?.[track.bone] ?? track.bone;
+            const boneIndex = skeleton.boneIndex(bone);
+            if (boneIndex < 0) continue;
+            const source = from ? from.boneIndex(track.bone) : -1;
+            const moved = from && source >= 0 && track.path === "translation";
+            const fit = (values: Float32Array, keyed: boolean): Float32Array =>
+                moved
+                    ? refit(values, keyed ? track : undefined, from, source, skeleton, boneIndex)
+                    : values;
+            clip.#tracks.push({
+                ...track,
+                bone,
+                boneIndex,
+                values: fit(track.values, true),
+                reference: track.reference && fit(track.reference, false),
+            });
+        }
+        if (this.#tracks.length > 0 && clip.#tracks.length === 0) {
+            throw new Error(
+                `BrioAnimationClip '${this.#name}': no bone of the skeleton '${skeleton.name}' has the name of one of its tracks.`,
+            );
+        }
+        clip.#events.push(...this.#events);
+        return clip;
+    }
+
+    /**
+     * This clip measured from a moment of another one, as a new clip with the same name for an `"additive"` layer. A
+     * layer adds the difference between the clip and its own first frame; with this it is the difference from
+     * `reference`, such as an aiming pose measured from the idle pose. Tracks the other clip does not have keep their
+     * first frame.
+     *
+     * @param reference Clip with the neutral pose
+     * @param time Moment of it, in seconds (defaults to `0`)
+     */
+    public additiveFrom(reference: BrioAnimationClip, time: number = 0): BrioAnimationClip {
+        const clip = new BrioAnimationClip(this.#name, {
+            duration: this.duration > 0 ? this.duration : undefined,
+            loop: this.loop,
+        });
+        for (const track of this.#tracks) {
+            const other = reference.#tracks.find(
+                ({ bone, path }) => bone === track.bone && path === track.path,
+            );
+            clip.#tracks.push(
+                other
+                    ? { ...track, reference: valueAt(other, time).slice(0, COMPONENTS[track.path]) }
+                    : track,
+            );
+        }
+        clip.#events.push(...this.#events);
+        return clip;
+    }
+
+    /**
+     * A clip that goes through poses, such as those of `BrioAnimator.capturePose()`. Only what moves, or differs from
+     * the rest pose, becomes a track.
+     *
+     * @param name Name of the clip
+     * @param poses Poses of one skeleton
+     * @param times Time of each pose in seconds, increasing
+     * @param options Duration and looping
+     * @throws {Error} When the counts differ or a pose has another skeleton
+     * @example
+     * ```ts
+     * const bend = BrioAnimationClip.fromPoses("bend", [standing, bent], [0, 0.4]);
+     * ```
+     */
+    public static fromPoses(
+        name: string,
+        poses: readonly BrioPose[],
+        times: ArrayLike<number>,
+        options: BrioAnimationClipOptions = {},
+    ): BrioAnimationClip {
+        const clip = new BrioAnimationClip(name, options);
+        if (poses.length === 0 || poses.length !== times.length) {
+            throw new Error(
+                `BrioAnimationClip '${name}': ${poses.length} poses and ${times.length} times; each pose needs one.`,
+            );
+        }
+        const { skeleton } = poses[0];
+        const other = poses.findIndex((pose) => pose.skeleton !== skeleton);
+        if (other > 0) {
+            throw new Error(
+                `BrioAnimationClip '${name}': pose ${other} belongs to the skeleton '${poses[other].skeleton.name}', not '${skeleton.name}'.`,
+            );
+        }
+        skeleton.boneNames.forEach((bone, index) => {
+            let offset = index * BONE_FLOATS;
+            for (const path of ["translation", "rotation", "scale"] as const) {
+                const size = COMPONENTS[path];
+                const rest = skeleton.rest.subarray(offset, offset + size);
+                const keys = poses.map((pose) => pose.local.slice(offset, offset + size));
+                offset += size;
+                if (keys.every((key) => key.every((value, c) => value === rest[c]))) continue;
+                const values = keys.flatMap((key) => Array.from(key));
+                clip.addTrack(bone, path, times, values, "linear", index);
+            }
+        });
+        return clip;
+    }
+
+    /**
+     * The clip as plain data, for `JSON.stringify()`; `fromJSON()` reads it back. Numbers keep the 32-bit precision of
+     * the arrays.
+     */
+    public toJSON(): BrioAnimationClipData {
+        return {
+            name: this.#name,
+            ...(this.#fixedDuration === undefined ? {} : { duration: this.#fixedDuration }),
+            loop: this.loop,
+            tracks: this.#tracks.map(({ times, values, boneIndex, reference, ...track }) => ({
+                ...track,
+                times: Array.from(times),
+                values: Array.from(values),
+                ...(boneIndex === undefined ? {} : { boneIndex }),
+                ...(reference === undefined ? {} : { reference: Array.from(reference) }),
+            })),
+            events: this.#events.map((event) => ({ ...event })),
+        };
+    }
+
+    /**
+     * Makes a clip from the data of `toJSON()`, with the checks of the builders.
+     *
+     * @param data Clip data
+     * @param options `skeleton` checks the bone names
+     * @throws {Error} When a track is not valid, naming the bone and key
+     */
+    public static fromJSON(
+        data: BrioAnimationClipData,
+        options: Pick<BrioAnimationClipOptions, "skeleton"> = {},
+    ): BrioAnimationClip {
+        const { duration, loop } = data;
+        const clip = new BrioAnimationClip(data.name, { ...options, duration, loop });
+        for (const track of data.tracks) {
+            const { bone, path, times, values, interpolation, boneIndex, reference } = track;
+            if (!(path in COMPONENTS)) {
+                throw new Error(
+                    `BrioAnimationClip '${data.name}': bone '${bone}' has a track of '${String(path)}'.`,
+                );
+            }
+            clip.addTrack(bone, path, times, values, interpolation, boneIndex);
+            if (reference) {
+                const last = clip.#tracks.length - 1;
+                clip.#tracks[last] = {
+                    ...clip.#tracks[last],
+                    reference: Float32Array.from(reference),
+                };
+            }
+        }
+        for (const { time, name } of data.events) clip.addEvent(time, name);
+        return clip;
+    }
+}
+
+/** Value of `track` at `time`, with the slope there after it when the track is cubic (per second). */
+function valueAt(track: BrioAnimationTrack, time: number): Float32Array {
+    const n = COMPONENTS[track.path];
+    const { times, values } = track;
+    const out = new Float32Array(n * 2);
+    if (track.interpolation !== "cubic") {
+        sampleTrack(track, Float64Array.of(time, 0), new Uint32Array(1), 0, out, 0);
+        return out;
+    }
+    const last = times.length - 1;
+    const stride = n * 3;
+    if (time <= times[0] || time >= times[last]) {
+        const o = (time <= times[0] ? 0 : last) * stride + n;
+        out.set(values.subarray(o, o + n));
+        return out;
+    }
+    let k = 0;
+    while (times[k + 1] <= time) k++;
+    const span = times[k + 1] - times[k];
+    const u = (time - times[k]) / span;
+    const a = k * stride + n;
+    const b = a + stride;
+    for (let c = 0; c < n; c++) {
+        const p0 = values[a + c];
+        const m0 = values[a + n + c] * span;
+        const p1 = values[b + c];
+        const m1 = values[b - n + c] * span;
+        // The Hermite curve and its derivative
+        const c2 = -3 * p0 - 2 * m0 + 3 * p1 - m1;
+        const c3 = 2 * p0 + m0 - 2 * p1 + m1;
+        out[c] = p0 + u * (m0 + u * (c2 + u * c3));
+        out[n + c] = (m0 + u * (2 * c2 + u * 3 * c3)) / span;
+    }
+    return out;
+}
+
+/** The keys of `track` from `start` to `end`, with one at each cut. */
+function cut(track: BrioAnimationTrack, start: number, end: number): BrioAnimationTrack {
+    const n = COMPONENTS[track.path];
+    const cubic = track.interpolation === "cubic";
+    const stride = cubic ? n * 3 : n;
+    const { times } = track;
+    const newTimes: number[] = [];
+    const values: number[] = [];
+    const flat = new Array<number>(n).fill(0);
+    const addCut = (at: number): void => {
+        const value = valueAt(track, at);
+        const slope = cubic ? Array.from(value.subarray(n)) : [];
+        newTimes.push(at - start);
+        values.push(...slope, ...value.subarray(0, n), ...slope);
+    };
+    addCut(start);
+    for (let k = 0; k < times.length; k++) {
+        // A key as close as this to a cut is the cut
+        if (times[k] - start < 1e-5 || end - times[k] < 1e-5) continue;
+        const key = Array.from(track.values.subarray(k * stride, (k + 1) * stride));
+        // Outside its keys a track rests, whatever the unused tangents of its ends say
+        if (cubic && k === 0) key.splice(0, n, ...flat);
+        if (cubic && k === times.length - 1) key.splice(n * 2, n, ...flat);
+        newTimes.push(times[k] - start);
+        values.push(...key);
+    }
+    addCut(end);
+    if (cubic) {
+        // The slope of a curve that starts or ends exactly at a cut is that of the side that was kept
+        for (let k = 0; k < times.length; k++) {
+            const o = k * stride;
+            if (Math.abs(times[k] - start) < 1e-5 && k < times.length - 1) {
+                for (let c = 0; c < n; c++) values[n * 2 + c] = track.values[o + n * 2 + c];
+            }
+            if (Math.abs(times[k] - end) < 1e-5 && k > 0) {
+                const e = values.length - stride;
+                for (let c = 0; c < n; c++) values[e + c] = track.values[o + c];
+            }
+        }
+    }
+    return { ...track, times: Float32Array.from(newTimes), values: Float32Array.from(values) };
+}
+
+/** `track` played backwards inside a clip of `duration` seconds. */
+function reversed(track: BrioAnimationTrack, duration: number): BrioAnimationTrack {
+    const n = COMPONENTS[track.path];
+    const { times, interpolation } = track;
+    const count = times.length;
+    const newTimes: number[] = [];
+    const values: number[] = [];
+    const read = (o: number, sign: number = 1): void => {
+        for (let c = 0; c < n; c++) values.push(sign * track.values[o + c]);
+    };
+    if (interpolation === "step") {
+        // Backwards, the value of a key begins where the next key was
+        if (duration > times[count - 1] || count === 1) {
+            newTimes.push(0);
+            read((count - 1) * n);
+        }
+        for (let k = count - 2; k >= 0; k--) {
+            newTimes.push(Math.max(0, duration - times[k + 1]));
+            read(k * n);
+        }
+    } else {
+        for (let k = count - 1; k >= 0; k--) {
+            newTimes.push(Math.max(0, duration - times[k]));
+            if (interpolation === "linear") {
+                read(k * n);
+                continue;
+            }
+            const o = k * n * 3;
+            read(o + n * 2, -1);
+            read(o + n);
+            read(o, -1);
+        }
+    }
+    return { ...track, times: Float32Array.from(newTimes), values: Float32Array.from(values) };
+}
+
+/** Moves the translations of a bone from the rest pose of one skeleton to that of another, scaled by their lengths. */
+function refit(
+    values: Float32Array,
+    track: BrioAnimationTrack | undefined,
+    from: BrioSkeleton,
+    source: number,
+    to: BrioSkeleton,
+    target: number,
+): Float32Array {
+    const a = from.rest.subarray(source * BONE_FLOATS, source * BONE_FLOATS + 3);
+    const b = to.rest.subarray(target * BONE_FLOATS, target * BONE_FLOATS + 3);
+    const length = Math.hypot(a[0], a[1], a[2]);
+    const scale = length > 1e-6 ? Math.hypot(b[0], b[1], b[2]) / length : 1;
+    const cubic = track?.interpolation === "cubic";
+    return values.map((value, i) => {
+        // Tangents are differences: they scale, but do not move
+        if (cubic && Math.floor(i / 3) % 3 !== 1) return value * scale;
+        return b[i % 3] + (value - a[i % 3]) * scale;
+    });
 }
 
 function isNested(values: BrioKeyValues): values is readonly (readonly number[])[] {

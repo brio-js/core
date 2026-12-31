@@ -224,6 +224,15 @@ export class BrioAnimator {
     }
 
     /**
+     * A copy of the pose as it is now, for `BrioAnimationClip.fromPoses()` or to compare with later.
+     *
+     * @returns A pose that the animator does not touch
+     */
+    public capturePose(): BrioPose {
+        return this.#pose.clone();
+    }
+
+    /**
      * The clip called `name`.
      *
      * @param name Clip name
@@ -669,7 +678,8 @@ export class BrioAnimator {
                 known !== undefined && skeleton.boneNames[known] === track.bone
                     ? known
                     : skeleton.boneIndex(track.bone);
-            sampleTrack(track, this.#clock, cursor, 0, reference, i * 4);
+            if (track.reference) reference.set(track.reference, i * 4);
+            else sampleTrack(track, this.#clock, cursor, 0, reference, i * 4);
         }
         const bound: BoundClip = { clip, trackCount: tracks.length, bones, reference };
         this.#bound.set(clip, bound);
