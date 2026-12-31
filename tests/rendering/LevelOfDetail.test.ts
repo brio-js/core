@@ -383,9 +383,10 @@ describe("levels of detail in glTF files", () => {
         expect(root.children.map((c) => c.name)).toEqual(["obj/rock"]);
         const levels = must(root.children[0].lod).levels;
         expect(levels.map((level) => level.screenSize)).toEqual([0.5, 0.2, 0.01]);
-        expect(levels.map((level) => level.mesh)).toEqual(
-            ["high", "mid", "low"].map((name) => expect.stringContaining(name)),
-        );
+        expect(levels).toHaveLength(3);
+        for (const [i, name] of ["high", "mid", "low"].entries()) {
+            expect(levels[i].mesh).toContain(name);
+        }
         expect(warnings).toBe("");
     });
 

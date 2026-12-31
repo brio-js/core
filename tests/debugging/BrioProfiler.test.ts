@@ -99,6 +99,7 @@ describe("BrioProfiler", () => {
             staticRedrawsTotal: 0,
             gpuSprites2D: 0,
             spriteRuns2D: 0,
+            composites: 0,
             rasterPlanes: 0,
             instances3D: 0,
             instancedDraws3D: 0,
