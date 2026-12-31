@@ -39,6 +39,9 @@ export type BrioModelExtensionHandler = (
 const BUILT_IN: ReadonlySet<string> = new Set([
     "KHR_mesh_quantization",
     "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+    "KHR_texture_transform",
     "MSFT_lod",
 ]);
 

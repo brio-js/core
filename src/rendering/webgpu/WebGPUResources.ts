@@ -49,6 +49,13 @@ export interface GpuImage {
     groupBuffer: GPUBuffer | undefined;
 }
 
+/** The images of a material with detail maps, in the order of their bindings, and their bind group. @internal */
+export interface GpuDetailImages {
+    readonly images: GpuImage[];
+    group: GPUBindGroup | undefined;
+    groupBuffer: GPUBuffer | undefined;
+}
+
 /** GPU copy of the instances of a `BrioInstancedMesh`. @internal */
 export interface GpuInstances {
     data: GPUBuffer;
@@ -79,6 +86,8 @@ export class WebGPUResources {
     public readonly memory = new GpuMemory();
     readonly #geometries = new WeakMap<BrioMesh, GpuGeometry>();
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
+    /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
+    readonly #linearTextures = new WeakMap<BrioTexture, GpuImage>();
     readonly #instances = new WeakMap<SubmittedInstances, GpuInstances>();
     readonly #targets = new WeakMap<BrioRenderTarget, GpuTarget>();
     /** Textures and render target versions that the device cannot hold, reported once. */
@@ -226,9 +235,13 @@ export class WebGPUResources {
         });
     }
 
-    /** The image of `texture`, uploaded once as sRGB with mipmaps; `undefined` while it cannot be sampled. */
-    public image(texture: BrioTexture): GpuImage | undefined {
-        const cached = this.#textures.get(texture);
+    /**
+     * The image of `texture`, uploaded once with mipmaps, as sRGB or, when `linear`, as plain numbers; `undefined` while it
+     * cannot be sampled.
+     */
+    public image(texture: BrioTexture, linear: boolean = false): GpuImage | undefined {
+        const copies = linear ? this.#linearTextures : this.#textures;
+        const cached = copies.get(texture);
         if (cached) return cached;
         const attachment = renderTargetAttachment(texture);
         if (attachment) return this.target(attachment.target)?.colors[attachment.index];
@@ -252,7 +265,8 @@ export class WebGPUResources {
         }
         // "nearest" textures (pixel art) keep a single level: mipmaps would blur them when minified
         const smooth = texture.filter !== "nearest";
-        const copy = this.upload(source, width, height, "rgba8unorm-srgb", smooth, false);
+        const format = linear ? "rgba8unorm" : "rgba8unorm-srgb";
+        const copy = this.upload(source, width, height, format, smooth, false);
         const image = this.#imageOf(
             copy,
             this.sampler(
@@ -262,7 +276,7 @@ export class WebGPUResources {
                 smooth,
             ),
         );
-        this.#textures.set(texture, image);
+        copies.set(texture, image);
         this.memory.set("textures", copy, textureBytes(width, height, smooth));
         return image;
     }
@@ -436,9 +450,11 @@ export class WebGPUResources {
             if (geometry) this.memory.remove("geometries", geometry);
             this.#geometries.delete(resource);
         } else {
-            const image = this.#textures.get(resource);
-            if (image) this.#destroy(image.texture);
-            this.#textures.delete(resource);
+            for (const copies of [this.#textures, this.#linearTextures]) {
+                const image = copies.get(resource);
+                if (image) this.#destroy(image.texture);
+                copies.delete(resource);
+            }
         }
     }
 

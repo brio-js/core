@@ -1,6 +1,6 @@
 import { BrioLOD, MAX_LOD_LEVELS } from "./BrioLOD";
 import { BrioMesh } from "./BrioMesh";
-import { BrioMaterial } from "./BrioMaterial";
+import { BrioMaterial, type MaterialShadingMode } from "./BrioMaterial";
 import { Vec3 } from "../math/vec3";
 import { Matrix4, type Mat4 } from "../math/index";
 import type { BrioAnimationClip } from "../animation/BrioAnimationClip";
@@ -36,6 +36,8 @@ export interface BrioModelOptions {
      * builds one flat object (defaults to `false`). See `GLTFLoadOptions.bake`.
      */
     bake?: boolean;
+    /** glTF only: shading of the materials, in place of the one that the file suggests. See `GLTFLoadOptions.shading`. */
+    shading?: MaterialShadingMode;
 }
 
 /**
@@ -220,8 +222,8 @@ export class BrioModel {
      * @internal Used by `game.preload()`.
      */
     public get sourceKey(): string {
-        const { bake, mtlSource, format } = this.#options;
-        return `${this.#url}|${format ?? "auto"}|${bake ?? false}|${mtlSource ?? ""}`;
+        const { bake, mtlSource, format, shading } = this.#options;
+        return `${this.#url}|${format ?? "auto"}|${bake ?? false}|${shading ?? ""}|${mtlSource ?? ""}`;
     }
 
     /** Non-fatal problems reported by the last `load()` (e.g. textures that failed to decode). */
@@ -264,12 +266,14 @@ export class BrioModel {
             const { GLBLoader } = await import("./loaders/GLBLoader");
             parsedData = await GLBLoader.load(this.#url, this.#name, {
                 bake: this.#options.bake,
+                shading: this.#options.shading,
                 fetch: files.fetch,
             });
         } else if (detectedFormat === "gltf") {
             const { GLTFLoader } = await import("./loaders/GLTFLoader");
             parsedData = await GLTFLoader.load(this.#url, this.#name, {
                 bake: this.#options.bake,
+                shading: this.#options.shading,
                 fetch: files.fetch,
             });
         } else if (detectedFormat === "obj") {

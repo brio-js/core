@@ -10,6 +10,14 @@ import type { Quat, Vec3 } from "../../math/index";
 import { assertByteLimit, fetchLimited, getModelLoaderLimits } from "./limits";
 import { computeOBJFlatNormals, parseOBJGeometry } from "./objGeometry";
 
+/** Properties of a `BrioMaterial` that hold a texture. */
+export type MaterialTextureSlot =
+    | "texture"
+    | "normalMap"
+    | "metallicRoughnessMap"
+    | "occlusionMap"
+    | "emissiveMap";
+
 /**
  * Options configuring `OBJLoader` operations.
  */
@@ -101,6 +109,8 @@ export interface ParsedModelNode {
 export interface PendingTexture {
     /** Material that receives the decoded texture. */
     material: BrioMaterial;
+    /** Property of the material that receives it (defaults to `"texture"`). */
+    slot?: MaterialTextureSlot;
     /** Cache key shared by every material referencing the same image (decoded once). */
     key: string;
     /** Encoded bytes for embedded images (GLB `bufferView` or `data:` URI). */

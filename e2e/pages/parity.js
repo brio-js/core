@@ -132,6 +132,37 @@ function still({
     };
 }
 
+/** Bumps, and a surface that goes from rough to shiny metal, with dark folds and glowing cells. */
+const reliefArt = await (async () => {
+    const image = new ImageData(64, 64);
+    const surface = new ImageData(64, 64);
+    for (let i = 0; i < 64 * 64; i++) {
+        const u = ((i % 64) / 64) * Math.PI * 8;
+        const v = (Math.floor(i / 64) / 64) * Math.PI * 8;
+        const [x, y] = [Math.cos(u) * 0.5, Math.cos(v) * 0.5];
+        const z = Math.sqrt(1 - x * x - y * y);
+        const normal = [x, y, z].map((value) => Math.round(value * 127.5 + 127.5));
+        image.data.set([...normal, 255], i * 4);
+        const fold = Math.round((Math.sin(u) * Math.sin(v) * 0.5 + 0.5) * 255);
+        surface.data.set([fold, 255 - fold, (i % 64) * 4, 255], i * 4);
+    }
+    return Promise.all([image, surface].map((data) => createImageBitmap(data)));
+})();
+
+function maps() {
+    const surface = new B.BrioTexture("surface", reliefArt[1]);
+    return {
+        shading: "standard",
+        roughness: 0.9,
+        metalness: 0.8,
+        normalMap: new B.BrioTexture("relief", reliefArt[0]),
+        metallicRoughnessMap: surface,
+        occlusionMap: surface,
+        emissiveMap: texture({}),
+        emissive: "#404040",
+    };
+}
+
 /** Two cameras side by side; an odd width makes one viewport end a pixel past the canvas. */
 function split(width) {
     const shadows = still({ material: { shading: "standard", roughness: 0.6 }, shadow: true });
@@ -363,7 +394,7 @@ export const chain = B.BrioSkeleton.create("chain", [
 ]);
 
 /** A tube bound to `chain` with a texture and a clip that bends it, as a model made in code. */
-export function boundTube(name, options) {
+export function boundTube(name, options, look = {}) {
     const { mesh, skin } = BrioSkinBinder.bind(tubeMesh(`mesh_${name}`), chain, options);
     const turn = [Math.sin(0.4), Math.cos(0.4)];
     const bend = new B.BrioAnimationClip("bend")
@@ -372,6 +403,7 @@ export function boundTube(name, options) {
     const material = new B.BrioMaterial(`mat_${name}`, {
         shading: "lambert",
         texture: new B.BrioTexture("art", art),
+        ...look,
     });
     return B.BrioModel.fromData(name, [mesh], [material], { skeleton: chain, skin, clips: [bend] });
 }
@@ -736,6 +768,13 @@ export const scenes = {
         material: { alphaCutoff: 0.6, doubleSided: true },
     }),
     transparent: still({ material: { opacity: 0.45, shading: "standard" } }),
+    "material-maps": still({ map: {}, material: maps() }),
+    "material-maps-shadow": still({
+        material: { ...maps(), doubleSided: true, normalScale: 0.6 },
+        shadow: true,
+    }),
+    "material-maps-skinned": bentRow([boundTube("relief", {}, maps())]),
+    blend: still({ map: {}, material: { shading: "standard", alphaMode: "blend" } }),
     "double-sided": still({ material: { doubleSided: true, shading: "flat" } }),
     shadow: still({ material: { shading: "standard", roughness: 0.6 }, shadow: true }),
     "shadow-edge": still({

@@ -188,6 +188,11 @@ async function writeMaterials(
         const where = `the color of material '${material.name}'`;
         const { opacity, alphaCutoff, shading } = material;
         const texture = material.texture && (await textureOf(material.texture));
+        const normalMap = material.normalMap && (await textureOf(material.normalMap));
+        const surfaceMap =
+            material.metallicRoughnessMap && (await textureOf(material.metallicRoughnessMap));
+        const occlusionMap = material.occlusionMap && (await textureOf(material.occlusionMap));
+        const emissiveMap = material.emissiveMap && (await textureOf(material.emissiveMap));
         const isStandard = shading === "standard";
         const item: Item = {
             name: short(material.name),
@@ -196,12 +201,22 @@ async function writeMaterials(
                 metallicFactor: isStandard ? material.metalness : 0,
                 roughnessFactor: isStandard ? material.roughness : 1,
                 ...(texture === undefined ? {} : { baseColorTexture: { index: texture } }),
+                ...(surfaceMap === undefined
+                    ? {}
+                    : { metallicRoughnessTexture: { index: surfaceMap } }),
             },
         };
+        if (normalMap !== undefined) {
+            item.normalTexture = { index: normalMap, scale: material.normalScale };
+        }
+        if (occlusionMap !== undefined) {
+            item.occlusionTexture = { index: occlusionMap, strength: material.occlusionStrength };
+        }
+        if (emissiveMap !== undefined) item.emissiveTexture = { index: emissiveMap };
         const emissive = linearColor(material.emissive, `the light of material '${material.name}'`);
         if (emissive.some((v) => v > 0)) item.emissiveFactor = emissive;
-        if (alphaCutoff > 0) Object.assign(item, { alphaMode: "MASK", alphaCutoff });
-        else if (opacity < 1) item.alphaMode = "BLEND";
+        if (material.alphaMode === "mask") Object.assign(item, { alphaMode: "MASK", alphaCutoff });
+        else if (material.alphaMode === "blend" || opacity < 1) item.alphaMode = "BLEND";
         if (material.doubleSided) item.doubleSided = true;
         const extras: Item = {};
         if (material.emissiveIntensity !== 1) {

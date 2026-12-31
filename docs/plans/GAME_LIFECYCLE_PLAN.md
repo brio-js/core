@@ -68,7 +68,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, not in snapshots | R-12 |
-| WP-17 standard material | Scalar roughness and metalness, emissive | R-03 |
+| WP-17 standard material | Maps, alpha modes and glTF materials done; vertex colors, vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
@@ -297,7 +297,7 @@ P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
 Accept: as in WP-13.
 
-#### R-03 Standard material maps and alpha blending `[ ]`
+#### R-03 Standard material maps and alpha blending `[~]` (vertex colors, vertex tangents and toon open)
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -307,6 +307,21 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 - glTF: core material textures, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_texture_transform`.
 
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
+
+Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0` and `TANGENT` wait for the
+vertex attributes of R-02, and `"toon"` is open. Decisions:
+- One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
+  would make sixteen programs of each material program.
+- Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image
+  can serve as color and as data and `BrioTexture` needs no `colorSpace` for it.
+- The shadow map is read along the normal of the mesh, not of the relief. Occlusion acts on ambient light and on the
+  reflection of the sky, not on lights.
+- `KHR_texture_transform` goes into the texture coordinates when the model loads: it costs nothing to draw. Textures of one
+  material that are placed in different ways follow the first one, with a warning.
+- A glTF material without a metallic-roughness texture stays `"lambert"`: many files leave the factors out, whose default
+  is a rough metal, which is dark without image-based lighting (R-05). The option `shading` overrides it.
+- The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
+  of sample assets, whose license would have to be checked.
 
 #### R-04 Shader API completion and program cache `[ ]`
 

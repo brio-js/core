@@ -290,6 +290,15 @@ _Avoid_: Geometry, Shape3D
 The surface appearance definition of a 3D mesh, specifying color, textures, shading mode, and opacity.
 _Avoid_: Skin, ShaderConfig
 
+**Material Map**:
+A texture of a material that changes how each point takes light (`normalMap`, `metallicRoughnessMap`, `occlusionMap`,
+`emissiveMap`), apart from its color (`texture`).
+_Avoid_: Channel, Detail Texture
+
+**Alpha Mode (`material.alphaMode`)**:
+What the alpha of a material does: nothing (`"opaque"`), cut pixels (`"mask"`) or mix them with what is behind (`"blend"`).
+_Avoid_: Transparency Mode, Blend Mode (2D objects)
+
 **Model (`BrioModel`)**:
 A loaded 3D file (glTF 2.0, GLB, OBJ) whose meshes and materials are registered under `"<model>/<name>"` and turned into objects with `instantiate()`.
 _Avoid_: Scene (for the file), Asset Pack, Prefab (for the loaded file)

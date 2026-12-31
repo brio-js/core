@@ -33,6 +33,13 @@ While the major version is `0`, minor releases may include breaking changes.
   requests come first; `push(name)` opens a pause menu over the scenes, which stop, and `pop()` closes it. `scene.order`,
   `scene.visible` and `scene.view` say how the open scenes are drawn: with `view = "active"`, a scene is drawn through the
   cameras of the active one, in the same 3D passes and with the lights of both.
+- **Material maps** (R-03): `normalMap` with `normalScale`, `metallicRoughnessMap`, `occlusionMap` with
+  `occlusionStrength`, and `emissiveMap`, on WebGL2 and WebGPU. Normal maps need no tangents. `Canvas2DBackend` ignores
+  them, as it ignores `texture`.
+- **Blended textures** (R-03): `material.alphaMode` is `"opaque"`, `"mask"` or `"blend"`. A blended material mixes each pixel
+  by its alpha and is drawn after the opaque ones, from back to front.
+- glTF materials (R-03): the loader reads every core texture, `KHR_materials_unlit` and `KHR_texture_transform`, and
+  `model.toGLB()` writes the new maps. The option `shading` of `BrioModel` chooses the shading of the materials.
 - **2D visuals** (T-02):
   - `BrioNineSlice` gives a panel or a button any size with borders that do not stretch (`insets`, `fill: "repeat"`,
     `center`, `borderScale`).
@@ -66,6 +73,11 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Changed
 
+- glTF models look closer to their files (R-03): a material with a metallic-roughness texture is `"standard"` instead of
+  `"lambert"`, `alphaMode: "BLEND"` blends the texture instead of cutting it at half alpha, `KHR_materials_unlit` takes no
+  light, and emissive textures glow. `new BrioModel(name, url, { shading: "lambert" })` keeps the earlier shading.
+- `BrioModel.registerExtension()` refuses `KHR_materials_unlit`, `KHR_materials_emissive_strength` and
+  `KHR_texture_transform`, which the loader now reads itself.
 - `BrioTileMap.fromTiled()` draws flipped and rotated tiles as the map says, and plays its animated tiles; the flags were
   dropped before. `captureTiles()` returns twice as many numbers for a map with turned tiles.
 - `game.scenes` reads like the `Map` it was (`get`, `has`, `size`, `keys`, `values`, `entries`, `forEach`, iteration), but has

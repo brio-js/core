@@ -387,7 +387,7 @@ export type { BrioUpdater } from "./game/BrioUpdater";
 export type { CollisionListeners } from "./physics/BrioCollisionEvents";
 export type { CompositorSource } from "./rendering/BrioCompositor";
 export type { GLTFBinaryBuffers, GLTFLoadOptions } from "./assets/loaders/GLBLoader";
-export type { MaterialShadingMode } from "./assets/BrioMaterial";
+export type { MaterialAlphaMode, MaterialShadingMode } from "./assets/BrioMaterial";
 export type { PendingTexture } from "./assets/loaders/OBJLoader";
 export type { SpriteSheetCellRect } from "./assets/BrioSpriteSheet";
 export type { Transform2D as Transform2DProps } from "./objects/BrioTransform2D";

@@ -377,8 +377,8 @@ export class AssetLibrary {
             asset.materials.forEach((material) => this.#free(material));
         } else if (asset instanceof BrioMesh) {
             this.#host.releaseMesh(asset);
-        } else if (asset instanceof BrioMaterial && asset.texture) {
-            this.#freeImage(asset.texture);
+        } else if (asset instanceof BrioMaterial) {
+            for (const texture of asset.textures) this.#freeImage(texture);
         }
 
         // Another owner may have loaded a different asset under the name, hidden until now
@@ -404,7 +404,9 @@ export class AssetLibrary {
         for (const sprite of a.sprites.values()) if (sprite.texture === texture) return;
         for (const sheet of a.spriteSheets.values()) if (sheet.texture === texture) return;
         for (const atlas of a.atlases.values()) if (atlas.texture === texture) return;
-        for (const material of a.materials.values()) if (material.texture === texture) return;
+        for (const material of a.materials.values()) {
+            if (material.textures.includes(texture)) return;
+        }
         for (const asset of this.#owners.keys()) if (imageOf(asset) === texture) return;
         this.#host.releaseTexture(texture);
         texture.dispose();

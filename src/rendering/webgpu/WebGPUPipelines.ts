@@ -2,7 +2,7 @@ import type { BrioShader } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { type CompilerWatch, compilerErrors, createModule } from "./CompilerWatch";
 import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
-import { FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
+import { FEATURE_DETAIL_MAPS, FEATURE_KEY_SPAN, FEATURE_SKINNED } from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
 import {
     buildWgslSources,
@@ -112,6 +112,11 @@ export const PREMULTIPLIED_BLEND: GPUBlendState = {
     alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
 };
 
+/** Detail maps of a material. @internal */
+export const DETAIL_MAPS = 4;
+/** Binding of the first detail map in the material group; its sampler comes next, then the other maps. @internal */
+export const DETAIL_BINDING = 5;
+
 /** Dynamic uniform range of a bind group layout. */
 function uniform(binding: number, visibility: GPUShaderStageFlags): GPUBindGroupLayoutEntry {
     return { binding, visibility, buffer: { type: "uniform", hasDynamicOffset: true } };
@@ -132,6 +137,8 @@ export class WebGPUPipelines {
     public readonly frameLayout: GPUBindGroupLayout;
     /** Material uniforms, map and its sampler, parameters of the fragment and vertex hooks. */
     public readonly materialLayout: GPUBindGroupLayout;
+    /** `materialLayout` with the normal, metallic-roughness, occlusion and emissive maps and their samplers. */
+    public readonly detailLayout: GPUBindGroupLayout;
     /** One uniform range. */
     public readonly uniformLayout: GPUBindGroupLayout;
     /** Joint matrices of skinned draws. */
@@ -139,6 +146,8 @@ export class WebGPUPipelines {
     readonly #device: GPUDevice;
     readonly #drawLayout: GPUPipelineLayout;
     readonly #skinnedDrawLayout: GPUPipelineLayout;
+    readonly #detailDrawLayout: GPUPipelineLayout;
+    readonly #skinnedDetailDrawLayout: GPUPipelineLayout;
     readonly #uniformPipelineLayout: GPUPipelineLayout;
     readonly #skinnedDepthLayout: GPUPipelineLayout;
     /** Variants by feature bits plus `FEATURE_KEY_SPAN` times the shader id. */
@@ -166,14 +175,23 @@ export class WebGPUPipelines {
                 { binding: 3, visibility: FRAGMENT, sampler: { type: "comparison" } },
             ],
         });
-        this.materialLayout = device.createBindGroupLayout({
-            entries: [
-                uniform(0, FRAGMENT),
-                { binding: 1, visibility: FRAGMENT, texture: {} },
-                { binding: 2, visibility: FRAGMENT, sampler: {} },
-                uniform(3, FRAGMENT),
-                uniform(4, VERTEX),
+        const materialEntries: GPUBindGroupLayoutEntry[] = [
+            uniform(0, FRAGMENT),
+            { binding: 1, visibility: FRAGMENT, texture: {} },
+            { binding: 2, visibility: FRAGMENT, sampler: {} },
+            uniform(3, FRAGMENT),
+            uniform(4, VERTEX),
+        ];
+        this.materialLayout = device.createBindGroupLayout({ entries: materialEntries });
+        const detailEntries = Array.from(
+            { length: DETAIL_MAPS },
+            (_, i): GPUBindGroupLayoutEntry[] => [
+                { binding: DETAIL_BINDING + i * 2, visibility: FRAGMENT, texture: {} },
+                { binding: DETAIL_BINDING + i * 2 + 1, visibility: FRAGMENT, sampler: {} },
             ],
+        );
+        this.detailLayout = device.createBindGroupLayout({
+            entries: [...materialEntries, ...detailEntries.flat()],
         });
         this.uniformLayout = device.createBindGroupLayout({
             entries: [uniform(0, VERTEX | FRAGMENT)],
@@ -187,6 +205,12 @@ export class WebGPUPipelines {
             device.createPipelineLayout({ bindGroupLayouts });
         this.#drawLayout = layout(this.frameLayout, this.materialLayout);
         this.#skinnedDrawLayout = layout(this.frameLayout, this.materialLayout, this.bonesLayout);
+        this.#detailDrawLayout = layout(this.frameLayout, this.detailLayout);
+        this.#skinnedDetailDrawLayout = layout(
+            this.frameLayout,
+            this.detailLayout,
+            this.bonesLayout,
+        );
         this.#uniformPipelineLayout = layout(this.uniformLayout);
         this.#skinnedDepthLayout = layout(this.uniformLayout, this.bonesLayout);
     }
@@ -295,7 +319,7 @@ export class WebGPUPipelines {
         if (skinned) buffers.push(...SKIN_LAYOUTS);
         device.pushErrorScope("validation");
         const pipeline = device.createRenderPipeline({
-            layout: skinned ? this.#skinnedDrawLayout : this.#drawLayout,
+            layout: this.#layoutOf(variant.features),
             vertex: { module: variant.vertex, buffers },
             fragment: {
                 module: variant.fragment,
@@ -320,6 +344,14 @@ export class WebGPUPipelines {
         variant.pipelines[target.id * STATE_SPAN + state] = pipeline;
         this.#count++;
         return pipeline;
+    }
+
+    #layoutOf(features: number): GPUPipelineLayout {
+        const skinned = (features & FEATURE_SKINNED) !== 0;
+        if (features & FEATURE_DETAIL_MAPS) {
+            return skinned ? this.#skinnedDetailDrawLayout : this.#detailDrawLayout;
+        }
+        return skinned ? this.#skinnedDrawLayout : this.#drawLayout;
     }
 
     /** Marks `variant` as failed and reports the compiler messages, once per variant. */

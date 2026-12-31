@@ -1,13 +1,18 @@
 import type { AssetFetch } from "../assetFetch";
 import { BrioMesh } from "../BrioMesh";
 import { applyModelExtensions, applyModelExtensionsSync } from "./extensions";
-import { BrioMaterial } from "../BrioMaterial";
+import { BrioMaterial, type MaterialShadingMode } from "../BrioMaterial";
 import { BrioTexture } from "../BrioTexture";
-import { ParsedModelData, ParsedModelNode, PendingTexture } from "./OBJLoader";
+import {
+    ParsedModelData,
+    ParsedModelNode,
+    PendingTexture,
+    type MaterialTextureSlot,
+} from "./OBJLoader";
 import { CSSColor } from "../../tools/base_types";
 import { Mat4, Matrix4 } from "../../math/index";
 import { buildGLTFRig, normalizeInfluences, type GLTFRig } from "./gltfAnimation";
-import { readGLTFLights } from "./gltfLights";
+import { property, readGLTFLights } from "./gltfLights";
 import { readGLTFLevels, type GLTFNodeLevels } from "./gltfLevels";
 import { linearToSrgb } from "../../rendering/color";
 import {
@@ -93,15 +98,26 @@ interface GLTFNode extends GLTFExtensible {
     children?: number[];
 }
 
-/** glTF `materials[i]` (only the metallic-roughness base color, the emissive factor and alpha settings are read). */
+/** glTF `textureInfo`: a texture and where it is used. */
+interface GLTFTextureInfo extends GLTFExtensible {
+    index: number;
+    texCoord?: number;
+}
+
+/** glTF `materials[i]`. */
 interface GLTFMaterial extends GLTFExtensible {
     name?: string;
     pbrMetallicRoughness?: {
         baseColorFactor?: number[];
-        baseColorTexture?: { index: number };
+        baseColorTexture?: GLTFTextureInfo;
+        metallicFactor?: number;
+        roughnessFactor?: number;
+        metallicRoughnessTexture?: GLTFTextureInfo;
     };
+    normalTexture?: GLTFTextureInfo & { scale?: number };
+    occlusionTexture?: GLTFTextureInfo & { strength?: number };
     emissiveFactor?: number[];
-    emissiveTexture?: { index: number };
+    emissiveTexture?: GLTFTextureInfo;
     alphaMode?: "OPAQUE" | "MASK" | "BLEND";
     alphaCutoff?: number;
     doubleSided?: boolean;
@@ -192,6 +208,11 @@ export interface GLTFLoadOptions {
      * baked copy per node; copies after the first are named `<mesh>#<n>`.
      */
     bake?: boolean;
+    /**
+     * Shading of the materials. By default a material with a metallic-roughness texture is `"standard"`, one with
+     * `KHR_materials_unlit` is `"unlit"` and the others are `"lambert"`; an unlit one always stays so.
+     */
+    shading?: MaterialShadingMode;
     /** How the files of the model are fetched by `load()` (defaults to `fetch()`). */
     fetch?: AssetFetch;
 }
@@ -785,6 +806,36 @@ function emissiveStrength(extension: unknown): number {
     return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 1;
 }
 
+/** `value` when it is a finite number, otherwise `fallback` (untrusted material fields). */
+function finiteOr(value: unknown, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** `KHR_texture_transform` as the matrix `[a, b, c, d, x, y]` of `u' = a*u + b*v + x`, `v' = c*u + d*v + y`. */
+type UVTransform = readonly number[];
+
+function uvTransformOf(info: GLTFTextureInfo): UVTransform | undefined {
+    const transform = info.extensions?.KHR_texture_transform;
+    if (typeof transform !== "object" || transform === null) return undefined;
+    const [x, y] = finiteTuple(property(transform, "offset"), 2, [0, 0]);
+    const [w, h] = finiteTuple(property(transform, "scale"), 2, [1, 1]);
+    const angle = finiteOr(property(transform, "rotation"), 0);
+    if (x === 0 && y === 0 && w === 1 && h === 1 && angle === 0) return undefined;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    return [cos * w, sin * h, -sin * w, cos * h, x, y];
+}
+
+/** Moves texture coordinates, in place. */
+function transformUVs(uvs: Float32Array, [a, b, c, d, x, y]: UVTransform): void {
+    for (let i = 0; i < uvs.length; i += 2) {
+        const u = uvs[i];
+        const v = uvs[i + 1];
+        uvs[i] = a * u + b * v + x;
+        uvs[i + 1] = c * u + d * v + y;
+    }
+}
+
 /** `value` when it is an array of `length` finite numbers, otherwise `fallback` (untrusted node fields). */
 function finiteTuple(
     value: unknown,
@@ -1271,6 +1322,8 @@ export class GLBLoader {
         const meshes: BrioMesh[] = [];
         const meshMaterials: string[] = [];
         const pendingTextures: PendingTexture[] = [];
+        /** By material: where its textures are, which goes into the texture coordinates of its meshes. */
+        const uvTransforms: (UVTransform | undefined)[] = [];
         const warnings: string[] = [];
 
         // Parse Materials
@@ -1291,19 +1344,12 @@ export class GLBLoader {
                     color = hexColor(r, g, b);
                 }
 
-                // MASK maps to an alpha test; BLEND keeps the factor opacity, and when that is opaque the
-                // texture alpha is approximated with a 0.5 alpha test (no per-texel blending yet)
-                let alphaCutoff = 0;
-                if (matDef.alphaMode === "MASK") {
-                    alphaCutoff = matDef.alphaCutoff ?? 0.5;
-                } else if (matDef.alphaMode === "BLEND" && opacity >= 1) {
-                    alphaCutoff = 0.5;
-                }
+                const alphaCutoff =
+                    matDef.alphaMode === "MASK" ? finiteOr(matDef.alphaCutoff, 0.5) : 0;
 
-                // With an emissive texture the factor only scales it: alone it would light the whole surface
                 let emissive: CSSColor = "#000000";
                 const glow = matDef.emissiveFactor;
-                if (Array.isArray(glow) && !matDef.emissiveTexture) {
+                if (Array.isArray(glow)) {
                     emissive = hexColor(
                         linearFactorToByte(glow[0] ?? 0),
                         linearFactorToByte(glow[1] ?? 0),
@@ -1313,24 +1359,58 @@ export class GLBLoader {
                 const strength = matDef.extensions?.KHR_materials_emissive_strength;
                 const emissiveIntensity = emissiveStrength(strength);
 
+                // Many files leave the factors out, whose default is a metal: without a texture for them, the diffuse
+                // look is the safer guess
+                const shading: MaterialShadingMode = matDef.extensions?.KHR_materials_unlit
+                    ? "unlit"
+                    : (options.shading ?? (pbr?.metallicRoughnessTexture ? "standard" : "lambert"));
+
                 // Names are namespaced by model: two models may both have a "Face" material
                 const material = new BrioMaterial(`${modelName}/${matDef.name || `mat_${i}`}`, {
                     color,
                     opacity,
-                    shading: "lambert",
+                    shading,
+                    metalness: finiteOr(pbr?.metallicFactor, 1),
+                    roughness: finiteOr(pbr?.roughnessFactor, 1),
+                    normalScale: finiteOr(matDef.normalTexture?.scale, 1),
+                    occlusionStrength: finiteOr(matDef.occlusionTexture?.strength, 1),
                     doubleSided: matDef.doubleSided === true,
                     alphaCutoff,
+                    alphaMode: matDef.alphaMode === "BLEND" ? "blend" : undefined,
                     emissive,
                     emissiveIntensity,
                 });
                 materials.push(material);
 
-                const pending = GLBLoader.#resolveTextureSource(
-                    doc,
-                    binBuffer,
-                    pbr?.baseColorTexture?.index,
-                );
-                if (pending) pendingTextures.push({ ...pending, material });
+                const maps: [MaterialTextureSlot, GLTFTextureInfo | undefined][] = [
+                    ["texture", pbr?.baseColorTexture],
+                    ["normalMap", matDef.normalTexture],
+                    ["metallicRoughnessMap", pbr?.metallicRoughnessTexture],
+                    ["occlusionMap", matDef.occlusionTexture],
+                    ["emissiveMap", matDef.emissiveTexture],
+                ];
+                let first: { transform: UVTransform | undefined } | undefined;
+                for (const [slot, info] of maps) {
+                    if (!info) continue;
+                    const pending = GLBLoader.#resolveTextureSource(doc, binBuffer, info.index);
+                    // Without its texture the factor alone would light the whole surface
+                    if (!pending && slot === "emissiveMap") material.emissive = "#000000";
+                    if (!pending) continue;
+                    if (info.texCoord) {
+                        warnings.push(
+                            `The ${slot} of material '${material.name}' uses the texture coordinates ${info.texCoord}; the first ones are used instead.`,
+                        );
+                    }
+                    const transform = uvTransformOf(info);
+                    first ??= { transform };
+                    if (String(first.transform) !== String(transform)) {
+                        warnings.push(
+                            `The textures of material '${material.name}' are placed in different ways (KHR_texture_transform); its ${slot} follows the first one.`,
+                        );
+                    }
+                    pendingTextures.push({ ...pending, material, slot });
+                }
+                uvTransforms.push(first?.transform);
             }
         }
 
@@ -1420,6 +1500,9 @@ export class GLBLoader {
                         if (uvs.length !== numVertices * 2) uvs = undefined;
                     }
                     uvs ??= new Float32Array(numVertices * 2);
+                    const uvTransform =
+                        prim.material !== undefined ? uvTransforms[prim.material] : undefined;
+                    if (uvTransform) transformUVs(uvs, uvTransform);
 
                     const influences = options.bake
                         ? undefined
@@ -1658,7 +1741,8 @@ export class GLBLoader {
                     decoded.set(item.key, promise);
                 }
                 const texture = await promise;
-                if (texture) item.material.texture = texture;
+                if (texture) item.material[item.slot ?? "texture"] = texture;
+                else if (item.slot === "emissiveMap") item.material.emissive = "#000000";
             }),
         );
         data.pendingTextures = [];
