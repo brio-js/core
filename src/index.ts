@@ -38,6 +38,7 @@ import { BrioLOD as LOD } from "./assets/BrioLOD";
 import { BrioRasterPlane as RasterPlane } from "./objects/BrioRasterPlane";
 import { BrioSkinnedMesh as SkinnedMesh } from "./objects/BrioSkinnedMesh";
 import { BrioParticleEmitter2D as ParticleEmitter2D } from "./particles/BrioParticleEmitter2D";
+import { BrioParticleEmitter3D as ParticleEmitter3D } from "./particles/BrioParticleEmitter3D";
 import { BrioSprite3D as Sprite3D } from "./objects/BrioSprite3D";
 import { BrioStaticBatch as StaticBatch } from "./objects/BrioStaticBatch";
 import { BrioNineSlice as NineSlice } from "./objects/BrioNineSlice";
@@ -350,10 +351,13 @@ export type {
 export type { BrioAnimationOptions } from "./assets/BrioAnimation";
 export type {
     BrioParticleEmitter2DOptions,
-    ParticleBurst,
-    ParticleRange,
     ParticleShape2D,
 } from "./particles/BrioParticleEmitter2D";
+export type {
+    BrioParticleEmitter3DOptions,
+    ParticleShape3D,
+} from "./particles/BrioParticleEmitter3D";
+export type { ParticleBurst, ParticleRange } from "./particles/particleTables";
 export type {
     AnimationCondition,
     AnimationParameter,
@@ -565,6 +569,7 @@ export {
     Sprite3D as BrioSprite3D,
     AnimationStateMachine as BrioAnimationStateMachine,
     ParticleEmitter2D as BrioParticleEmitter2D,
+    ParticleEmitter3D as BrioParticleEmitter3D,
     StaticBatch as BrioStaticBatch,
     Text as BrioText,
     NineSlice as BrioNineSlice,
@@ -697,6 +702,7 @@ const Brio = {
     Sprite3D,
     AnimationStateMachine,
     ParticleEmitter2D,
+    ParticleEmitter3D,
     StaticBatch,
     Text,
     Font,

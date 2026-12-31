@@ -1,7 +1,7 @@
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
 import type { BrioSprite } from "../assets/BrioSprite";
-import { BrioTexture } from "../assets/BrioTexture";
+import { BrioTexture, type TextureFilter } from "../assets/BrioTexture";
 import type { Mat4 } from "../math/index";
 import type { BrioSprite3D } from "../objects/BrioSprite3D";
 
@@ -15,7 +15,10 @@ export interface SpriteQuad {
     readonly region: BrioSprite["sourceRect"];
 }
 
-/** Textures of an image (linear, nearest) and its materials (the same two, then both again lit). */
+/** How a material draws the image of a sprite. */
+const KINDS = ["plain", "lit", "particles"] as const;
+
+/** Textures of an image (linear, nearest) and its materials: the same two for each of `KINDS`. */
 interface SpriteImage {
     readonly textures: (BrioTexture | undefined)[];
     readonly materials: (BrioMaterial | undefined)[];
@@ -36,6 +39,7 @@ export class SpriteQuads {
     /** By `src`: the cells of a sprite sheet are sprites of their own, each with its image element. */
     readonly #images = new Map<string, SpriteImage>();
     #created: number = 0;
+    #unitQuad: BrioMesh | undefined;
 
     /** The quad of `sprite`, or `undefined` while its image has not loaded. */
     public quadOf(sprite: BrioSprite): SpriteQuad | undefined {
@@ -75,27 +79,52 @@ export class SpriteQuads {
 
     /** The material that draws the image of `sprite` for `object`. */
     public materialOf(sprite: BrioSprite, object: BrioSprite3D): BrioMaterial {
+        return this.#material(sprite, object.filter, object.lit ? "lit" : "plain");
+    }
+
+    /** The material that blends the image of `sprite`, for particles. */
+    public particleMaterialOf(sprite: BrioSprite, filter: TextureFilter): BrioMaterial {
+        return this.#material(sprite, filter, "particles");
+    }
+
+    /** A quad one unit wide around the origin, with the whole image on it. */
+    public get unitQuad(): BrioMesh {
+        return (this.#unitQuad ??= new BrioMesh(
+            "mesh_brio_particle",
+            CORNERS,
+            NORMALS,
+            Float32Array.of(0, 0, 1, 0, 0, 1, 1, 1),
+            INDICES,
+        ));
+    }
+
+    #material(
+        sprite: BrioSprite,
+        filter: TextureFilter,
+        kind: (typeof KINDS)[number],
+    ): BrioMaterial {
         const src = sprite.src;
         let image = this.#images.get(src);
         if (!image) {
             image = { textures: [], materials: [] };
             this.#images.set(src, image);
         }
-        const nearest = object.filter === "nearest" ? 1 : 0;
-        const slot = nearest + (object.lit ? 2 : 0);
+        const nearest = filter === "nearest" ? 1 : 0;
+        const slot = nearest + KINDS.indexOf(kind) * 2;
         let material = image.materials[slot];
         if (!material) {
             let texture = image.textures[nearest];
             if (!texture) {
                 texture = new BrioTexture(src, sprite.element);
-                texture.filter = object.filter;
+                texture.filter = filter;
                 texture.wrap = "clamp";
                 image.textures[nearest] = texture;
             }
             material = new BrioMaterial(`mat_brio_sprite_${this.#created++}`, {
-                shading: object.lit ? "lambert" : "unlit",
+                shading: kind === "lit" ? "lambert" : "unlit",
                 texture,
-                alphaCutoff: 0.5,
+                alphaCutoff: kind === "particles" ? 0 : 0.5,
+                alphaMode: kind === "particles" ? "blend" : "mask",
                 doubleSided: true,
             });
             image.materials[slot] = material;

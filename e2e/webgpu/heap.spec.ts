@@ -17,6 +17,7 @@ for (const [scenario, few, many] of [
     ["levels3d", 5, 100],
     ["props3d", 5, 100],
     ["particles", 4, 40],
+    ["particles3d", 4, 40],
 ] as [Scenario, number, number][]) {
     test(`${scenario}: engine garbage does not grow with the object count`, async ({ page }) => {
         test.setTimeout(180_000);

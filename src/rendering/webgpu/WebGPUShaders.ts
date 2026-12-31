@@ -6,6 +6,7 @@ import {
     FEATURE_FLAT,
     FEATURE_LIT,
     FEATURE_MAP,
+    FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
@@ -100,7 +101,40 @@ struct Varyings {
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
+#ifdef USE_PARTICLES
+    @location(4) particle: vec4f, @location(5) additive: f32,
+#endif
 };
+#ifdef USE_PARTICLES
+// The columns of the instance hold a particle and not a matrix (SubmittedInstances.particles, see the GLSL twin)
+@vertex fn vs(in: VertexIn) -> Varyings {
+    let turnCos = cos(in.w1.x);
+    let turnSin = sin(in.w1.x);
+    let still = in.position.xy * vec2f(1.0, in.w1.y) * in.w0.w;
+    let corner = vec2f(turnCos * still.x - turnSin * still.y, turnSin * still.x + turnCos * still.y);
+    let m = frame.viewProj;
+    var across = vec3f(m[0].x, m[1].x, m[2].x);
+    var forward = vec3f(m[0].w, m[1].w, m[2].w);
+    var up: vec3f;
+    let size = dot(forward, forward);
+    if (size > 1e-12) {
+        forward *= inverseSqrt(size);
+        across = normalize(across - forward * dot(across, forward));
+        up = cross(across, forward);
+    } else {
+        across = normalize(across);
+        up = normalize(vec3f(m[0].y, m[1].y, m[2].y));
+    }
+    var out: Varyings;
+    out.worldPosition = in.w0.xyz + across * corner.x + up * corner.y;
+    out.normal = cross(across, up);
+    out.uv = mix(in.w2.xy, in.w2.zw, vec2f(in.position.x + 0.5, 0.5 - in.position.y));
+    out.particle = vec4f(in.w3.rgb, in.w1.z);
+    out.additive = in.w3.w;
+    out.clip = m * vec4f(out.worldPosition, 1.0);
+    return out;
+}
+#else
 @vertex fn vs(in: VertexIn) -> Varyings {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
@@ -122,7 +156,8 @@ struct Varyings {
 #endif
     out.clip = frame.viewProj * world;
     return out;
-}`;
+}
+#endif`;
 
 const FRAGMENT = `${PASS}
 struct Material {
@@ -289,6 +324,9 @@ struct FragmentIn {
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
+#ifdef USE_PARTICLES
+    @location(4) particle: vec4f, @location(5) additive: f32,
+#endif
 };
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
@@ -315,6 +353,9 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     var base = material.color;
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
+#endif
+#ifdef USE_PARTICLES
+    base *= in.particle;
 #endif
 #ifdef USE_MAP
 #ifdef PREMULTIPLIED_MAP
@@ -426,12 +467,20 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
         if (fogMode < 1.5) { fog = clamp((dist - frame.fogParams.x) / max(frame.fogParams.y - frame.fogParams.x, 1e-4), 0.0, 1.0); }
         else if (fogMode < 2.5) { fog = 1.0 - exp(-frame.fogParams.z * dist); }
         else { fog = 1.0 - exp(-(frame.fogParams.z * dist) * (frame.fogParams.z * dist)); }
+#ifdef USE_PARTICLES
+        color = mix(color, frame.fogColor.rgb * (1.0 - in.additive), fog);
+#else
         color = mix(color, frame.fogColor.rgb, fog);
+#endif
     }
     color = toneMap(color * frame.cameraPosition.w, frame.fogParams.w);
     // Premultiplied output: sRGB-encoded for the canvas, linear for a render target (its storage encodes)
     let outColor = select(color, linearToSrgb(color), frame.timeParams.y > 0.5);
+#ifdef USE_PARTICLES
+    return vec4f(outColor * base.a, base.a * (1.0 - in.additive));
+#else
     return vec4f(outColor * base.a, base.a);
+#endif
 }`;
 
 /** Depth-only vertex shader of the shadow pass. @internal */
@@ -735,6 +784,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
+    if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
     if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
     if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
     if (hooks?.vertex && PARAMETERS_STRUCT.test(hooks.vertex)) defines.add("VERTEX_PARAMETERS");

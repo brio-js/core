@@ -50,6 +50,7 @@ import {
     FEATURE_KEY_SPAN,
     FEATURE_LIT,
     FEATURE_MAP,
+    FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
     FEATURE_SKINNED,
@@ -187,7 +188,11 @@ export function buildShaderSources(
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
-    if (features & FEATURE_INSTANCED) {
+    if (features & FEATURE_PARTICLES) {
+        vertexDefines.push("#define USE_PARTICLES");
+        defines.push("#define USE_PARTICLES");
+    }
+    if (features & (FEATURE_INSTANCED | FEATURE_PARTICLES)) {
         vertexDefines.push("#define USE_INSTANCING");
         // The fragment stage multiplies the per-instance color
         defines.push("#define USE_INSTANCING");
@@ -335,6 +340,10 @@ layout(location = ${ATTR_INSTANCE_WORLD}) in mat4 aWorld;
 layout(location = ${ATTR_INSTANCE_NORMAL}) in mat3 aNormalMatrix;
 layout(location = ${ATTR_INSTANCE_COLOR}) in vec3 aInstanceColor;
 out vec3 vInstanceColor;
+#ifdef USE_PARTICLES
+out vec4 vParticle;
+out float vAdditive;
+#endif
 #define uWorld aWorld
 #define uNormalMatrix aNormalMatrix
 #else
@@ -359,6 +368,36 @@ ${SKINNING_GLSL}
 #define CAMERA_POSITION uCameraPosition.xyz
 ${VERTEX_HOOK_MARKER}
 #endif
+#ifdef USE_PARTICLES
+// The columns of aWorld hold a particle and not a matrix (SubmittedInstances.particles)
+void main() {
+    float turnCos = cos(aWorld[1].x);
+    float turnSin = sin(aWorld[1].x);
+    vec2 corner = aPosition.xy * vec2(1.0, aWorld[1].y) * aWorld[0].w;
+    corner = vec2(turnCos * corner.x - turnSin * corner.y, turnSin * corner.x + turnCos * corner.y);
+    // Axes of the camera from the matrix of the pass, so one set of particles serves every camera and eye. The last row
+    // points forward under perspective and is zero without it; the first may lean toward it in an off-center frustum
+    vec3 across = vec3(uViewProj[0].x, uViewProj[1].x, uViewProj[2].x);
+    vec3 forward = vec3(uViewProj[0].w, uViewProj[1].w, uViewProj[2].w);
+    vec3 up;
+    float size = dot(forward, forward);
+    if (size > 1e-12) {
+        forward *= inversesqrt(size);
+        across = normalize(across - forward * dot(across, forward));
+        up = cross(across, forward);
+    } else {
+        across = normalize(across);
+        up = normalize(vec3(uViewProj[0].y, uViewProj[1].y, uViewProj[2].y));
+    }
+    vWorldPosition = aWorld[0].xyz + across * corner.x + up * corner.y;
+    vNormal = cross(across, up);
+    vUv = mix(aWorld[2].xy, aWorld[2].zw, vec2(aPosition.x + 0.5, 0.5 - aPosition.y));
+    vInstanceColor = aInstanceColor;
+    vParticle = vec4(aWorld[3].rgb, aWorld[1].z);
+    vAdditive = aWorld[3].w;
+    gl_Position = uViewProj * vec4(vWorldPosition, 1.0);
+}
+#else
 void main() {
     vec3 position = aPosition;
     vec3 normal = aNormal;
@@ -376,7 +415,8 @@ void main() {
     vInstanceColor = aInstanceColor;
 #endif
     gl_Position = uViewProj * worldPosition;
-}`;
+}
+#endif`;
 
 const FRAGMENT_SHADER = `
 precision highp float;
@@ -385,6 +425,10 @@ in vec3 vWorldPosition;
 in vec2 vUv;
 #ifdef USE_INSTANCING
 in vec3 vInstanceColor;
+#ifdef USE_PARTICLES
+in vec4 vParticle;
+in float vAdditive;
+#endif
 #endif
 uniform vec4 uColor;
 uniform sampler2D uMap;
@@ -600,6 +644,9 @@ void main() {
     // White (the constant attribute) unless a BrioInstancedMesh gives its instances colors
     base.rgb *= vInstanceColor;
 #endif
+#ifdef USE_PARTICLES
+    base *= vParticle;
+#endif
 #ifdef USE_MAP
     // SRGB8_ALPHA8 storage: the sampler already returns linear values
     vec4 texel = texture(uMap, vUv);
@@ -712,13 +759,23 @@ void main() {
         if (fogMode < 1.5) fog = clamp((dist - uFogParams.x) / max(uFogParams.y - uFogParams.x, 1e-4), 0.0, 1.0);
         else if (fogMode < 2.5) fog = 1.0 - exp(-uFogParams.z * dist);
         else fog = 1.0 - exp(-(uFogParams.z * dist) * (uFogParams.z * dist));
+#ifdef USE_PARTICLES
+        // Added light fades out in fog; the color of the fog is behind it already
+        color = mix(color, uFogColor.rgb * (1.0 - vAdditive), fog);
+#else
         color = mix(color, uFogColor.rgb, fog);
+#endif
     }
     color = toneMap(color * uCameraPosition.w, uFogParams.w);
     // Premultiplied output, matching the canvas compositor and the ONE / ONE_MINUS_SRC_ALPHA blend. The canvas gets
     // sRGB-encoded values; a render target gets linear ones (its "srgba8" storage encodes them on write)
     vec3 outColor = uTimeParams.y > 0.5 ? linearToSrgb(color) : color;
+#ifdef USE_PARTICLES
+    // Without alpha, the blend adds the color to what is there
+    fragColor = vec4(outColor * base.a, base.a * (1.0 - vAdditive));
+#else
     fragColor = vec4(outColor * base.a, base.a);
+#endif
 }`;
 
 /** Removes `item` from `list` (swap with the last element; order is irrelevant for owned-resource lists). */
@@ -2403,7 +2460,8 @@ export class WebGL2Backend implements RenderBackend {
         const info = this.#prepareDraw(gl, item, FEATURE_INSTANCED);
         if (!info) return;
         if (info === this.#errorProgram) {
-            this.#drawEachInstance(gl, item, instances);
+            // The records of particles are no matrices
+            if (!instances.particles) this.#drawEachInstance(gl, item, instances);
             return;
         }
         this.#drawSetRanges(gl, item, instances);

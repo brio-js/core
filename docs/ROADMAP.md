@@ -55,7 +55,6 @@ Last updated: 2026-12-31 (v0.7.0).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
   `game.renderStats` since v0.5).
-- **3D particles** (2D emitters are in v0.6).
 
 ## Later
 

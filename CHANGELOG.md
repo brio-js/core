@@ -6,6 +6,12 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **3D particles** (T-03): `BrioParticleEmitter3D` emits images that face every camera, with the settings of the 2D
+  emitter, a direction in space, and the shapes `"sphere"`, `"box"`, `"circle"` and `"cone"`. It hangs from any object or
+  bone, and draws in one call on WebGPU and WebGL2. `Canvas2DBackend` draws the newest 1000 of each over the 3D objects.
+
 ## [0.7.0] - 2026-12-31
 
 Most code written for 0.6 needs no change; read "Changed" if a game uses glTF models, changes `game.scenes` directly, or

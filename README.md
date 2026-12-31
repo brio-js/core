@@ -275,7 +275,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |
 | 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes since v0.7 |
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
-| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters are planned |
+| Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters (`BrioParticleEmitter3D`) in the next release |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
 | Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3) |
 | glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`), rigs made in code, normal, metallic-roughness, occlusion and emissive maps and blended textures since v0.7 |

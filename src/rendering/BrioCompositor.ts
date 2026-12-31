@@ -16,6 +16,7 @@ import { BrioSpriteRenderer, SpriteDrawResult } from "../game/BrioSpriteRenderer
 import { BrioObject2D } from "../objects/BrioObject2D";
 import { NO_TINT } from "./tintedImages";
 import type { SelfDrawn2D } from "../objects/SelfDrawn2D";
+import type { SelfDrawn3D } from "../objects/SelfDrawn3D";
 import { BrioInstancedMesh, CELL_IN_VIEW, CELL_SHADOW } from "../objects/BrioInstancedMesh";
 import { BrioSkinnedMesh, type MeshBounds } from "../objects/BrioSkinnedMesh";
 import { BrioObject3D } from "../objects/BrioObject3D";
@@ -360,6 +361,9 @@ export class BrioCompositor {
     readonly #flatSprites: FlatSprite[] = [];
     readonly #flatScratch: (FlatSprite | undefined)[] = [];
     #flatCount: number = 0;
+    /** Emitters of the pass left to the 2D canvas for the same reason; the first `#flatEmitterCount` are set. */
+    readonly #flatEmitters: { emitter: SelfDrawn3D | undefined; opacity: number }[] = [];
+    #flatEmitterCount: number = 0;
     /** Canvas positions of three corners of the sprite being drawn there. */
     readonly #flatCorners = new Float64Array(6);
     /** Whether `#drawFlatSprites()` has reported. */
@@ -1686,6 +1690,7 @@ export class BrioCompositor {
         submission.reset();
         this.#boundsCount = 0;
         this.#flatCount = 0;
+        this.#flatEmitterCount = 0;
         this.#prepareShadowCulling(backend, camera, reuse);
         const eye = this.#eye;
         const position = camera.eyePosition;
@@ -1706,6 +1711,7 @@ export class BrioCompositor {
         this.#stats.instances3D += stats.instances ?? 0;
         this.#stats.instancedDraws3D += stats.instancedDraws ?? 0;
         if (this.#flatCount > 0) this.#drawFlatSprites(ctx, viewport, viewProj);
+        if (this.#flatEmitterCount > 0) this.#drawFlatEmitters(ctx, viewport, viewProj);
         if (this.#boundsCount > 0 && !camera.renderTarget) {
             // The outlines go above this pass, so it reaches the canvas first
             this.#present();
@@ -1846,11 +1852,68 @@ export class BrioCompositor {
                     }
                 }
             }
+        } else {
+            const drawn = obj.selfDrawn;
+            if (drawn) this.#renderParticles(drawn, opacity, camera);
         }
         const children = obj.children;
         for (let i = 0; i < children.length; i++) {
             this.#renderObject3D(children[i], camera, opacity, layers, hidden);
         }
+    }
+
+    /** Submits the particles of an emitter: one instanced draw, which the shader turns toward the camera. */
+    #renderParticles(emitter: SelfDrawn3D, opacity: number, camera: BrioCamera3D): void {
+        const sprite = emitter.prepare(this.#spriteAssets);
+        if (!sprite) return;
+        if (!BrioCompositor.#sphereInView(camera.frustumPlanes, emitter.sphere, 0)) {
+            this.#stats.objects3DCulled++;
+            return;
+        }
+        this.#stats.objects3DDrawn++;
+        if (this.#backend3D?.capabilities.textures === false) {
+            const flat = (this.#flatEmitters[this.#flatEmitterCount++] ??= {
+                emitter,
+                opacity,
+            });
+            flat.emitter = emitter;
+            flat.opacity = opacity;
+            return;
+        }
+        this.#submission.add(
+            this.#spriteQuads.unitQuad,
+            this.#spriteQuads.particleMaterialOf(sprite, emitter.filter),
+            emitter.center,
+            opacity,
+            0,
+            false,
+            emitter.particles,
+        );
+    }
+
+    /** Draws the emitters of a pass on the 2D canvas, over its objects and sprites. */
+    #drawFlatEmitters(ctx: Context2D, viewport: ViewportRect, viewProj: Mat4): void {
+        const count = this.#flatEmitterCount;
+        this.#flatEmitterCount = 0;
+        const gpuFrame = this.#gpuFrame;
+        this.#present();
+        this.#gpuFrame = gpuFrame;
+        const area = this.#flatCorners;
+        area[0] = viewport.x * ctx.canvas.width;
+        area[1] = viewport.y * ctx.canvas.height;
+        area[2] = viewport.width * ctx.canvas.width;
+        area[3] = viewport.height * ctx.canvas.height;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(area[0], area[1], area[2], area[3]);
+        ctx.clip();
+        for (let i = 0; i < count; i++) {
+            const flat = this.#flatEmitters[i];
+            flat.emitter?.drawOn(ctx, area, viewProj, flat.opacity, this.#spriteAssets);
+            flat.emitter = undefined;
+        }
+        ctx.restore();
     }
 
     /**

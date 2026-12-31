@@ -608,8 +608,8 @@ _Avoid_: Z-Index, Isometric Sort
 
 ## Particles
 
-**Particle Emitter (`BrioParticleEmitter2D`)**:
-A 2D object that creates many small images, moves them and removes them at the end of their lives.
+**Particle Emitter (`BrioParticleEmitter2D`, `BrioParticleEmitter3D`)**:
+An object that creates many small images, moves them and removes them at the end of their lives.
 _Avoid_: Particle System (a system is a `BrioSystem`), Spawner
 
 **Burst**:

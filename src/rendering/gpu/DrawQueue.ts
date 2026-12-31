@@ -4,7 +4,13 @@ import type { BrioShader } from "../../assets/BrioShader";
 import type { Mat4 } from "../../math/index";
 import { SHADOW_CAST, SHADOW_RECEIVE } from "../contracts/RenderBackend";
 import { MAX_INSTANCES_PER_DRAW } from "./InstancePacking";
-import { FEATURE_LIT, FEATURE_SHADOW, FEATURE_SKINNED, materialFeatures } from "./MaterialFeatures";
+import {
+    FEATURE_LIT,
+    FEATURE_PARTICLES,
+    FEATURE_SHADOW,
+    FEATURE_SKINNED,
+    materialFeatures,
+} from "./MaterialFeatures";
 import { packStateKey, RenderList, type RenderItem } from "./RenderList";
 import type { RenderSubmission, SubmittedInstances, SubmittedSkin } from "./RenderSubmission";
 import { SkinPalette } from "./SkinPalette";
@@ -182,7 +188,10 @@ export class DrawQueue {
         item.castsShadow = (shadowFlags & SHADOW_CAST) !== 0;
         item.shadowOnly = false;
         item.instances = instances;
-        if (instances) this.#instanceItems = true;
+        if (instances) {
+            this.#instanceItems = true;
+            if (instances.particles) item.features |= FEATURE_PARTICLES;
+        }
         item.shader = this.#source.shaderOf(material);
         if (
             shadows &&

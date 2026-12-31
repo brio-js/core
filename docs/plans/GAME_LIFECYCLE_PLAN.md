@@ -81,7 +81,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
-| WP-39, WP-40 2D lights, particles | 2D particles done (T-03 slice 1); 2D lights and 3D particles open | T-04, T-03 |
+| WP-39, WP-40 2D lights, particles | Particles done (T-03); 2D lights open | T-04, T-03 |
 | WP-41 UI | Open | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
@@ -905,7 +905,7 @@ which read every pixel. Decisions:
   for a game that needs it.
 - Tile maps and particles take no palette yet.
 
-#### T-03 Particles `[~]`
+#### T-03 Particles `[x]`
 
 P1, M. Depends on T-01 for 2D, R-08 for 3D. Design: WP-40. Tier: opt-in module. Stone: new `particles`.
 
@@ -933,8 +933,19 @@ Slice 1 (2D) done on 2026-12-31: `BrioParticleEmitter2D`. Decisions:
   Heap scenario `particles`: 141 B per frame on WebGL2, nothing per emitter.
 - Colors over life take hex and `rgb()` only: names need a canvas to be read, which a headless game does not have.
 
-Open: slice 2, `BrioParticleEmitter3D` (billboards in the vertex shader, the cone shape, bones, after the blended
-materials of R-03).
+Slice 2 (3D) done on 2026-12-31: `BrioParticleEmitter3D`, which closes the package. Tests:
+`tests/particles/BrioParticleEmitter3D.test.ts`, `e2e/particles3d.spec.ts` with its WebGPU twin (four cameras of one frame),
+and the heap scenario `particles3d`. Decisions:
+- One instanced draw per emitter. A particle is 16 floats in the place of the world matrix of an instance
+  (`SubmittedInstances.particles`), so the buffers and vertex arrays of `BrioInstancedMesh` serve it unchanged.
+- The shader reads the axes of the camera from the view-projection of the pass, so it needs no new uniform, and an
+  off-center frustum (an eye in XR) works. One buffer is written per frame, whatever the number of cameras.
+- Particles take no light. An emitter is sorted with the other transparent objects by the center of its particles; inside
+  it the order is that of birth, because sorting by depth would need a buffer per camera.
+- The sprites of one emitter must come from one image, so it stays one draw.
+- Fog fades additive particles out instead of adding its color.
+- 10,000 particles take 0.1 ms of CPU to move and 0.4 ms to write, in Chromium in a cloud container.
+- Soft particles, which read the depth of the scene, are left for the package that makes that depth readable (R-04).
 
 #### T-04 2D lights `[ ]`
 

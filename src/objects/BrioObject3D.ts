@@ -16,6 +16,7 @@ import type { BrioCollisionMesh } from "../math/BrioCollisionMesh";
 import { captureBody, CollisionColliderType } from "./BrioObject2D";
 import { BrioRigidBody, type BrioRigidBodyState } from "../physics/BrioRigidBody";
 import type { BrioLight } from "./BrioLight";
+import type { SelfDrawn3D } from "./SelfDrawn3D";
 import { BrioTransform3D } from "./BrioTransform3D";
 
 /**
@@ -356,6 +357,15 @@ export class BrioObject3D implements VisualSlotOwner {
     /** Spatial 3D transformation component (`BrioTransform3D`). */
     public get transform(): BrioTransform3D {
         return this.#transform;
+    }
+
+    /**
+     * What draws this object when it is not a mesh (particles), or `undefined`.
+     *
+     * @internal
+     */
+    public get selfDrawn(): SelfDrawn3D | undefined {
+        return undefined;
     }
 
     /** Name of the 3D `BrioMesh` asset attached to this entity. */

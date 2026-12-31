@@ -9,6 +9,7 @@ import { BrioMaterial } from "../assets/BrioMaterial";
 import { animatedTileMaps, BrioTileMap } from "../assets/BrioTileMap";
 import { BrioObject2D, BrioObject2DState } from "../objects/BrioObject2D";
 import { selfDrawnObjects } from "../objects/SelfDrawn2D";
+import { selfDrawnObjects3D } from "../objects/SelfDrawn3D";
 import { BrioObject3D, BrioObject3DState } from "../objects/BrioObject3D";
 import { BrioInstancedMesh } from "../objects/BrioInstancedMesh";
 import { BrioLight } from "../objects/BrioLight";
@@ -775,6 +776,15 @@ export class BrioGame {
     readonly #advanceTileMapVisitor = (map: BrioTileMap): void => map.advance(this.#tileStep);
     readonly #advanceParticlesVisitor = (object: BrioObject2D): void => {
         object.selfDrawn?.advance(this.#particleStep, this.#random);
+    };
+    /** Goes down the tree itself: parts of a model, and what is attached to its bones, are known to their parent only. */
+    readonly #advanceParticles3DVisitor = (object: BrioObject3D): void => {
+        object.selfDrawn?.advance(this.#particleStep, this.#random);
+        const children = object.children;
+        for (let i = 0; i < children.length; i++) this.#advanceParticles3DVisitor(children[i]);
+    };
+    readonly #advanceRoots3DVisitor = (object: BrioObject3D): void => {
+        if (!object.parent) this.#advanceParticles3DVisitor(object);
     };
     readonly #addCollider2DVisitor = (object: BrioObject2D): void => {
         this.#collisions2D.add(object);
@@ -2375,6 +2385,7 @@ export class BrioGame {
         for (let i = 0; i < open.length; i++) open[i].step(deltaTime);
         this.#updateAnimators(deltaTime, this.#fixedRunning ? "update" : "all");
         if (selfDrawnObjects.any) this.#advanceParticles(deltaTime);
+        if (selfDrawnObjects3D.any) this.#advanceParticles3D(deltaTime);
         if (animatedTileMaps.any) this.#advanceTileMaps(deltaTime);
         this.#runSystems("update", deltaTime);
         if (profiling) mark = profile.mark("update", mark);
@@ -2451,6 +2462,17 @@ export class BrioGame {
         const open = this.#scenes.open;
         for (let i = 0; i < open.length; i++) {
             if (!open[i].isPaused) open[i].objects2D.forEach(this.#advanceParticlesVisitor);
+        }
+    }
+
+    /** Advances the 3D emitters of the game and of the running scenes, after the animators moved their bones. */
+    #advanceParticles3D(deltaTime: number): void {
+        this.#particleStep[0] = deltaTime;
+        const objects = this.#assets.objects3d.list;
+        for (let i = 0; i < objects.length; i++) this.#advanceRoots3DVisitor(objects[i]);
+        const open = this.#scenes.open;
+        for (let i = 0; i < open.length; i++) {
+            if (!open[i].isPaused) open[i].objects3D.forEach(this.#advanceRoots3DVisitor);
         }
     }
 

@@ -21,8 +21,10 @@ export const FEATURE_SKINNED = 256;
  * program and not one of fifteen: a missing map reads a white pixel.
  */
 export const FEATURE_DETAIL_MAPS = 512;
+/** Instances are particles that face the camera (`SubmittedInstances.particles`). Only on unlit programs. */
+export const FEATURE_PARTICLES = 1024;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 1024;
+export const FEATURE_KEY_SPAN = 2048;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on
@@ -54,6 +56,8 @@ export const SHADER_FEATURE_COMBINATIONS: readonly number[] = (() => {
             (f & FEATURE_LIT) === 0
         )
             continue;
+        // Particles are unlit images
+        if ((f & FEATURE_PARTICLES) !== 0 && (f & ~FEATURE_MAP) !== FEATURE_PARTICLES) continue;
         // A premultiplied map is a kind of map
         if ((f & FEATURE_PREMULTIPLIED_MAP) !== 0 && (f & FEATURE_MAP) === 0) continue;
         out.push(f);
