@@ -247,6 +247,28 @@ export class BrioVec3 implements Vec3 {
     }
 
     /**
+     * Writes the components into three places of a typed array. Unlike reading the accessors or `copyTo()`, it never
+     * allocates a number, whatever the state of the compiler.
+     *
+     * @internal
+     * @param out Array to write into
+     * @param offset Index of `x` in `out`
+     */
+    public writeTo(out: Float32Array, offset: number): void {
+        const buffer = this.#buffer;
+        if (buffer) {
+            const o = this.#offset;
+            out[offset] = buffer[o];
+            out[offset + 1] = buffer[o + 1];
+            out[offset + 2] = buffer[o + 2];
+        } else {
+            out[offset] = this.#x;
+            out[offset + 1] = this.#y;
+            out[offset + 2] = this.#z;
+        }
+    }
+
+    /**
      * Copies `x`, `y`, and `z` from another `Vec3` into this instance and triggers the change listener once.
      *
      * @param v Source 3D vector

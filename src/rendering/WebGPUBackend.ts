@@ -18,6 +18,7 @@ import type {
     RasterPlaneDraw,
     SpriteDraw,
 } from "./contracts/RenderBackend";
+import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
@@ -50,6 +51,7 @@ import { SpriteRunRect } from "./gpu/SpritePacking";
 import {
     buildLightingEnvironment,
     createLightingEnvironment,
+    MAX_LIGHTS_PER_DRAW,
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
@@ -86,7 +88,7 @@ const PASS_SHADOW_PARAMETERS = PASS_SHADOW_MATRIX + 16;
 /** Floats of the whole pass block. */
 const PASS_BLOCK_FLOATS = PASS_SHADOW_PARAMETERS + 8;
 /** Floats of the material block: color, emissive + alpha cutoff, roughness, metalness. */
-const MATERIAL_FLOATS = 12;
+const MATERIAL_FLOATS = 12 + MAX_LIGHTS_PER_DRAW;
 /** Bytes of a view-projection matrix. */
 const MATRIX_BYTES = 64;
 /** Bytes of the color of the fill pipeline. */
@@ -288,6 +290,8 @@ export class WebGPUBackend implements RenderBackend {
     #lastMaterial: BrioMaterial | undefined;
     #lastFeatures: number = -1;
     #lastOpacity: number = 0;
+    #lastLightsLow: number = -1;
+    #lastLightsHigh: number = 0;
     #lastVariant: ShaderVariant | undefined;
     #lastImage: GpuImage | undefined;
     readonly #lastOffsets = new Uint32Array(3);
@@ -936,13 +940,17 @@ export class WebGPUBackend implements RenderBackend {
         if (
             this.#lastMaterial === material &&
             this.#lastFeatures === features &&
-            this.#lastOpacity === item.opacity
+            this.#lastOpacity === item.opacity &&
+            this.#lastLightsLow === item.lightsLow &&
+            this.#lastLightsHigh === item.lightsHigh
         ) {
             return this.#lastVariant;
         }
         this.#lastMaterial = material;
         this.#lastFeatures = features;
         this.#lastOpacity = item.opacity;
+        this.#lastLightsLow = item.lightsLow;
+        this.#lastLightsHigh = item.lightsHigh;
         const variant = state.pipelines.variant(features, item.shader);
         this.#lastVariant = variant;
         if (!variant) return undefined;
@@ -953,6 +961,7 @@ export class WebGPUBackend implements RenderBackend {
         block[7] = material.alphaCutoff;
         block[8] = material.roughness;
         block[9] = material.metalness;
+        writeLightSet(block, 12, item.lightsLow, item.lightsHigh);
         const offsets = this.#lastOffsets;
         offsets[0] = state.uniforms.push(block);
         offsets[1] = pushShaderParameters(

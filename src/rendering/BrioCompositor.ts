@@ -30,7 +30,12 @@ import {
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
 import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
-import { buildLightingEnvironment, createLightingEnvironment } from "./lighting";
+import {
+    buildLightingEnvironment,
+    createLightingEnvironment,
+    MAX_PUNCTUAL_LIGHTS,
+} from "./lighting";
+import { LightPicker, ViewLights } from "./lightSelection";
 import { drawRasterPlane2D, rasterPlaneDrawOf } from "./BrioRasterPlaneRenderer";
 import { drawTileMaps, type TileChunkSink } from "./BrioTileMapRenderer";
 import { LayerView, resolveLayerView } from "../cameras/layerView";
@@ -282,6 +287,11 @@ export class BrioCompositor {
     readonly #defaultCameraList: BrioCamera2D[] = [this.#defaultCamera];
     readonly #defaultLights: readonly BrioLight[] = BrioLight.createDefaultRig();
     readonly #lightEnvironment = createLightingEnvironment();
+    /** Chooses the point and spot lights of each draw when a pass has more of them than a draw takes. */
+    readonly #lightPicker = new LightPicker();
+    readonly #viewLights = new ViewLights();
+    /** Whether `#setViewLights()` has reported lights left out. */
+    #warnedLights: boolean = false;
     readonly #staticCaches = new WeakMap<BrioLayer, Map<BrioCamera2D, StaticLayerCache>>();
     readonly #stats: CompositorStats = {
         passes2D: 0,
@@ -1205,11 +1215,10 @@ export class BrioCompositor {
         // A backend that draws on the 2D canvas itself comes after what another one has drawn
         if (this.#gpuFrame !== backend) this.#present();
         this.#gpuFrame = backend;
-        if (backend.setLights) {
-            const lights =
-                source.lights && source.lights.length > 0 ? source.lights : this.#defaultLights;
-            backend.setLights(buildLightingEnvironment(lights, this.#lightEnvironment));
-        }
+        const lights =
+            source.lights && source.lights.length > 0 ? source.lights : this.#defaultLights;
+        const crowded = ViewLights.isCrowded(lights);
+        if (!crowded) this.#setLights(backend, lights);
 
         for (let c = 0; c < source.cameras3D.length; c++) {
             const camera = source.cameras3D[c];
@@ -1223,9 +1232,11 @@ export class BrioCompositor {
                     const aspect = (viewport.width * width) / pixelH;
                     if (Math.abs(camera.aspect - aspect) > 1e-6) camera.aspect = aspect;
                 }
+                if (crowded) this.#setViewLights(backend, lights, camera, camera.frustumPlanes);
                 this.#render3DPass(ctx, source, backend, camera, viewport, false);
                 continue;
             }
+            if (crowded) this.#setViewLights(backend, lights, camera, undefined);
             // One pass per external view (the eyes of a headset), each with its own matrices and viewport
             try {
                 for (let v = 0; v < views.length; v++) {
@@ -1244,6 +1255,29 @@ export class BrioCompositor {
         this.#pass.viewProjection = NO_VIEW_PROJECTION;
         this.#boundsQueue.fill(undefined, 0, this.#boundsCount);
         this.#boundsCount = 0;
+    }
+
+    #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {
+        const environment = buildLightingEnvironment(lights, this.#lightEnvironment);
+        backend.setLights?.(environment);
+        this.#lightPicker.begin(environment);
+    }
+
+    /** Lights of one camera, for a source with more point and spot lights than a pass holds. */
+    #setViewLights(
+        backend: RenderBackend,
+        lights: readonly BrioLight[],
+        camera: BrioCamera3D,
+        planes: Float64Array | undefined,
+    ): void {
+        const view = this.#viewLights;
+        this.#setLights(backend, view.choose(lights, planes, camera.eyePosition));
+        if (view.dropped === 0 || this.#warnedLights) return;
+        this.#warnedLights = true;
+        BrioConsole.report(
+            "warn",
+            `BrioCompositor: ${view.dropped + MAX_PUNCTUAL_LIGHTS} point and spot lights reach the view of camera '${camera.name}', and a pass takes ${MAX_PUNCTUAL_LIGHTS}: the weakest at the camera are left out. Give lights a range so they stop reaching distant views.`,
+        );
     }
 
     /** Renders the objects of `source` seen by `camera` (its current matrices) into `viewport`. */
@@ -1395,6 +1429,9 @@ export class BrioCompositor {
                     if (obj.lod) this.#stats.lodLevels[obj.lodLevel]++;
                     // The debug box outlines the mesh at the object
                     if (this.#debug?.showBounds3D) this.#boundsQueue[this.#boundsCount++] = obj;
+                    const picker = this.#lightPicker;
+                    // The visibility test left the bounding sphere there
+                    if (picker.active) picker.pick(this.#sphere);
                     this.#submission.add(
                         mesh,
                         this.#drawMaterial(obj),
@@ -1405,6 +1442,8 @@ export class BrioCompositor {
                         false,
                         undefined,
                         skinOf(obj, mesh),
+                        picker.low,
+                        picker.high,
                     );
                     this.#stats.objects3DDrawn++;
                 } else {
@@ -1584,6 +1623,9 @@ export class BrioCompositor {
                 }
             }
         }
+        const picker = this.#lightPicker;
+        // One choice for the whole set: its instances are drawn together
+        if (picker.active && inView > 0) picker.pick(whole);
         if (lod) {
             this.#drawInstancedLevels(obj, lod, mesh, world, opacity, inView, shadowOnly);
         } else if (inView > 0) {
@@ -1595,6 +1637,9 @@ export class BrioCompositor {
                 (obj.castShadow ? SHADOW_CAST : 0) | (obj.receiveShadow ? SHADOW_RECEIVE : 0),
                 false,
                 obj.selectInstances(CELL_IN_VIEW),
+                undefined,
+                picker.low,
+                picker.high,
             );
             this.#stats.objects3DDrawn++;
             if (shadowOnly > 0) {
@@ -1692,6 +1737,9 @@ export class BrioCompositor {
                 (obj.castShadow ? SHADOW_CAST : 0) | receive,
                 false,
                 obj.selectLevel(level),
+                undefined,
+                this.#lightPicker.low,
+                this.#lightPicker.high,
             );
         }
         if (shadowOnly === 0) return;
@@ -1810,7 +1858,10 @@ export class BrioCompositor {
 
     /** Tests the world-space bounding sphere of `mesh` (placed by `world`) against the camera frustum. */
     #isMeshVisible(obj: BrioObject3D, mesh: BrioMesh, world: Mat4, camera: BrioCamera3D): boolean {
-        if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return true;
+        if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) {
+            this.#sphere[3] = -1;
+            return true;
+        }
         return BrioCompositor.#sphereInView(camera.frustumPlanes, this.#sphere, 0);
     }
 

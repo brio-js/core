@@ -18,6 +18,7 @@ import {
     type RasterPlaneDraw,
     type SpriteDraw,
 } from "./contracts/RenderBackend";
+import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
@@ -68,6 +69,7 @@ import {
     createLightingEnvironment,
     LightingEnvironment,
     MAX_DIRECTIONAL_LIGHTS,
+    MAX_LIGHTS_PER_DRAW,
     MAX_PUNCTUAL_LIGHTS,
 } from "./lighting";
 
@@ -401,6 +403,8 @@ layout(std140) uniform BrioLights {
     vec4 uPunctualDirection[${MAX_PUNCTUAL_LIGHTS}];
     vec4 uPunctualCone[${MAX_PUNCTUAL_LIGHTS}];
 };
+// Indices of the point and spot lights of this draw, -1 after the last one
+uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];
 #endif
 out vec4 fragColor;
 
@@ -611,8 +615,9 @@ void main() {
         float visibility = i == shadowLight ? shadow : 1.0;
         lit += shadeStandard(normal, V, uDirLightDirection[i].xyz, uDirLightColor[i].rgb * visibility, diffuseColor, f0, alpha);
     }
-    for (int i = 0; i < ${MAX_PUNCTUAL_LIGHTS}; i++) {
-        if (i >= punctualCount) break;
+    for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        int i = int(uLightSet[k >> 2][k & 3]);
+        if (i < 0 || i >= punctualCount) break;
         vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
@@ -627,8 +632,9 @@ void main() {
         float visibility = i == shadowLight ? shadow : 1.0;
         irradiance += uDirLightColor[i].rgb * (max(dot(normal, uDirLightDirection[i].xyz), 0.0) * visibility);
     }
-    for (int i = 0; i < ${MAX_PUNCTUAL_LIGHTS}; i++) {
-        if (i >= punctualCount) break;
+    for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        int i = int(uLightSet[k >> 2][k & 3]);
+        if (i < 0 || i >= punctualCount) break;
         vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
@@ -692,6 +698,7 @@ interface ProgramInfo {
     uAlphaCutoff: WebGLUniformLocation | null;
     uEmissive: WebGLUniformLocation | null;
     uRoughnessMetalness: WebGLUniformLocation | null;
+    uLightSet: WebGLUniformLocation | null;
     uShadowMap: WebGLUniformLocation | null;
     uShadowMatrix: WebGLUniformLocation | null;
     uShadowParams: WebGLUniformLocation | null;
@@ -718,6 +725,9 @@ interface ProgramInfo {
     /** Last `uRoughnessMetalness`. */
     roughness: number;
     metalness: number;
+    /** Last `uLightSet`, packed (`-2`: never uploaded). */
+    lightsLow: number;
+    lightsHigh: number;
     /** Shadow map version (`#shadowVersion`) whose matrix and parameters were last uploaded. */
     shadowVersion: number;
 }
@@ -967,6 +977,7 @@ export class WebGL2Backend implements RenderBackend {
     /** `BrioLights` uniform buffer and its CPU copy (std140). */
     #lightsUbo: WebGLBuffer | null = null;
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
+    readonly #lightSet = new Float32Array(MAX_LIGHTS_PER_DRAW);
     /** `BrioPass` uniform buffer and its CPU copy (std140), rewritten by `setPassParameters()`. */
     #passUbo: WebGLBuffer | null = null;
     readonly #passData = new Float32Array(PASS_FLOATS);
@@ -2466,6 +2477,15 @@ export class WebGL2Backend implements RenderBackend {
             info.roughness = material.roughness;
             info.metalness = material.metalness;
         }
+        if (
+            (features & FEATURE_LIT) !== 0 &&
+            (info.lightsLow !== item.lightsLow || info.lightsHigh !== item.lightsHigh)
+        ) {
+            writeLightSet(this.#lightSet, 0, item.lightsLow, item.lightsHigh);
+            gl.uniform4fv(info.uLightSet, this.#lightSet);
+            info.lightsLow = item.lightsLow;
+            info.lightsHigh = item.lightsHigh;
+        }
         if ((features & FEATURE_SHADOW) !== 0) {
             this.#bindTexture(gl, 1, this.#shadowTexture);
             if (info.shadowVersion !== this.#shadowVersion) {
@@ -2794,6 +2814,7 @@ export class WebGL2Backend implements RenderBackend {
             uAlphaCutoff: gl.getUniformLocation(program, "uAlphaCutoff"),
             uEmissive: gl.getUniformLocation(program, "uEmissive"),
             uRoughnessMetalness: gl.getUniformLocation(program, "uRoughnessMetalness"),
+            uLightSet: gl.getUniformLocation(program, "uLightSet"),
             uShadowMap: gl.getUniformLocation(program, "uShadowMap"),
             uShadowMatrix: gl.getUniformLocation(program, "uShadowMatrix"),
             uShadowParams: gl.getUniformLocation(program, "uShadowParams"),
@@ -2808,6 +2829,8 @@ export class WebGL2Backend implements RenderBackend {
             emissiveSource: "",
             emissiveIntensity: Number.NaN,
             alphaCutoff: Number.NaN,
+            lightsLow: -2,
+            lightsHigh: 0,
             roughness: Number.NaN,
             metalness: Number.NaN,
             shadowVersion: -1,

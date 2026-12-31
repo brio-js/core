@@ -6,7 +6,7 @@ interface Item extends RenderItem {
 }
 
 function create(): Item {
-    return { stateKey: 0, meshKey: 0, depth: 0, name: "" };
+    return { stateKey: 0, meshKey: 0, lightsLow: -1, lightsHigh: 0, depth: 0, name: "" };
 }
 
 function queue(

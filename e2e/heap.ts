@@ -203,6 +203,15 @@ export async function engineBytesPerFrame(
                                     })
                                     .define("far");
                                 game.rendering.layerCullDistances = [90.5, 40.5, 35.5];
+                                // More lights than a pass holds: each view and each object chooses its own (R-12)
+                                for (let l = 0; l < 80; l++) {
+                                    out.push(
+                                        new B.BrioLight(`lamp${l}`, l % 4 ? "point" : "spot", {
+                                            position: { x: (l % 10) * 4.5 - 20, y: 6, z: l - 40 },
+                                            range: l % 3 ? 14.5 : 0,
+                                        }),
+                                    );
+                                }
                             }
                             out.push(cam);
                             out.push(

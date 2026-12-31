@@ -452,6 +452,10 @@ _Avoid_: Parallax Zoom
 Simpler meshes for an object that is small on screen, chosen by its size relative to the height of the view.
 _Avoid_: Mesh Quality, Impostor
 
+**Light Set**:
+The point and spot lights that light one 3D draw: the 8 strongest of the view that reach its bounding sphere.
+_Avoid_: Light Cluster, Light Probe
+
 **Render Layers (`object.renderLayers`), Culling Mask (`camera.cullingMask`)**:
 Bit flags that say which cameras draw a 3D object. They are not the layers of a 2D scene (`BrioLayer`).
 _Avoid_: Visibility Group, Tag

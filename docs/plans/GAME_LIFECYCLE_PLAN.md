@@ -67,7 +67,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-13 mesh and texture v2 | Only `filter` and `wrap` | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
-| WP-16 lights | Point and spot done, capacity 8, lights are not in the ECS | R-12 |
+| WP-16 lights | Point and spot done, 64 per view and 8 per object, lights are not in the ECS | R-12 |
 | WP-17 standard material | Scalar roughness and metalness, emissive | R-03 |
 | WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
@@ -143,7 +143,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 - Fix: frustum and shadow culling of sheared objects (Frobenius bound under shear, `BrioCompositor.#worldSphere`).
 
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
-1. **R-12** lights at scale.
+1. **R-12** slice 2: lights that follow objects, in the ECS and from glTF files (slice 1, 64 lights per view, is done).
 2. **T-07** mixing 2D and 3D, unblocked by T-01.
 3. **R-10** grid of static objects, when a game needs it.
 
@@ -522,7 +522,7 @@ decoder, and re-encode the KayKit models of the showcase; an e2e test renders a 
 the original (and within tolerance with 8-bit octahedral normals). A test walks the imports of `src/index.ts` to
 check that the core never reaches the plugin.
 
-#### R-12 Lights at scale `[ ]`
+#### R-12 Lights at scale `[~]` (parenting, ECS and glTF import open)
 
 P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rendering`, `ecs`.
 
@@ -532,6 +532,25 @@ P1, M. Depends on R-01, F-04. Design: WP-16 remainder. Stones: `objects`, `rende
 - glTF `KHR_lights_punctual` import.
 
 Accept: 64 lights in a scene with no new program; a test that an object lit by nine lights keeps the eight strongest.
+
+Slices, recorded here because the package lists none: (1) 64 lights per view, 8 per draw; (2) lights parented to
+objects and in the ECS, and the `KHR_lights_punctual` import, which needs them.
+
+Done (slice 1, 2026-12-31): a pass holds 64 point and spot lights and each draw receives the indices of the 8 strongest
+that reach its bounding sphere (`LightPicker`), by range, spot cone and falloff. The shaders loop over the 8 indices, so
+no program was added. Both acceptance tests are in `tests/rendering/LightSelection.test.ts`; the parity scene
+`many-lamps` draws the same pixels on WebGL2 and WebGPU. Decisions taken:
+
+- With 8 lights or fewer nothing is chosen, and frames and merged draws stay as they were.
+- With more than 64 lights each camera takes those whose range reaches its view, then the strongest at the camera, with
+  one warning when some that reach it are left out. The eyes of a headset share one choice, without the view test.
+- Draws merge only when they have the same lights, so many lights split instanced draws. A whole `BrioInstancedMesh` has
+  one set of lights: split a large one into several to light its parts apart.
+- Nothing is cached between frames (the package asked for it): the choice reads typed arrays and allocates nothing
+  (scenario `levels3d` of `e2e/heap.spec.ts`, with 80 lights). Its CPU time was not measured; cache it if a profile
+  shows it.
+- A light may appear or vanish on an object when another one overtakes it. Give lights a `range` to keep this rare.
+- Canvas2D evaluates every light of the pass for each triangle, without the limit of 8.
 
 #### R-13 Low-fidelity rendering kit `[ ]`
 

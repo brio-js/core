@@ -52,6 +52,10 @@ While the major version is `0`, minor releases may include breaking changes.
   skipped.
 - glTF materials load their `emissiveFactor` and `KHR_materials_emissive_strength` (part of R-03). A material with an
   emissive texture stays dark, as textures of that kind are not read yet. Canvas2D does not draw emissive light.
+- **Lights at scale** (part of R-12): up to 64 point and spot lights per view, up from 8. Each object is lit by the 8
+  strongest that reach it, and a scene with more than 64 gives each camera those that reach its view, with one warning
+  when it has to leave some out. For custom backends: `LightingEnvironment` holds up to 64 punctual lights, and
+  `SubmittedDraw` has the lights of the draw in `lightsLow` and `lightsHigh`.
 - Examples: `2d-raster-rally`, `2d-scaling-arena`, `3d-skeleton-parade`, `3d-lod-forest` and `3d-sector-museum`, and a
   page that lists every example.
 - `?backend=` in the Lantern Courtyard example, whose water shader now has both variants.

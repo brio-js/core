@@ -10,7 +10,7 @@ import {
     FEATURE_STANDARD,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
-import { MAX_DIRECTIONAL_LIGHTS, MAX_PUNCTUAL_LIGHTS } from "../lighting";
+import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
 // the same uniform layouts (`gpu/FrameBlocks.ts`): a change to one shading formula goes into both files, and the
@@ -127,6 +127,8 @@ struct Material {
     color: vec4f,
     emissive: vec4f,  // w: alpha cutoff
     surface: vec4f,   // roughness, metalness
+    // Indices of the point and spot lights of this draw, -1 after the last one
+    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
 };
 @group(1) @binding(0) var<uniform> material: Material;
 #ifdef USE_MAP
@@ -344,7 +346,9 @@ struct FragmentIn {
         let visibility = select(1.0, shadow, i == shadowLight);
         lit += shadeStandard(normal, V, lights.dirDirection[i].xyz, lights.dirColor[i].rgb * visibility, diffuseColor, f0, alpha);
     }
-    for (var i = 0; i < punctualCount; i++) {
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
@@ -357,7 +361,9 @@ struct FragmentIn {
         let visibility = select(1.0, shadow, i == shadowLight);
         irradiance += lights.dirColor[i].rgb * (max(dot(normal, lights.dirDirection[i].xyz), 0.0) * visibility);
     }
-    for (var i = 0; i < punctualCount; i++) {
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
