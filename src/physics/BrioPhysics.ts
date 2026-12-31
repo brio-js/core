@@ -4,6 +4,15 @@ import type { Vec2 } from "../math/index";
 import * as Matrix4 from "../math/mat4";
 import type { Mat4 } from "../math/mat4";
 import { ScratchVec2, ScratchVec3 } from "../math/scratch";
+import {
+    castCollider,
+    CONTACT,
+    isShaped,
+    rayCollider,
+    SHAPE_A,
+    touchesCollider,
+    TRAVEL,
+} from "../math/shapes3D";
 import type { Vec3 } from "../math/vec3";
 import type { BrioObject2D, CollisionType } from "../objects/BrioObject2D";
 import type { BrioObject3D, Collision3DType } from "../objects/BrioObject3D";
@@ -165,8 +174,8 @@ class PointCast {
 }
 
 /**
- * A shape cast or overlap: a sphere of radius `radius` (no half extents) or a box of half extents `h*`
- * (`radius = 0`), centered at `c` and moving along the direction `d` by at most `maxT`. Callers on hot paths, such
+ * A shape cast or overlap: a sphere of radius `radius` (no half extents), a box of half extents `h*`
+ * (`radius = 0`), or in 3D an upright capsule whose segment has half length `hy`, centered at `c` and moving along the direction `d` by at most `maxT`. Callers on hot paths, such
  * as the character bodies, fill one and pass it to `castShape2D` and its kin instead of number arguments: in
  * Chromium, a fractional number passed to a call that is not inlined is boxed.
  *
@@ -184,6 +193,74 @@ export class Caster {
     public hy = 0;
     public hz = 0;
     public maxT = 0;
+}
+
+/** Copies the unit direction and range of `ray` or `caster` into the travel of the shape functions. */
+function useTravel(ray: Ray | Caster): void {
+    TRAVEL[0] = ray.dx;
+    TRAVEL[1] = ray.dy;
+    TRAVEL[2] = ray.dz;
+}
+
+/** Makes `SHAPE_A` upright, without a size, for the center and size to be filled in. */
+function resetShape(): void {
+    SHAPE_A.fill(0);
+    SHAPE_A[3] = 1;
+    SHAPE_A[7] = 1;
+    SHAPE_A[11] = 1;
+}
+
+/** Copies the shape of a cast into `SHAPE_A`. */
+function useCaster(caster: Caster): void {
+    resetShape();
+    SHAPE_A[0] = caster.cx;
+    SHAPE_A[1] = caster.cy;
+    SHAPE_A[2] = caster.cz;
+    SHAPE_A[12] = caster.hx;
+    SHAPE_A[13] = caster.hy;
+    SHAPE_A[14] = caster.hz;
+    SHAPE_A[15] = caster.radius;
+}
+
+/** Copies the shape of an overlap query into `SHAPE_A`. */
+function useQueryShape(kind: OverlapKind, q: Box): void {
+    resetShape();
+    SHAPE_A[0] = (q.minX + q.maxX) / 2;
+    SHAPE_A[1] = (q.minY + q.maxY) / 2;
+    SHAPE_A[2] = (q.minZ + q.maxZ) / 2;
+    if (kind === OverlapKind.Box) {
+        SHAPE_A[12] = (q.maxX - q.minX) / 2;
+        SHAPE_A[13] = (q.maxY - q.minY) / 2;
+        SHAPE_A[14] = (q.maxZ - q.minZ) / 2;
+        return;
+    }
+    SHAPE_A[15] = q.radius;
+    if (kind === OverlapKind.Capsule) useSegment(q);
+}
+
+/** Lays the first axis of `SHAPE_A` along the segment from `q.min` to `q.max`. */
+function useSegment(q: Box): void {
+    const x = q.maxX - q.minX;
+    const y = q.maxY - q.minY;
+    const z = q.maxZ - q.minZ;
+    const length = Math.sqrt(x * x + y * y + z * z);
+    if (length === 0) return;
+    // The other two axes have no extent, so they need not be at right angles
+    SHAPE_A[3] = x / length;
+    SHAPE_A[4] = y / length;
+    SHAPE_A[5] = z / length;
+    SHAPE_A[12] = length / 2;
+}
+
+/** Copies the contact of the shape functions into the result and point of a query. */
+function readContact(out: RayResult, point: { x: number; y: number; z: number }): void {
+    out.t = CONTACT[0];
+    out.nx = CONTACT[1];
+    out.ny = CONTACT[2];
+    out.nz = CONTACT[3];
+    point.x = CONTACT[4];
+    point.y = CONTACT[5];
+    point.z = CONTACT[6];
 }
 
 /** Scratch rays and casts of the helpers (the queries run one at a time on the main thread). */
@@ -845,6 +922,49 @@ export class BrioPhysics {
         return this.#cast3D(options, out);
     }
 
+    /**
+     * Sweeps a capsule (the points within `radius` of the segment `a`-`b`) along a direction and returns the first 3D
+     * collider it touches.
+     *
+     * @param a First end of the capsule's segment at the start
+     * @param b Second end of the capsule's segment at the start
+     * @param radius Radius around the segment
+     * @param direction Direction of travel (any length but zero)
+     * @param maxDistance Longest distance reported (defaults to `Infinity`)
+     * @param options Group, trigger and exclusion filters
+     * @param out Record to write the hit into (defaults to the record of `raycast3D`)
+     * @returns The first hit, with `distance` the travel of the capsule, or `null`
+     * @example
+     * ```ts
+     * const wall = game.physics.capsuleCast3D(feet, head, 0.4, forward, 0.5, { exclude: player });
+     * ```
+     */
+    public capsuleCast3D(
+        a: Vec3,
+        b: Vec3,
+        radius: number,
+        direction: Vec3,
+        maxDistance: number = Infinity,
+        options?: BrioQueryOptions<BrioObject3D>,
+        out: BrioRaycastHit3D = this.#hit3D,
+    ): BrioRaycastHit3D | null {
+        const q = this.#queryBoxScratch;
+        q.minX = a.x;
+        q.minY = a.y;
+        q.minZ = a.z;
+        q.maxX = b.x;
+        q.maxY = b.y;
+        q.maxZ = b.z;
+        q.radius = radius;
+        useQueryShape(OverlapKind.Capsule, q);
+        const caster = this.#caster;
+        caster.dx = direction.x;
+        caster.dy = direction.y;
+        caster.dz = direction.z;
+        caster.maxT = maxDistance;
+        return this.#cast3D(options, out, true);
+    }
+
     // #endregion
 
     // #region - INTERNAL ENTRIES
@@ -865,7 +985,7 @@ export class BrioPhysics {
     }
 
     /**
-     * `sphereCast3D` or `boxCast3D` for the shape in `query`, as `castShape2D`.
+     * `sphereCast3D`, `boxCast3D` or `capsuleCast3D` for the shape in `query`, as `castShape2D`.
      *
      * @internal
      */
@@ -896,7 +1016,7 @@ export class BrioPhysics {
     }
 
     /**
-     * `overlapSphere3D` or `overlapBox3D` for the shape in `query`, as `overlapShape2D`.
+     * `overlapSphere3D`, `overlapBox3D` or `overlapCapsule3D` for the shape in `query`, as `overlapShape2D`.
      *
      * @internal
      */
@@ -926,7 +1046,10 @@ export class BrioPhysics {
         caster.maxT = query.maxT;
     }
 
-    /** The overlap box of `#caster` into `#queryBoxScratch`: a sphere when it has a radius, else its box. */
+    /**
+     * The overlap shape of `#caster` into `#queryBoxScratch`: a box without a radius, a sphere, or a capsule along its half
+     * height.
+     */
     #queryFromCaster(): OverlapKind {
         const caster = this.#caster;
         const q = this.#queryBoxScratch;
@@ -937,7 +1060,8 @@ export class BrioPhysics {
         q.maxY = caster.cy + caster.hy;
         q.maxZ = caster.cz + caster.hz;
         q.radius = caster.radius;
-        return caster.radius > 0 ? OverlapKind.Sphere : OverlapKind.Box;
+        if (caster.radius <= 0) return OverlapKind.Box;
+        return caster.hy > 0 ? OverlapKind.Capsule : OverlapKind.Sphere;
     }
 
     // #endregion
@@ -1191,17 +1315,21 @@ export class BrioPhysics {
             const object = list[i];
             const collision = object.collision;
             if (!accepts(collision, object, options)) continue;
-            const box = this.#box3D(object, collision);
             ray.maxT = first ? best : maxDistance;
             let hit: boolean;
-            if (box.radius >= 0) {
-                ray.cx = box.minX + box.radius;
-                ray.cy = box.minY + box.radius;
-                ray.cz = box.minZ + box.radius;
-                ray.r = box.radius;
-                hit = raySphere(ray, r);
+            if (isShaped(collision)) {
+                hit = this.#rayShape(object, collision);
             } else {
-                hit = rayBox(ray, box, r);
+                const box = this.#box3D(object, collision);
+                if (box.radius >= 0) {
+                    ray.cx = box.minX + box.radius;
+                    ray.cy = box.minY + box.radius;
+                    ray.cz = box.minZ + box.radius;
+                    ray.r = box.radius;
+                    hit = raySphere(ray, r);
+                } else {
+                    hit = rayBox(ray, box, r);
+                }
             }
             if (!hit) continue;
             if (first && found > 0 && r.t >= best) continue;
@@ -1220,6 +1348,30 @@ export class BrioPhysics {
         }
         this.#release();
         return found;
+    }
+
+    /** `RAY` against a collider that is not an upright box or sphere, into `#ray`. */
+    #rayShape(object: BrioObject3D, collision: Collision3DType): boolean {
+        const ray = RAY;
+        resetShape();
+        SHAPE_A[0] = ray.ox;
+        SHAPE_A[1] = ray.oy;
+        SHAPE_A[2] = ray.oz;
+        useTravel(ray);
+        TRAVEL[3] = ray.maxT;
+        if (!rayCollider(object, collision)) return false;
+        readContact(this.#ray, this.#point);
+        return true;
+    }
+
+    /** `#caster` against a collider when either is not an upright box or sphere, into `#ray` and `#point`. */
+    #castShape(object: BrioObject3D, collision: Collision3DType): boolean {
+        const caster = this.#caster;
+        useTravel(caster);
+        TRAVEL[3] = caster.maxT;
+        if (!castCollider(object, collision)) return false;
+        readContact(this.#ray, this.#point);
+        return true;
     }
 
     #overlap2D(
@@ -1276,7 +1428,14 @@ export class BrioPhysics {
             const object = list[i];
             const collision = object.collision;
             if (!accepts(collision, object, options)) continue;
-            if (overlaps(kind, q, this.#box3D(object, collision))) out[n++] = object;
+            let hit: boolean;
+            if (isShaped(collision)) {
+                useQueryShape(kind, q);
+                hit = touchesCollider(object, collision);
+            } else {
+                hit = overlaps(kind, q, this.#box3D(object, collision));
+            }
+            if (hit) out[n++] = object;
         }
         this.#release();
         return n;
@@ -1315,10 +1474,14 @@ export class BrioPhysics {
         return found ? out : null;
     }
 
-    /** Shared 3D shape cast: a sphere (`hx = hy = hz = 0`) or a box of half extents `hx`, `hy`, `hz`. */
+    /**
+     * Shared 3D shape cast: a sphere (`hx = hy = hz = 0`), a box of half extents `hx`, `hy`, `hz`, or a capsule (both).
+     * With `shaped`, the caller has put the moving shape into `SHAPE_A` already.
+     */
     #cast3D(
         options: BrioQueryOptions<BrioObject3D> | undefined,
         out: BrioRaycastHit3D,
+        shaped: boolean = false,
     ): BrioRaycastHit3D | null {
         const caster = this.#caster;
         const len = Math.hypot(caster.dx, caster.dy, caster.dz);
@@ -1329,13 +1492,21 @@ export class BrioPhysics {
         const count = this.#collect3D();
         const list = this.#list3D;
         const r = this.#ray;
+        // The short code below knows moving spheres and boxes only
+        const long = shaped || (caster.radius > 0 && caster.hy > 0);
         let found = false;
         for (let i = 0; i < count; i++) {
             const object = list[i];
             const collision = object.collision;
             if (!accepts(collision, object, options)) continue;
-            this.#box3D(object, collision);
-            if (!this.#sweep()) continue;
+            if (long || isShaped(collision)) {
+                if (!shaped) useCaster(caster);
+                shaped = true;
+                if (!this.#castShape(object, collision)) continue;
+            } else {
+                this.#box3D(object, collision);
+                if (!this.#sweep()) continue;
+            }
             if (found && r.t >= caster.maxT) continue;
             caster.maxT = r.t;
             found = true;

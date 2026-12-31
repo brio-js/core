@@ -10,7 +10,7 @@ The policy is in [ADR 0007](./docs/adr/0007-third-party-code-policy.md).
 
 ## three.js
 
-Source: <https://github.com/mrdoob/three.js> at commit `fa01dd6`.
+Source: <https://github.com/mrdoob/three.js> at commit `fa01dd6`, or at the release that the header names.
 
 ```text
 The MIT License

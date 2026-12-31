@@ -47,6 +47,26 @@ export interface BrioMaterialOptions {
     roughness?: number;
     /** Metalness of `"standard"` shading in `[0, 1]`: `1` tints reflections with `color` (defaults to `0`). */
     metalness?: number;
+    /**
+     * How the alpha of the texture is used (defaults to `"mask"` with an `alphaCutoff`, `"opaque"` without). `"mask"`
+     * without an `alphaCutoff` cuts at `0.5`.
+     */
+    alphaMode?: MaterialAlphaMode;
+    /**
+     * Texture with the relief of the surface: tangent-space normals, green up as in glTF and OpenGL. Read by every
+     * `shading` that takes light. It needs UVs, and no tangents.
+     */
+    normalMap?: BrioTexture;
+    /** Strength of `normalMap` (defaults to `1`). */
+    normalScale?: number;
+    /** Texture that multiplies `roughness` (green) and `metalness` (blue) of `"standard"` shading, as in glTF. */
+    metallicRoughnessMap?: BrioTexture;
+    /** Texture whose red channel darkens the ambient light in the folds of the surface. */
+    occlusionMap?: BrioTexture;
+    /** Strength of `occlusionMap` in `[0, 1]` (defaults to `1`). */
+    occlusionStrength?: number;
+    /** Texture that multiplies `emissive`, which is white by default when this is set. */
+    emissiveMap?: BrioTexture;
     /** Light emitted by the surface, added after lighting (defaults to `"#000000"`, none). */
     emissive?: CSSColor;
     /** Multiplier of `emissive` (defaults to `1`); values above `1` glow brighter with tone mapping. */
@@ -58,10 +78,17 @@ export interface BrioMaterialOptions {
 }
 
 /**
+ * How a material uses the alpha of its color and texture: `"opaque"` ignores it for what is behind, `"mask"` cuts the
+ * pixels below `alphaCutoff`, and `"blend"` mixes each pixel with what is behind.
+ */
+export type MaterialAlphaMode = "opaque" | "mask" | "blend";
+
+/**
  * Defines the surface appearance (`BrioMaterial`) of a 3D `BrioMesh`, specifying base `color`,
  * `shading` mode (`"unlit"`, `"flat"`, `"lambert"`, `"standard"` with `roughness` and `metalness`), `opacity`,
  * `wireframe`, optional `texture`, face culling (`doubleSided`), alpha testing (`alphaCutoff`), `emissive` light,
- * and optional custom shader hooks (`shader` and `parameters`).
+ * and optional custom shader hooks (`shader` and `parameters`). `normalMap`, `metallicRoughnessMap`, `occlusionMap` and
+ * `emissiveMap` add detail on the GPU backends; `Canvas2DBackend` ignores every texture.
  *
  * @example
  * ```ts
@@ -100,6 +127,22 @@ export class BrioMaterial {
      * @default false
      */
     public doubleSided: boolean;
+    /** Relief of the surface (tangent-space normals, green up), or `undefined` for none. */
+    public normalMap?: BrioTexture;
+    /**
+     * Strength of `normalMap`; a negative value turns the relief inside out.
+     *
+     * @default 1
+     */
+    public normalScale: number;
+    /** Multiplies `roughness` (green) and `metalness` (blue) of `"standard"` shading, or `undefined` for none. */
+    public metallicRoughnessMap?: BrioTexture;
+    /** Darkens the ambient light with its red channel, or `undefined` for none. */
+    public occlusionMap?: BrioTexture;
+    /** Multiplies `emissive` (sRGB-encoded), or `undefined` for none. */
+    public emissiveMap?: BrioTexture;
+    #occlusionStrength: number = 0;
+    #blends: boolean = false;
     #opacity: number = 0;
     #alphaCutoff: number = 0;
     #roughness: number = 0;
@@ -133,7 +176,14 @@ export class BrioMaterial {
         this.#alphaCutoff = clamp(options.alphaCutoff ?? 0, 0, 1);
         this.#roughness = clamp(options.roughness ?? 0.5, 0, 1);
         this.#metalness = clamp(options.metalness ?? 0, 0, 1);
-        this.emissive = options.emissive ?? "#000000";
+        this.normalMap = options.normalMap;
+        this.normalScale = options.normalScale ?? 1;
+        this.metallicRoughnessMap = options.metallicRoughnessMap;
+        this.occlusionMap = options.occlusionMap;
+        this.#occlusionStrength = clamp(options.occlusionStrength ?? 1, 0, 1);
+        this.emissiveMap = options.emissiveMap;
+        if (options.alphaMode) this.alphaMode = options.alphaMode;
+        this.emissive = options.emissive ?? (options.emissiveMap ? "#ffffff" : "#000000");
         this.emissiveIntensity = Math.max(0, options.emissiveIntensity ?? 1);
         this.shader = options.shader;
         this.parameters = { ...options.parameters };
@@ -197,5 +247,48 @@ export class BrioMaterial {
     }
     public set alphaCutoff(value: number) {
         this.#alphaCutoff = clamp(value, 0, 1);
+    }
+
+    /**
+     * How the alpha of the color and the texture is used. `"mask"` is a material with an `alphaCutoff`, so setting it sets
+     * `0.5` when there is none, and `"opaque"` clears it.
+     */
+    public get alphaMode(): MaterialAlphaMode {
+        if (this.#blends) return "blend";
+        return this.#alphaCutoff > 0 ? "mask" : "opaque";
+    }
+    public set alphaMode(mode: MaterialAlphaMode) {
+        this.#blends = mode === "blend";
+        if (mode === "opaque") this.#alphaCutoff = 0;
+        else if (mode === "mask" && this.#alphaCutoff === 0) this.#alphaCutoff = 0.5;
+    }
+
+    /** Strength of `occlusionMap`, clamped to `[0, 1]`. */
+    public get occlusionStrength(): number {
+        return this.#occlusionStrength;
+    }
+    public set occlusionStrength(value: number) {
+        this.#occlusionStrength = clamp(value, 0, 1);
+    }
+
+    /** Whether some map besides `texture` is set. @internal */
+    public get hasDetailMaps(): boolean {
+        return !!(
+            this.normalMap ??
+            this.metallicRoughnessMap ??
+            this.occlusionMap ??
+            this.emissiveMap
+        );
+    }
+
+    /** The textures of the material. @internal */
+    public get textures(): BrioTexture[] {
+        return [
+            this.texture,
+            this.normalMap,
+            this.metallicRoughnessMap,
+            this.occlusionMap,
+            this.emissiveMap,
+        ].filter((texture) => texture !== undefined);
     }
 }

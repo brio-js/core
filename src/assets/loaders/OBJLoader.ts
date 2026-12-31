@@ -1,3 +1,4 @@
+import type { AssetFetch } from "../assetFetch";
 import type { ParsedModelLight } from "./gltfLights";
 import type { BrioAnimationClip } from "../../animation/BrioAnimationClip";
 import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
@@ -9,6 +10,14 @@ import type { Quat, Vec3 } from "../../math/index";
 import { assertByteLimit, fetchLimited, getModelLoaderLimits } from "./limits";
 import { computeOBJFlatNormals, parseOBJGeometry } from "./objGeometry";
 
+/** Properties of a `BrioMaterial` that hold a texture. */
+export type MaterialTextureSlot =
+    | "texture"
+    | "normalMap"
+    | "metallicRoughnessMap"
+    | "occlusionMap"
+    | "emissiveMap";
+
 /**
  * Options configuring `OBJLoader` operations.
  */
@@ -17,6 +26,8 @@ export interface OBJLoaderOptions {
     mtlSource?: string;
     /** Model identifier prefix. */
     modelName?: string;
+    /** How `load()` fetches the files (defaults to `fetch()`). */
+    fetch?: AssetFetch;
 }
 
 /**
@@ -98,6 +109,8 @@ export interface ParsedModelNode {
 export interface PendingTexture {
     /** Material that receives the decoded texture. */
     material: BrioMaterial;
+    /** Property of the material that receives it (defaults to `"texture"`). */
+    slot?: MaterialTextureSlot;
     /** Cache key shared by every material referencing the same image (decoded once). */
     key: string;
     /** Encoded bytes for embedded images (GLB `bufferView` or `data:` URI). */
@@ -291,7 +304,7 @@ export class OBJLoader {
         options: OBJLoaderOptions = {},
     ): Promise<ParsedModelData> {
         const decoder = new TextDecoder("utf-8");
-        const objText = decoder.decode(await fetchLimited(url, "OBJ asset"));
+        const objText = decoder.decode(await fetchLimited(url, "OBJ asset", options.fetch));
 
         let mtlText: string | undefined;
         if (options.mtlSource) {
@@ -299,7 +312,9 @@ export class OBJLoader {
                 mtlText = options.mtlSource;
             } else {
                 try {
-                    mtlText = decoder.decode(await fetchLimited(options.mtlSource, "MTL file"));
+                    mtlText = decoder.decode(
+                        await fetchLimited(options.mtlSource, "MTL file", options.fetch),
+                    );
                 } catch {
                     // Fall back to no MTL if fetch fails
                 }
@@ -312,7 +327,7 @@ export class OBJLoader {
                 const baseUrl = url.substring(0, url.lastIndexOf("/") + 1);
                 const mtlUrl = `${baseUrl}${mtlFilename}`;
                 try {
-                    mtlText = decoder.decode(await fetchLimited(mtlUrl, "MTL file"));
+                    mtlText = decoder.decode(await fetchLimited(mtlUrl, "MTL file", options.fetch));
                 } catch {
                     // Ignore missing companion MTL
                 }

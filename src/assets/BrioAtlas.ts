@@ -1,3 +1,4 @@
+import type { AssetFiles } from "./assetFetch";
 import { BrioSprite, SpriteSourceRect } from "./BrioSprite";
 import { BrioTexture, TextureRegistry } from "./BrioTexture";
 
@@ -217,8 +218,8 @@ export class BrioAtlas {
      * const bitmap = await atlas.mount();
      * ```
      */
-    public async mount(): Promise<ImageBitmap> {
-        await this.#texture.decode();
+    public async mount(files?: AssetFiles): Promise<ImageBitmap> {
+        await this.#texture.decode(files);
         const bitmap = this.#texture.bitmap;
         if (!bitmap) {
             throw new Error(

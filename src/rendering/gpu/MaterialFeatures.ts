@@ -16,8 +16,13 @@ export const FEATURE_SHADOW = 32;
 export const FEATURE_PREMULTIPLIED_MAP = 64;
 /** Vertices follow the joint matrices of a `SkinPalette` (vertex stage only). Bit 128 is free for a backend's own use. */
 export const FEATURE_SKINNED = 256;
+/**
+ * The material has a normal, metallic-roughness, occlusion or emissive map. One bit for the four, so a material adds one
+ * program and not one of fifteen: a missing map reads a white pixel.
+ */
+export const FEATURE_DETAIL_MAPS = 512;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 512;
+export const FEATURE_KEY_SPAN = 1024;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on

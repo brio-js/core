@@ -73,6 +73,8 @@ interface ContactState<T> {
     current: Set<T>;
     /** Frame number in which the object was last a candidate (removed objects receive no callbacks). */
     seenFrame: number;
+    /** Last frame it was held (`hold()`). */
+    heldFrame: number;
 }
 
 /** Candidate collider with its cached X extent for the sweep. */
@@ -118,12 +120,26 @@ export class CollisionEventSystem<T extends CollisionParticipant<T>> {
     readonly #queueOther: (T | undefined)[] = [];
     #queueLength: number = 0;
     #frame: number = 0;
+    /** Whether some object is held this frame, so the frames without any skip the extra visits. */
+    #holding: boolean = false;
 
     readonly #collectVisitor = (object: T): void => {
         this.#collectEvents(object);
     };
     readonly #rollVisitor = (object: T): void => {
         this.#roll(object);
+    };
+    /** Keeps the contacts of a visited object with held ones, which are not candidates and would look gone. */
+    readonly #keepHeldVisitor = (object: T): void => {
+        const state = this.#states.get(object);
+        if (!state || state.heldFrame === this.#frame) return;
+        this.#visitState = state;
+        state.previous.forEach(this.#keepVisitor);
+        this.#visitState = undefined;
+    };
+    readonly #keepVisitor = (other: T): void => {
+        if (this.#states.get(other)?.heldFrame === this.#frame)
+            this.#visitState?.current.add(other);
     };
     /** Object and state visited by `#currentVisitor` / `#previousVisitor` (fields, so no closure per object). */
     #visitSelf?: T;
@@ -165,6 +181,19 @@ export class CollisionEventSystem<T extends CollisionParticipant<T>> {
     public begin(): void {
         this.#frame++;
         this.#entryCount = 0;
+        this.#holding = false;
+    }
+
+    /**
+     * Leaves an object of a paused scene as it is: it gets no callbacks, and its contacts neither end nor start again.
+     *
+     * @param object Object that is not a candidate this frame
+     */
+    public hold(object: T): void {
+        const state = this.#states.get(object);
+        if (!state) return;
+        state.heldFrame = this.#frame;
+        this.#holding = true;
     }
 
     /**
@@ -227,6 +256,7 @@ export class CollisionEventSystem<T extends CollisionParticipant<T>> {
         }
 
         this.#queueLength = 0;
+        if (this.#holding) this.#tracked.forEach(this.#keepHeldVisitor);
         this.#tracked.forEach(this.#collectVisitor);
         this.#tracked.forEach(this.#rollVisitor);
 
@@ -296,7 +326,7 @@ export class CollisionEventSystem<T extends CollisionParticipant<T>> {
     #stateOf(object: T): ContactState<T> {
         let state = this.#states.get(object);
         if (!state) {
-            state = { previous: new Set(), current: new Set(), seenFrame: 0 };
+            state = { previous: new Set(), current: new Set(), seenFrame: 0, heldFrame: 0 };
             this.#states.set(object, state);
         }
         return state;
@@ -325,7 +355,7 @@ export class CollisionEventSystem<T extends CollisionParticipant<T>> {
 
     #roll(object: T): void {
         const state = this.#states.get(object);
-        if (!state) return;
+        if (!state || state.heldFrame === this.#frame) return;
         const previous = state.previous;
         previous.clear();
         state.previous = state.current;

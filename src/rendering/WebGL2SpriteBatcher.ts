@@ -10,6 +10,7 @@ import {
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
 } from "./gpu/SpritePacking";
+import { textureBytes, type GpuMemory } from "./gpu/GpuMemory";
 import { WebGL2CanvasShaders, type CanvasProgram } from "./WebGL2CanvasShaders";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
 
@@ -146,6 +147,7 @@ export class WebGL2SpriteBatcher {
         typeof FinalizationRegistry !== "undefined"
             ? new FinalizationRegistry<WebGLTexture>((texture) => {
                   if (!this.#owned.delete(texture)) return;
+                  this.#memory.remove("textures", texture);
                   this.#gl?.deleteTexture(texture);
               })
             : undefined;
@@ -174,9 +176,16 @@ export class WebGL2SpriteBatcher {
     #material: BrioMaterial | undefined;
     #program: CanvasProgram | undefined;
 
-    /** @param colorOf Resolves a CSS color to sRGB floats, for shader parameters */
-    public constructor(colorOf: (color: string) => Float32Array) {
+    /** Counts the textures for `RenderBackend.memory`. */
+    readonly #memory: GpuMemory;
+
+    /**
+     * @param colorOf Resolves a CSS color to sRGB floats, for shader parameters
+     * @param memory Counts the textures
+     */
+    public constructor(colorOf: (color: string) => Float32Array, memory: GpuMemory) {
         this.#colorOf = colorOf;
+        this.#memory = memory;
     }
 
     /** Draw calls issued since `begin()`. */
@@ -412,7 +421,21 @@ export class WebGL2SpriteBatcher {
         entry.stale = false;
         entry.run = this.#run;
         entry.version = version;
+        this.#memory.set("textures", entry.texture, textureBytes(width, height, false));
         return entry;
+    }
+
+    /** Deletes the texture of `image`; it is uploaded again if drawn later. */
+    public release(image: SpriteImage): void {
+        const entry = this.#textures.get(image);
+        if (!entry) return;
+        this.#textures.delete(image);
+        if (this.#lastImage === image) {
+            this.#lastImage = undefined;
+            this.#current = undefined;
+        }
+        if (this.#owned.delete(entry.texture)) this.#gl?.deleteTexture(entry.texture);
+        this.#memory.remove("textures", entry.texture);
     }
 
     /**
@@ -424,6 +447,11 @@ export class WebGL2SpriteBatcher {
         if (smooth && !entry.mipmaps) {
             gl.generateMipmap(gl.TEXTURE_2D);
             entry.mipmaps = true;
+            this.#memory.set(
+                "textures",
+                entry.texture,
+                textureBytes(entry.width, entry.height, true),
+            );
         }
         if (entry.filtered === smooth) return;
         entry.filtered = smooth;

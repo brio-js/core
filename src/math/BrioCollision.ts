@@ -3,6 +3,7 @@ import { BrioObject3D } from "../objects/BrioObject3D";
 import { Vec2 } from "./index";
 import type { Vec3 } from "./vec3";
 import { ScratchVec2 } from "./scratch";
+import { collidersTouch, CONTACT, isShaped, pushOut } from "./shapes3D";
 
 /**
  * Configuration object for attaching a rectangular AABB collider to a `BrioObject2D`.
@@ -366,7 +367,8 @@ export class BrioCollision {
     }
 
     /**
-     * Tests whether two 3D `BrioObject3D` instances with active 3D colliders (`"box"` or `"sphere"`) are intersecting.
+     * Tests whether two 3D `BrioObject3D` instances with active 3D colliders are intersecting. Two `"mesh"` colliders
+     * never do.
      * Supports Box vs Box, Sphere vs Sphere, and symmetric Sphere vs Box.
      *
      * @param one First 3D object
@@ -387,6 +389,7 @@ export class BrioCollision {
 
         const s1 = c1.shape;
         const s2 = c2.shape;
+        if (isShaped(c1) || isShaped(c2)) return collidersTouch(one, c1, two, c2);
 
         if (s1 === "sphere" && s2 === "sphere") {
             const r1 = c1.size.x * 0.5;
@@ -483,6 +486,11 @@ export class BrioCollision {
         const p1 = one.transform.position;
         const p2 = two.transform.position;
 
+        if (isShaped(c1) || isShaped(c2)) {
+            if (!pushOut(one, c1, two, c2)) return null;
+            const depth = CONTACT[0];
+            return vector3(out, CONTACT[1] * depth, CONTACT[2] * depth, CONTACT[3] * depth);
+        }
         if (c1.shape === "sphere" && c2.shape === "sphere") {
             const r1 = c1.size.x * 0.5;
             const r2 = c2.size.x * 0.5;

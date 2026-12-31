@@ -7,6 +7,7 @@ import {
     type BrioRenderTarget,
     type RenderTargetColorFormat,
 } from "../BrioRenderTarget";
+import { geometryBytes, GpuMemory, textureBytes } from "../gpu/GpuMemory";
 import { wireframeIndices } from "../gpu/InstancePacking";
 import { INSTANCE_FLOATS, type SubmittedInstances } from "../gpu/RenderSubmission";
 import { MIPMAP_WGSL } from "./WebGPUShaders";
@@ -48,6 +49,13 @@ export interface GpuImage {
     groupBuffer: GPUBuffer | undefined;
 }
 
+/** The images of a material with detail maps, in the order of their bindings, and their bind group. @internal */
+export interface GpuDetailImages {
+    readonly images: GpuImage[];
+    group: GPUBindGroup | undefined;
+    groupBuffer: GPUBuffer | undefined;
+}
+
 /** GPU copy of the instances of a `BrioInstancedMesh`. @internal */
 export interface GpuInstances {
     data: GPUBuffer;
@@ -74,8 +82,12 @@ export class WebGPUResources {
     /** A 1x1 white image, for materials without a texture. */
     public readonly white: GpuImage;
     readonly #device: GPUDevice;
+    /** What is on the GPU, for `RenderBackend.memory`. */
+    public readonly memory = new GpuMemory();
     readonly #geometries = new WeakMap<BrioMesh, GpuGeometry>();
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
+    /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
+    readonly #linearTextures = new WeakMap<BrioTexture, GpuImage>();
     readonly #instances = new WeakMap<SubmittedInstances, GpuInstances>();
     readonly #targets = new WeakMap<BrioRenderTarget, GpuTarget>();
     /** Textures and render target versions that the device cannot hold, reported once. */
@@ -161,6 +173,7 @@ export class WebGPUResources {
             wireCount: 0,
         };
         this.#geometries.set(mesh, geometry);
+        this.memory.set("geometries", geometry, geometryBytes(mesh));
         return geometry;
     }
 
@@ -170,6 +183,7 @@ export class WebGPUResources {
         const lines = wireframeIndices(mesh.indices);
         geometry.wire = this.#buffer(lines, GPUBufferUsage.INDEX);
         geometry.wireCount = lines.length;
+        this.memory.set("geometries", geometry, geometryBytes(mesh) + lines.byteLength);
     }
 
     #buffer(data: Float32Array | Uint16Array | Uint32Array, usage: GPUBufferUsageFlags): GPUBuffer {
@@ -221,9 +235,13 @@ export class WebGPUResources {
         });
     }
 
-    /** The image of `texture`, uploaded once as sRGB with mipmaps; `undefined` while it cannot be sampled. */
-    public image(texture: BrioTexture): GpuImage | undefined {
-        const cached = this.#textures.get(texture);
+    /**
+     * The image of `texture`, uploaded once with mipmaps, as sRGB or, when `linear`, as plain numbers; `undefined` while it
+     * cannot be sampled.
+     */
+    public image(texture: BrioTexture, linear: boolean = false): GpuImage | undefined {
+        const copies = linear ? this.#linearTextures : this.#textures;
+        const cached = copies.get(texture);
         if (cached) return cached;
         const attachment = renderTargetAttachment(texture);
         if (attachment) return this.target(attachment.target)?.colors[attachment.index];
@@ -247,7 +265,8 @@ export class WebGPUResources {
         }
         // "nearest" textures (pixel art) keep a single level: mipmaps would blur them when minified
         const smooth = texture.filter !== "nearest";
-        const copy = this.upload(source, width, height, "rgba8unorm-srgb", smooth, false);
+        const format = linear ? "rgba8unorm" : "rgba8unorm-srgb";
+        const copy = this.upload(source, width, height, format, smooth, false);
         const image = this.#imageOf(
             copy,
             this.sampler(
@@ -257,7 +276,8 @@ export class WebGPUResources {
                 smooth,
             ),
         );
-        this.#textures.set(texture, image);
+        copies.set(texture, image);
+        this.memory.set("textures", copy, textureBytes(width, height, smooth));
         return image;
     }
 
@@ -392,6 +412,15 @@ export class WebGPUResources {
             ? this.#device.createTexture({ size: [width, height], format: DEPTH_FORMAT, usage })
             : undefined;
         const copy = { version, colors, depth, depthView: depth?.createView() };
+        colors.forEach((image, i) => {
+            const pixelBytes = target.colors[i] === "rgba16f" ? 8 : 4;
+            this.memory.set(
+                "textures",
+                image.texture,
+                textureBytes(width, height, false, pixelBytes),
+            );
+        });
+        if (depth) this.memory.set("textures", depth, textureBytes(width, height, false));
         this.#targets.set(target, copy);
         return copy;
     }
@@ -401,8 +430,8 @@ export class WebGPUResources {
         // Duck-typed, so resources from another copy of the module are still recognized: only meshes have indices
         if (isRenderTarget(resource)) {
             const target = this.#targets.get(resource);
-            for (const image of target?.colors ?? []) image.texture.destroy();
-            target?.depth?.destroy();
+            for (const image of target?.colors ?? []) this.#destroy(image.texture);
+            if (target?.depth) this.#destroy(target.depth);
             this.#targets.delete(resource);
         } else if ("mirroredStart" in resource) {
             const copy = this.#instances.get(resource);
@@ -418,10 +447,19 @@ export class WebGPUResources {
             geometry?.weights?.destroy();
             geometry?.index.destroy();
             geometry?.wire?.destroy();
+            if (geometry) this.memory.remove("geometries", geometry);
             this.#geometries.delete(resource);
         } else {
-            this.#textures.get(resource)?.texture.destroy();
-            this.#textures.delete(resource);
+            for (const copies of [this.#textures, this.#linearTextures]) {
+                const image = copies.get(resource);
+                if (image) this.#destroy(image.texture);
+                copies.delete(resource);
+            }
         }
+    }
+
+    #destroy(texture: GPUTexture): void {
+        texture.destroy();
+        this.memory.remove("textures", texture);
     }
 }

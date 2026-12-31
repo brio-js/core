@@ -1,3 +1,5 @@
+import { BROWSER_FILES, placeholderImage, type AssetFiles } from "./assetFetch";
+
 /** Texel sampling of a `BrioTexture` on GPU backends: smooth (`"linear"`, mipmapped) or blocky (`"nearest"`). */
 export type TextureFilter = "linear" | "nearest";
 
@@ -34,6 +36,14 @@ export class BrioTexture {
     readonly #element: HTMLImageElement;
     #bitmap?: ImageBitmap;
     #decoded: boolean = false;
+    /** Whether the last load failed. */
+    #failed: boolean = false;
+    #imageLoad?: Promise<void>;
+    /** Size of the placeholder shown, `0` for none. */
+    #placeholderWidth: number = 0;
+    #placeholderHeight: number = 0;
+    /** URL the element loads. */
+    #requested: string;
 
     /**
      * Creates a new `BrioTexture` for `src`.
@@ -45,6 +55,7 @@ export class BrioTexture {
      */
     constructor(src: string, bitmap?: ImageBitmap | HTMLImageElement) {
         this.#src = src;
+        this.#requested = src;
         if (bitmap && isImageElement(bitmap)) {
             this.#element = bitmap;
             return;
@@ -112,22 +123,93 @@ export class BrioTexture {
     /**
      * Asynchronously decodes the image and creates an `ImageBitmap` when supported by the runtime.
      *
+     * @param files How the image is read; `game.preload()` passes its own
      * @returns Promise resolving to this `BrioTexture`
      * @example
      * ```ts
      * await texture.decode();
      * ```
      */
-    public async decode(): Promise<this> {
+    public async decode(files: AssetFiles = BROWSER_FILES): Promise<this> {
         if (this.#decoded) return this;
+        this.#point(files);
         if (typeof this.#element.decode === "function") {
-            await this.#element.decode();
+            try {
+                await this.#element.decode();
+            } catch (error) {
+                this.#failed = true;
+                throw error;
+            }
         }
         if (typeof createImageBitmap === "function") {
             this.#bitmap = await createImageBitmap(this.#element);
         }
         this.#decoded = true;
         return this;
+    }
+
+    /**
+     * Loads the image and waits for it, without making an `ImageBitmap` (the 2D canvas draws the element).
+     *
+     * @internal Used by `game.preload()`.
+     * @param files How the image is read
+     * @throws {Error} When the image cannot be loaded
+     */
+    public loadImage(files: AssetFiles = BROWSER_FILES): Promise<void> {
+        // Sprites of one image load together: one request, and one failure for all of them
+        this.#imageLoad ??= this.#loadImage(files).finally(() => {
+            this.#imageLoad = undefined;
+        });
+        return this.#imageLoad;
+    }
+
+    async #loadImage(files: AssetFiles): Promise<void> {
+        this.#point(files);
+        try {
+            await imageLoaded(this.#element);
+        } catch (error) {
+            this.#failed = true;
+            throw error;
+        }
+    }
+
+    /** Makes the element load what `files` says, and load again after a failure. */
+    #point(files: AssetFiles): void {
+        const url = files.resolve(this.#src);
+        // The constructor started loading the plain URL. An element that failed stays so until its src is set again
+        if (url !== this.#requested || this.#failed) this.#element.src = url;
+        this.#requested = url;
+        this.#failed = false;
+        this.#placeholderWidth = 0;
+        this.#placeholderHeight = 0;
+    }
+
+    /**
+     * Shows a pattern of magenta squares, for an image that failed to load.
+     *
+     * @internal Used by `game.preload()`.
+     * @param width Width in pixels
+     * @param height Height in pixels
+     * @param decode Whether to make an `ImageBitmap` of it, as `decode()` does
+     */
+    public async usePlaceholder(
+        width: number,
+        height: number,
+        decode: boolean = false,
+    ): Promise<void> {
+        // `#failed` stays, so a later load tries the real image again
+        if (width > this.#placeholderWidth || height > this.#placeholderHeight) {
+            this.#placeholderWidth = Math.max(width, this.#placeholderWidth);
+            this.#placeholderHeight = Math.max(height, this.#placeholderHeight);
+            this.dispose();
+            this.#element.src = placeholderImage(this.#placeholderWidth, this.#placeholderHeight);
+        }
+        await imageLoaded(this.#element);
+        if (!decode) return;
+        if (typeof createImageBitmap === "function") {
+            this.#bitmap = await createImageBitmap(this.#element);
+        }
+        this.#decoded = true;
     }
 
     /**
@@ -143,6 +225,33 @@ export class BrioTexture {
     }
 }
 
+/** Stands for `WeakRef` where it does not exist. */
+interface StrongRef {
+    deref(): BrioTexture | undefined;
+}
+
+/** Waits until `element` has its pixels. */
+function imageLoaded(element: HTMLImageElement): Promise<void> {
+    // Data URLs and cached images may already be decoded
+    if (element.complete && element.naturalWidth > 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const settle = (loaded: boolean): void => {
+            element.removeEventListener("load", onLoad);
+            element.removeEventListener("error", onError);
+            if (loaded) resolve();
+            else reject(new Error(`Failed to load the image '${element.src}'.`));
+        };
+        const onLoad = (): void => settle(true);
+        const onError = (): void => settle(false);
+        element.addEventListener("load", onLoad);
+        element.addEventListener("error", onError);
+        // An image that failed before this call fires no event again; decode() tells
+        element.decode?.().catch(() => {
+            if (element.complete && element.naturalWidth === 0) settle(false);
+        });
+    });
+}
+
 /**
  * Flyweight registry (`TextureRegistry`) ensuring each unique image URI is loaded and decoded at most once in memory.
  *
@@ -154,7 +263,14 @@ export class BrioTexture {
  * ```
  */
 export class TextureRegistry {
-    static readonly #cache = new Map<string, BrioTexture>();
+    /** Weak where the runtime allows it: an image nobody holds any more is not kept for its URL. */
+    static readonly #cache = new Map<string, WeakRef<BrioTexture> | StrongRef>();
+    static readonly #finalizer =
+        typeof FinalizationRegistry !== "undefined"
+            ? new FinalizationRegistry<string>((src) => {
+                  if (!TextureRegistry.#cache.get(src)?.deref()) TextureRegistry.#cache.delete(src);
+              })
+            : undefined;
 
     /**
      * Returns the shared `BrioTexture` instance for `src`, creating and caching it if not yet registered.
@@ -163,10 +279,16 @@ export class TextureRegistry {
      * @returns Shared `BrioTexture` instance
      */
     public static acquire(src: string): BrioTexture {
-        let tex = this.#cache.get(src);
+        let tex = this.#cache.get(src)?.deref();
         if (!tex) {
             tex = new BrioTexture(src);
-            this.#cache.set(src, tex);
+            if (typeof WeakRef === "undefined") {
+                const kept = tex;
+                this.#cache.set(src, { deref: () => kept });
+            } else {
+                this.#cache.set(src, new WeakRef(tex));
+                this.#finalizer?.register(tex, src);
+            }
         }
         return tex;
     }
@@ -178,16 +300,23 @@ export class TextureRegistry {
      * @returns `true` if cached
      */
     public static has(src: string): boolean {
-        return this.#cache.has(src);
+        return this.#cache.get(src)?.deref() !== undefined;
+    }
+
+    /**
+     * Forgets the texture of `src`, so the next `acquire()` loads the image again. Holders of the old one keep it.
+     *
+     * @param texture Texture to forget
+     */
+    public static release(texture: BrioTexture): void {
+        if (this.#cache.get(texture.src)?.deref() === texture) this.#cache.delete(texture.src);
     }
 
     /**
      * Disposes and removes all cached textures from the registry.
      */
     public static clear(): void {
-        for (const tex of this.#cache.values()) {
-            tex.dispose();
-        }
+        for (const ref of this.#cache.values()) ref.deref()?.dispose();
         this.#cache.clear();
     }
 }

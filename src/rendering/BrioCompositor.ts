@@ -30,9 +30,12 @@ import {
     SHADOW_CAST,
     SHADOW_RECEIVE,
     type SpriteDraw,
+    type SpriteImage,
+    type UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
 import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
+import { clampRenderScale } from "./gpu/SceneSize";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 import {
     buildLightingEnvironment,
@@ -64,6 +67,11 @@ const NO_VIEW_PROJECTION: Mat4 = new Float32Array(16);
  * a `BrioGame` or of its active `BrioScene`, plus the `ECSWorld` whose dirty flags drive `"static"` layer caching.
  */
 export interface CompositorSource {
+    /**
+     * Source this one is drawn as a part of: its layers go through that one's 2D cameras, and its 3D objects into that
+     * one's passes, with the lights of both. That source is drawn too.
+     */
+    readonly host?: CompositorSource;
     /** `ECSWorld` the source objects are bound to. */
     readonly world: ECSWorld;
     /** Layers of the source (sorted by `order` by the compositor). */
@@ -80,6 +88,8 @@ export interface CompositorSource {
     readonly sectors?: BrioSectors;
 }
 
+const NO_CAMERAS: readonly BrioCamera3D[] = [];
+
 /** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
 interface FlatSprite {
     sprite: BrioSprite | undefined;
@@ -94,6 +104,11 @@ function compareFlatDepth(a: FlatSprite, b: FlatSprite): number {
     return a.depth > b.depth ? -1 : 1;
 }
 
+/** Whether `camera` draws in the passes of `order` on the canvas or, with `targets`, in those of the render targets. */
+function isDrawn(camera: BrioCamera3D, order: number | undefined, targets: boolean): boolean {
+    return camera.renderTarget ? targets : !targets && camera.layerOrder === order;
+}
+
 /** Lowest `layerOrder` of the cameras above `previous`, or `undefined` when only cameras without one are left. */
 function nextLayerOrder(
     cameras: readonly BrioCamera3D[],
@@ -102,7 +117,12 @@ function nextLayerOrder(
     let next: number | undefined;
     for (let i = 0; i < cameras.length; i++) {
         const order = cameras[i].layerOrder;
-        if (order === undefined || (previous !== undefined && order <= previous)) continue;
+        if (
+            cameras[i].renderTarget ||
+            order === undefined ||
+            (previous !== undefined && order <= previous)
+        )
+            continue;
         if (next === undefined || order < next) next = order;
     }
     return next;
@@ -187,6 +207,10 @@ export interface CompositorStats {
     composites: number;
     /** Raster planes (`BrioRasterPlane`) drawn in the last frame, on the GPU or the 2D canvas. */
     rasterPlanes: number;
+    /** Lowest render scale of the 3D passes of the last frame (`1` for full resolution). */
+    renderScale3D: number;
+    /** What the renderers held on the GPU at the end of the last frame (zeros on the 2D canvas). */
+    readonly memory: { geometries: number; textures: number; bytes: number };
 }
 
 /**
@@ -290,11 +314,14 @@ function hasMaterial(objects: readonly BrioObject2D[]): boolean {
 
 /**
  * Whether any of `objects` cannot be kept in a picture of the layer: it changes on its own in every frame (particles),
- * or it adds its light to the layers below, which the picture does not have.
+ * it adds its light to the layers below, which the picture does not have, or its palette may change at any time.
  */
 function hasLive(objects: readonly BrioObject2D[]): boolean {
     for (let i = 0; i < objects.length; i++) {
-        if (objects[i].blendMode === "additive" || objects[i].selfDrawn) return true;
+        const object = objects[i];
+        if (object.blendMode === "additive" || object.palette || object.selfDrawn?.isLive) {
+            return true;
+        }
     }
     return false;
 }
@@ -351,6 +378,10 @@ export class BrioCompositor {
     readonly #viewLights = new ViewLights();
     /** Lights of the source being drawn, when some belong to objects. */
     readonly #sceneLights: BrioLight[] = [];
+    /** Whether a source that `#collectLights()` read had any light, hidden ones too. */
+    #litSource: boolean = false;
+    /** Sources drawn as parts of the current one. */
+    readonly #guests: CompositorSource[] = [];
     /** Whether `#setViewLights()` has reported lights left out. */
     #warnedLights: boolean = false;
     readonly #staticCaches = new WeakMap<BrioLayer, Map<BrioCamera2D, StaticLayerCache>>();
@@ -376,7 +407,9 @@ export class BrioCompositor {
         gpuSprites2D: 0,
         spriteRuns2D: 0,
         rasterPlanes: 0,
+        renderScale3D: 1,
         composites: 0,
+        memory: { geometries: 0, textures: 0, bytes: 0 },
     };
     /** Material drawn in place of every 3D material by the `wireframe3D` debug view. */
     #wireframeMaterial: BrioMaterial | undefined;
@@ -406,6 +439,13 @@ export class BrioCompositor {
     public lodEnabled: boolean = true;
     /** Factor on the size of objects in level selection. */
     public lodBias: number = 1;
+    /** Resolution of every 3D pass, multiplied by `BrioCamera3D.renderScale`; set by `BrioGame`. */
+    public renderScale: number = 1;
+    /** How passes at a lower resolution are enlarged, unless the camera says otherwise. */
+    public upscale: UpscaleFilter = "linear";
+    /** Whether `#renderScaleOf()` has reported a backend without render scale. */
+    #warnedScale: boolean = false;
+    #warnedTarget: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
     #hasLayerLimits: boolean = false;
@@ -571,6 +611,16 @@ export class BrioCompositor {
         );
     }
 
+    /**
+     * Frees the GPU copy of the image of 2D sprites.
+     *
+     * @internal
+     * @param image Image nothing loaded shows any more
+     */
+    public releaseImage(image: SpriteImage): void {
+        this.#backend2D?.releaseImage?.(image);
+    }
+
     /** Whether sprites draw through the GPU 2D renderer (`configure2D()` got a backend with `sprites2D`). */
     public get gpuSprites(): boolean {
         return this.#backend2D !== undefined;
@@ -618,6 +668,7 @@ export class BrioCompositor {
         stats.gpuSprites2D = 0;
         stats.spriteRuns2D = 0;
         stats.rasterPlanes = 0;
+        stats.renderScale3D = 1;
         stats.composites = 0;
         this.#spritesRefused = false;
         this.#debug = debug;
@@ -635,6 +686,7 @@ export class BrioCompositor {
             if (!done) this.#abandonFrame(ctx);
             this.#present();
         }
+        this.#readMemory();
 
         for (let s = 0; s < sources.length; s++) {
             const layers = sources[s].layers.list;
@@ -643,6 +695,16 @@ export class BrioCompositor {
             }
             sources[s].world.clearAllDirty();
         }
+    }
+
+    #readMemory(): void {
+        const total = this.#stats.memory;
+        const in3D = this.#backend3D?.memory;
+        // One backend usually draws both
+        const in2D = this.#backend2D === this.#backend3D ? undefined : this.#backend2D?.memory;
+        total.geometries = (in3D?.geometries ?? 0) + (in2D?.geometries ?? 0);
+        total.textures = (in3D?.textures ?? 0) + (in2D?.textures ?? 0);
+        total.bytes = (in3D?.bytes ?? 0) + (in2D?.bytes ?? 0);
     }
 
     /** Draws every source back to front, then the `ui` layers of all of them. */
@@ -654,17 +716,23 @@ export class BrioCompositor {
         sources: readonly CompositorSource[],
         debug: CompositorDebugOptions,
     ): void {
+        // First of all, so every pass on the canvas finds the images of this frame
+        for (let s = 0; s < sources.length; s++) this.#renderTargets(ctx, sources[s], sources);
+
         for (let s = 0; s < sources.length; s++) {
             const source = sources[s];
             const layers = source.layers.sortIfNeeded(compareLayerOrder);
-            const cameras =
-                source.cameras2D.length > 0 ? source.cameras2D : this.#defaultCameraList;
+            const cameras2D = (source.host ?? source).cameras2D;
+            const cameras = cameras2D.length > 0 ? cameras2D : this.#defaultCameraList;
+            // Drawn in the passes of its host
+            const cameras3D = source.host ? NO_CAMERAS : source.cameras3D;
+            this.#findGuests(source, sources);
 
             // 3D cameras with a `layerOrder` split the layers into groups; usually there is one group
             let from = 0;
             let order: number | undefined;
             do {
-                order = nextLayerOrder(source.cameras3D, order);
+                order = nextLayerOrder(cameras3D, order);
                 let to = from;
                 while (to < layers.length && (order === undefined || layers[to].order <= order)) {
                     to++;
@@ -684,8 +752,10 @@ export class BrioCompositor {
                         order === undefined ? debug : undefined,
                     );
                 }
-                if (source.cameras3D.length > 0) this.#endSpriteRun();
-                this.#render3DPasses(ctx, source, width, height, order);
+                if (cameras3D.length > 0) {
+                    this.#endSpriteRun();
+                    this.#render3DPasses(ctx, source, width, height, order);
+                }
                 from = to;
             } while (order !== undefined);
         }
@@ -709,6 +779,39 @@ export class BrioCompositor {
                     false,
                 );
             }
+        }
+    }
+
+    /** Draws the cameras of `source` that have a render target. */
+    #renderTargets(
+        ctx: Context2D,
+        source: CompositorSource,
+        sources: readonly CompositorSource[],
+    ): void {
+        const cameras = source.host ? NO_CAMERAS : source.cameras3D;
+        let any = false;
+        for (let c = 0; c < cameras.length; c++) if (cameras[c].renderTarget) any = true;
+        const backend = this.#backend3D;
+        if (!any || !backend) return;
+        if (!backend.capabilities.textures) {
+            if (this.#warnedTarget) return;
+            this.#warnedTarget = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: the '${backend.backendType}' backend draws no cameras with a renderTarget; they need WebGPU or WebGL2.`,
+            );
+            return;
+        }
+        this.#findGuests(source, sources);
+        this.#render3DPasses(ctx, source, 0, 0, undefined, true);
+    }
+
+    /** Collects into `#guests` the sources drawn as parts of `source`. */
+    #findGuests(source: CompositorSource, sources: readonly CompositorSource[]): void {
+        const guests = this.#guests;
+        guests.length = 0;
+        for (let s = 0; s < sources.length; s++) {
+            if (sources[s].host === source) guests.push(sources[s]);
         }
     }
 
@@ -783,7 +886,7 @@ export class BrioCompositor {
                 this.#applyLayerView(
                     ctx,
                     camera,
-                    resolveLayerView(this.#view, camera, layer, vw, vh, gameScale),
+                    this.#resolveView(camera, layer, vx, vy, vw, vh, gameScale),
                     vw,
                     vh,
                     gameScale,
@@ -820,7 +923,7 @@ export class BrioCompositor {
         gameScale: number,
         cull: boolean,
     ): void {
-        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        const view = this.#resolveView(camera, layer, vx, vy, vw, vh, gameScale);
         const ratio = this.#pixelRatio;
         const sprites = this.#sprites;
         sprites.layerFilter = layer.filter;
@@ -857,6 +960,53 @@ export class BrioCompositor {
             ctx.restore();
         }
         sprites.layerFilter = undefined;
+    }
+
+    /**
+     * `resolveLayerView()` for a pass, moved by less than a canvas pixel when the camera snaps to them. Also tells the
+     * sprite renderer how fine the grid is that objects snap to.
+     */
+    #resolveView(
+        camera: BrioCamera2D,
+        layer: BrioLayer | undefined,
+        vx: number,
+        vy: number,
+        vw: number,
+        vh: number,
+        gameScale: number,
+    ): LayerView {
+        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        const sprites = this.#sprites;
+        const snap = camera.pixelSnap && camera.rotation === 0;
+        const ratio = this.#pixelRatio;
+        sprites.snapX = snap ? (view.scaleX / gameScale) * ratio : 0;
+        sprites.snapY = snap ? (view.scaleY / gameScale) * ratio : 0;
+        if (!snap) return view;
+        const stepX = 1 / (view.scaleX * ratio);
+        const stepY = 1 / (view.scaleY * ratio);
+        const x = (vx * ratio - Math.round(vx * ratio - view.x / stepX)) * stepX;
+        const y = (vy * ratio - Math.round(vy * ratio - view.y / stepY)) * stepY;
+        view.left += x - view.x;
+        view.right += x - view.x;
+        view.top += y - view.y;
+        view.bottom += y - view.y;
+        view.x = x;
+        view.y = y;
+        return view;
+    }
+
+    /** Resolution of the passes of `camera`; `1` where the backend cannot draw fewer pixels. */
+    #renderScaleOf(backend: RenderBackend, camera: BrioCamera3D): number {
+        const scale = clampRenderScale(this.renderScale * camera.renderScale);
+        if (scale === 1 || backend.capabilities.renderScale) return scale;
+        if (!this.#warnedScale) {
+            this.#warnedScale = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: the '${backend.backendType}' backend draws 3D at full resolution; renderScale needs WebGPU or WebGL2.`,
+            );
+        }
+        return 1;
     }
 
     /** Maps the world pixels of a layer (times `gameScale`, which objects apply themselves) to viewport pixels. */
@@ -1185,7 +1335,8 @@ export class BrioCompositor {
             return;
         }
 
-        const view = resolveLayerView(this.#view, camera, layer, vw, vh, gameScale);
+        // The picture starts at the corner of the viewport
+        const view = this.#resolveView(camera, layer, 0, 0, vw, vh, gameScale);
         const objects = layer.getSortedObjects();
         // The cache is a 2D canvas, which runs no shader, and shaders are often animated
         const live =
@@ -1346,22 +1497,26 @@ export class BrioCompositor {
         width: number,
         height: number,
         order: number | undefined,
+        targets: boolean = false,
     ): void {
         const backend = this.#backend3D;
         // A camera without objects still clears its viewport to its clear color
         if (!backend) return;
         let any = false;
         for (let c = 0; c < source.cameras3D.length; c++) {
-            if (source.cameras3D[c].layerOrder === order) any = true;
+            if (isDrawn(source.cameras3D[c], order, targets)) any = true;
         }
         if (!any) return;
         // World matrices of the source's bound 3D objects, parents first, read below without further checks (WP-08)
         const hierarchy = source.world.storage.hierarchy3D;
+        const guests = this.#guests;
         hierarchy?.update();
+        for (let g = 0; g < guests.length; g++) guests[g].world.storage.hierarchy3D?.update();
         try {
-            this.#draw3DPasses(ctx, source, width, height, backend, order);
+            this.#draw3DPasses(ctx, source, width, height, backend, order, targets);
         } finally {
             hierarchy?.close();
+            for (let g = 0; g < guests.length; g++) guests[g].world.storage.hierarchy3D?.close();
         }
     }
 
@@ -1372,6 +1527,7 @@ export class BrioCompositor {
         height: number,
         backend: RenderBackend,
         order: number | undefined,
+        targets: boolean,
     ): void {
         // A backend that draws on the 2D canvas itself comes after what another one has drawn
         if (this.#gpuFrame !== backend) this.#present();
@@ -1382,21 +1538,27 @@ export class BrioCompositor {
 
         for (let c = 0; c < source.cameras3D.length; c++) {
             const camera = source.cameras3D[c];
-            if (camera.layerOrder !== order) continue;
+            if (!isDrawn(camera, order, targets)) continue;
             this.#viewIndex = c % SEPARATE_VIEWS;
-            const pixels = camera.pixelCamera;
+            const target = camera.renderTarget;
+            if (target) {
+                width = target.width;
+                height = target.height;
+            }
+            const pixels = target ? undefined : camera.pixelCamera;
             if (pixels) {
+                const vx = pixels.viewport.x * width;
+                const vy = pixels.viewport.y * height;
                 const vw = pixels.viewport.width * width;
                 const vh = pixels.viewport.height * height;
-                const view = this.#view;
                 camera.matchPixels(
-                    resolveLayerView(view, pixels, undefined, vw, vh, this.#gameScale),
+                    this.#resolveView(pixels, undefined, vx, vy, vw, vh, this.#gameScale),
                     vw,
                     vh,
                 );
             }
             const views = camera.views;
-            if (views.length === 0) {
+            if (target || views.length === 0) {
                 // Keeps the projection undistorted for any viewport shape (split-screen, minimaps)
                 const viewport: BrioViewport = camera.viewport;
                 const pixelH = viewport.height * height;
@@ -1425,6 +1587,7 @@ export class BrioCompositor {
         // Drops the references so removed objects are not kept alive
         this.#submission.releaseReferences();
         this.#pass.viewProjection = NO_VIEW_PROJECTION;
+        this.#pass.target = undefined;
         this.#boundsQueue.fill(undefined, 0, this.#boundsCount);
         this.#boundsCount = 0;
     }
@@ -1434,24 +1597,38 @@ export class BrioCompositor {
      * whose only lights belong to hidden objects is dark.
      */
     #lightsOf(source: CompositorSource): readonly BrioLight[] {
+        const guests = this.#guests;
         const own = source.lights;
         const count = own ? own.length : 0;
-        let attached = false;
+        let attached = guests.length > 0;
         for (let i = 0; own && i < count && !attached; i++) attached = own[i].parent !== undefined;
         for (let i = 0; i < source.objects3D.length && !attached; i++) {
             attached = source.objects3D[i].hasLights;
         }
         if (!attached) return own && count > 0 ? own : this.#defaultLights;
         const lights = this.#sceneLights;
-        let size = 0;
+        this.#litSource = false;
+        let size = this.#collectLights(source, 0);
+        for (let g = 0; g < guests.length; g++) size = this.#collectLights(guests[g], size);
+        if (!this.#litSource) return this.#defaultLights;
+        if (lights.length > size) lights.length = size;
+        return lights;
+    }
+
+    /** Writes the lights of `source` into `#sceneLights` from `size` on, and returns the new size. */
+    #collectLights(source: CompositorSource, size: number): number {
+        const lights = this.#sceneLights;
+        const own = source.lights;
+        const count = own ? own.length : 0;
+        if (count > 0) this.#litSource = true;
         // A light of an object counts through its object only
         for (let i = 0; own && i < count; i++) if (!own[i].parent) lights[size++] = own[i];
         for (let i = 0; i < source.objects3D.length; i++) {
             const object = source.objects3D[i];
+            if (object.hasLights) this.#litSource = true;
             if (!object.parent) size = object.collectLights(lights, size);
         }
-        if (lights.length > size) lights.length = size;
-        return lights;
+        return size;
     }
 
     #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {
@@ -1489,12 +1666,17 @@ export class BrioCompositor {
         this.#stats.passes3D++;
         const viewProj = camera.viewProjectionMatrix;
         const pass = this.#pass;
+        pass.target = camera.renderTarget;
         pass.viewport = viewport;
         pass.clearColor = camera.clearColor;
         pass.keepColor =
             !camera.clearColor &&
             (camera.layerOrder !== undefined || camera.pixelCamera !== undefined);
         pass.viewProjection = viewProj;
+        const scale = camera.renderTarget ? 1 : this.#renderScaleOf(backend, camera);
+        pass.renderScale = scale;
+        pass.upscale = camera.upscale ?? this.upscale;
+        if (scale < this.#stats.renderScale3D) this.#stats.renderScale3D = scale;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;
         this.#passParameters(camera).reuseShadowMap = reuse;
@@ -1513,12 +1695,9 @@ export class BrioCompositor {
         eye[2] = position.z;
         eye[3] = projection[5];
         eye[4] = projection[15];
-        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
-        for (let i = 0; i < source.objects3D.length; i++) {
-            const obj = source.objects3D[i];
-            if (!obj.parent) this.#renderObject3D(obj, camera);
-        }
-        this.#sectors = undefined;
+        this.#renderObjects3D(source, camera);
+        for (let g = 0; g < this.#guests.length; g++)
+            this.#renderObjects3D(this.#guests[g], camera);
         backend.submit(submission);
         backend.endPass();
         const stats = backend.stats;
@@ -1527,12 +1706,21 @@ export class BrioCompositor {
         this.#stats.instances3D += stats.instances ?? 0;
         this.#stats.instancedDraws3D += stats.instancedDraws ?? 0;
         if (this.#flatCount > 0) this.#drawFlatSprites(ctx, viewport, viewProj);
-        if (this.#boundsCount > 0) {
+        if (this.#boundsCount > 0 && !camera.renderTarget) {
             // The outlines go above this pass, so it reaches the canvas first
             this.#present();
             this.#gpuFrame = backend;
             this.#drawBounds3D(ctx, viewport, viewProj);
         }
+    }
+
+    #renderObjects3D(source: CompositorSource, camera: BrioCamera3D): void {
+        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
+        for (let i = 0; i < source.objects3D.length; i++) {
+            const obj = source.objects3D[i];
+            if (!obj.parent) this.#renderObject3D(obj, camera);
+        }
+        this.#sectors = undefined;
     }
 
     /**

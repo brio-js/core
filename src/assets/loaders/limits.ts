@@ -1,3 +1,5 @@
+import { browserFetch, type AssetFetch } from "../assetFetch";
+
 /**
  * Resource limits applied by `GLBLoader`, `GLTFLoader`, and `OBJLoader` while parsing untrusted files, so a
  * hostile or corrupted model fails with a clear error instead of exhausting memory or reading out of bounds.
@@ -109,10 +111,15 @@ export function assertByteLimit(what: string, byteLength: number, limit: number)
  *
  * @param url Resource URL
  * @param what Description used in error messages
+ * @param fetchFile How the file is fetched
  * @returns The response body
  */
-export async function fetchLimited(url: string, what: string): Promise<ArrayBuffer> {
-    const response = await fetch(url);
+export async function fetchLimited(
+    url: string,
+    what: string,
+    fetchFile: AssetFetch = browserFetch,
+): Promise<ArrayBuffer> {
+    const response = await fetchFile(url);
     if (!response.ok) {
         throw new Error(`Failed to fetch ${what} from '${url}': HTTP ${response.status}`);
     }

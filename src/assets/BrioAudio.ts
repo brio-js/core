@@ -1,3 +1,4 @@
+import { BROWSER_FILES, SILENT_WAV, type AssetFiles } from "./assetFetch";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { AudioBusName, BrioAudioMixer, type BrioBudgetVoice } from "../audio/BrioAudioMixer";
 
@@ -522,21 +523,26 @@ export class BrioAudio {
      * Loads the audio: with Web Audio, fetches and decodes it into an `AudioBuffer`; otherwise waits until the
      * `HTMLAudioElement` can play through. Called automatically by `game.preload()`.
      *
+     * @param files How the file is read; `game.preload()` passes its own
      * @returns Resolves once the audio is playable
      * @throws {Error} When the file cannot be fetched or decoded
      */
-    public async load(): Promise<void> {
+    public async load(files: AssetFiles = BROWSER_FILES): Promise<void> {
         this.#disposed = false;
         if (this.#loaded) return;
         if (BrioAudioMixer.context && typeof fetch === "function") {
-            const response = await fetch(this.#src);
+            const response = await files.fetch(this.#src);
             if (!response.ok) {
                 throw new Error(`Error loading the audio '${this.#name}': HTTP ${response.status}`);
             }
             this.#buffer = await BrioAudioMixer.decode(await response.arrayBuffer());
         } else {
+            const element = this.element;
+            const url = files.resolve(this.#src);
+            if (url !== this.#src) element.src = url;
+            // An element that failed stays so until it is told to load again
+            else if (element.error) element.load();
             await new Promise<void>((resolve, reject) => {
-                const element = this.element;
                 const onReady = (): void => {
                     cleanup();
                     resolve();
@@ -559,6 +565,33 @@ export class BrioAudio {
                 element.addEventListener("error", onError);
             });
         }
+        this.#loaded = true;
+    }
+
+    /**
+     * Takes the decoded sound of `other`, already loaded from the same file, instead of loading it again.
+     *
+     * @internal Used by `game.preload()`.
+     * @returns `false` when `other` has no decoded sound to share (it plays through an `<audio>` element)
+     */
+    public shareFrom(other: BrioAudio): boolean {
+        if (!other.#buffer) return false;
+        this.#disposed = false;
+        this.#buffer = other.#buffer;
+        this.#loaded = true;
+        return true;
+    }
+
+    /**
+     * Plays silence, for a file that failed to load.
+     *
+     * @internal Used by `game.preload()`.
+     */
+    public usePlaceholder(): void {
+        this.#disposed = false;
+        const context = BrioAudioMixer.context;
+        if (context) this.#buffer = context.createBuffer(1, 1, context.sampleRate);
+        else this.element.src = SILENT_WAV;
         this.#loaded = true;
     }
 

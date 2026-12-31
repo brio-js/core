@@ -5,6 +5,7 @@ import type { Vec2 } from "../math/vec2";
 import type { Vec3 } from "../math/vec3";
 import type { Mat4 } from "../math/mat4";
 import { BrioAudioMixer } from "./BrioAudioMixer";
+import type { BrioReverbZone } from "./BrioReverbZone";
 import { ScratchVec2 } from "../math/scratch";
 
 /**
@@ -77,6 +78,42 @@ export interface BrioSpatialSoundOptions {
      * @default { x: 0, y: 0, z: -1 }
      */
     readonly forward?: Vec3;
+    /**
+     * Whether colliders between the sound and the listener muffle it (see `game.audio.occlusion`). Needs Web Audio.
+     * @default false
+     */
+    readonly occlusion?: boolean;
+}
+
+/** How walls muffle the sounds with `occlusion` (`game.audio.occlusion`). */
+export interface BrioOcclusionSettings {
+    /** Collision groups that muffle, as bit flags (every group by default). Triggers never do. */
+    groups: number;
+    /** Highest frequency in hertz that is heard through a wall (`600` by default). */
+    cutoff: number;
+    /** Seconds between two checks of a sound (`0.1` by default), each of which casts a ray. */
+    interval: number;
+}
+
+/** Cutoff of a filter that lets everything through. */
+const OPEN_CUTOFF = 20000;
+/** Seconds that the share of an echo takes to change. */
+const SEND_RAMP = 0.1;
+/** Smallest change of that share worth a new ramp. */
+const SEND_STEP = 0.02;
+
+/** What a sound sends to one reverb zone. */
+interface ReverbSend {
+    readonly zone: BrioReverbZone;
+    readonly node: GainNode;
+    amount: number;
+}
+
+/** Moves `param` to `value` in `seconds`, from where it is. */
+function rampTo(param: AudioParam, value: number, now: number, seconds: number): void {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(value, now + seconds);
 }
 
 /**
@@ -217,6 +254,12 @@ export class BrioAudioEmitter {
     #panner: PannerNode | undefined;
     #stereo: StereoPannerNode | undefined;
     #gain: GainNode | undefined;
+    /** Low-pass filter of a sound with `occlusion`. */
+    #filter: BiquadFilterNode | undefined;
+    #occluded: boolean = false;
+    /** Seconds until the next check, in an array: a fraction in a field of its own would be allocated at each write. */
+    readonly #untilCheck = new Float64Array(1);
+    readonly #sends: ReverbSend[] = [];
     #element: HTMLAudioElement | undefined;
     #untrackElement: (() => void) | undefined;
     #playing: boolean = true;
@@ -290,7 +333,7 @@ export class BrioAudioEmitter {
                         const gain = context.createGain();
                         gain.gain.value = this.#volume;
                         panner.connect(gain);
-                        gain.connect(output);
+                        this.#connect(gain, output, context);
                         this.#panner = panner;
                         this.#gain = gain;
                         return panner;
@@ -298,7 +341,7 @@ export class BrioAudioEmitter {
                     const stereo = context.createStereoPanner();
                     const gain = context.createGain();
                     stereo.connect(gain);
-                    gain.connect(output);
+                    this.#connect(gain, output, context);
                     this.#stereo = stereo;
                     this.#gain = gain;
                     return stereo;
@@ -483,6 +526,90 @@ export class BrioAudioEmitter {
         if (element) element.volume = clamp01(this.#audio.element.volume * gain);
     }
 
+    /** Whether a wall muffles the sound now. */
+    public get isOccluded(): boolean {
+        return this.#occluded;
+    }
+
+    #connect(gain: GainNode, output: AudioNode, context: BaseAudioContext): void {
+        if (this.#options.occlusion !== true) {
+            gain.connect(output);
+            return;
+        }
+        const filter = context.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = OPEN_CUTOFF;
+        gain.connect(filter);
+        filter.connect(output);
+        this.#filter = filter;
+    }
+
+    /**
+     * Sends the sound to the zones it is in, and checks for walls when it is time.
+     *
+     * @internal
+     * @param step Seconds since the last call, in an array
+     */
+    public updateEnvironment(
+        zones: readonly BrioReverbZone[],
+        listener: SpatialListenerState,
+        host: BrioSpatialAudioHost,
+        occlusion: Readonly<BrioOcclusionSettings>,
+        step: ArrayLike<number>,
+    ): void {
+        const context = BrioAudioMixer.context;
+        if (!this.#gain || !context) return;
+        for (let i = 0; i < zones.length; i++) {
+            if (zones[i].is3D === this.#is3D) this.#send(zones[i], context);
+        }
+        const filter = this.#filter;
+        if (!filter || !host.isBlocked) return;
+        this.#untilCheck[0] -= step[0];
+        if (this.#untilCheck[0] > 0) return;
+        this.#untilCheck[0] = occlusion.interval;
+        const target = this.#target;
+        const blocked = host.isBlocked(listener, this.#position, this.#is3D, target, occlusion);
+        if (blocked === this.#occluded) return;
+        this.#occluded = blocked;
+        const cutoff = blocked ? occlusion.cutoff : OPEN_CUTOFF;
+        rampTo(filter.frequency, cutoff, context.currentTime, SEND_RAMP);
+    }
+
+    #send(zone: BrioReverbZone, context: BaseAudioContext): void {
+        const p = this.#position;
+        // The volume of the audio itself comes after this point of the graph
+        const amount = zone.weightAt(p.x, p.y, p.z) * this.#audio.volume;
+        let send: ReverbSend | undefined;
+        for (let i = 0; i < this.#sends.length; i++) {
+            if (this.#sends[i].zone === zone) send = this.#sends[i];
+        }
+        if (!send) {
+            const input = amount > 0 ? zone.input : undefined;
+            if (!input) return;
+            const node = context.createGain();
+            node.gain.value = 0;
+            (this.#filter ?? this.#gain)?.connect(node);
+            node.connect(input);
+            send = { zone, node, amount: 0 };
+            this.#sends.push(send);
+        }
+        const settled = amount === 0 || amount === 1;
+        const change = Math.abs(amount - send.amount);
+        if (change === 0 || (change < SEND_STEP && !settled)) return;
+        send.amount = amount;
+        rampTo(send.node.gain, amount, context.currentTime, SEND_RAMP);
+    }
+
+    /** Stops sending to `zone`, or to every zone. @internal */
+    public leaveZone(zone?: BrioReverbZone): void {
+        const sends = this.#sends;
+        for (let i = sends.length - 1; i >= 0; i--) {
+            if (zone && sends[i].zone !== zone) continue;
+            sends[i].node.disconnect();
+            sends.splice(i, 1);
+        }
+    }
+
     readonly #getAudibility = (): number => this.#audibility;
 
     /** Gain at `listener` from the emitter's volume and its last known position. */
@@ -511,6 +638,9 @@ export class BrioAudioEmitter {
         this.#panner?.disconnect();
         this.#stereo?.disconnect();
         this.#gain?.disconnect();
+        this.#filter?.disconnect();
+        this.leaveZone();
+        this.#filter = undefined;
         this.#panner = undefined;
         this.#stereo = undefined;
         this.#gain = undefined;
@@ -543,6 +673,14 @@ export interface BrioSpatialAudioHost {
     width(): number;
     /** Looks up a preloaded audio by name. */
     getAudio(name: string): BrioAudio;
+    /** Whether a collider stands between two points; `target` never counts. */
+    isBlocked?(
+        from: Readonly<Vec3>,
+        to: Readonly<Vec3>,
+        is3D: boolean,
+        target: BrioSpatialTarget | undefined,
+        occlusion: Readonly<BrioOcclusionSettings>,
+    ): boolean;
 }
 
 /**
@@ -564,6 +702,18 @@ export class BrioSpatialAudio {
     readonly #emitters: BrioAudioEmitter[] = [];
     readonly #listenerState: SpatialListenerState = { x: 0, y: 0, z: 0, halfWidth: 0 };
     #listener: BrioAudioListenerSource = undefined;
+    #zones: readonly BrioReverbZone[] = [];
+    readonly #step = new Float64Array(1);
+    /**
+     * How walls muffle the sounds that were started with `occlusion`.
+     *
+     * @example
+     * ```ts
+     * game.audio.occlusion.groups = 0b100; // only the walls
+     * game.audio.playOn(radio, "aud_song", { loop: true, occlusion: true });
+     * ```
+     */
+    public readonly occlusion: BrioOcclusionSettings = { groups: -1, cutoff: 600, interval: 0.1 };
     /** Last pose written to the context listener (`NaN` until the first write). */
     readonly #written = new Float64Array(9).fill(NaN);
 
@@ -581,6 +731,48 @@ export class BrioSpatialAudio {
     }
     public set listener(value: BrioAudioListenerSource) {
         this.#listener = value;
+    }
+
+    /** Parts of the world where sounds echo. */
+    public get reverbZones(): readonly BrioReverbZone[] {
+        return this.#zones;
+    }
+
+    /**
+     * Adds a part of the world where positional sounds echo. Zones may overlap: a sound is heard with the echo of each.
+     *
+     * @param zone Zone to add
+     * @returns The zone
+     * @example
+     * ```ts
+     * const hall = game.audio.addReverbZone(
+     *     new BrioReverbZone({ center: { x: 400, y: 300 }, size: { x: 600, y: 400 }, fade: 80 }),
+     * );
+     * ```
+     */
+    public addReverbZone(zone: BrioReverbZone): BrioReverbZone {
+        if (!this.#zones.includes(zone)) this.#zones = [...this.#zones, zone];
+        return zone;
+    }
+
+    /**
+     * Removes a zone and its echo.
+     *
+     * @param zone Zone to remove
+     * @returns Whether it was there
+     */
+    public removeReverbZone(zone: BrioReverbZone): boolean {
+        if (!this.#zones.includes(zone)) return false;
+        this.#zones = this.#zones.filter((other) => other !== zone);
+        for (const emitter of this.#emitters) emitter.leaveZone(zone);
+        zone.release();
+        return true;
+    }
+
+    /** Stops every sound and removes every zone (`game.end()`). @internal */
+    public end(): void {
+        this.stopAll();
+        for (const zone of this.#zones) this.removeReverbZone(zone);
     }
 
     /** Positional sounds playing now. */
@@ -651,13 +843,19 @@ export class BrioSpatialAudio {
      * `preRender` systems.
      *
      * @internal
+     * @param deltaTime Seconds since the last frame
      */
-    public update(): void {
+    public update(deltaTime: number = 0): void {
         const emitters = this.#emitters;
         if (emitters.length === 0) return;
         this.#updateListener();
         const state = this.#listenerState;
-        for (let i = emitters.length - 1; i >= 0; i--) emitters[i].update(state);
+        this.#step[0] = deltaTime;
+        for (let i = emitters.length - 1; i >= 0; i--) {
+            const emitter = emitters[i];
+            emitter.update(state);
+            emitter.updateEnvironment(this.#zones, state, this.#host, this.occlusion, this.#step);
+        }
     }
 
     /**
@@ -719,6 +917,14 @@ export class BrioSpatialAudio {
             this.#emitters.push(emitter);
             // Placed at once, so the first audible samples come from the right place
             emitter.update(this.#listenerState);
+            this.#step[0] = 0;
+            emitter.updateEnvironment(
+                this.#zones,
+                this.#listenerState,
+                this.#host,
+                this.occlusion,
+                this.#step,
+            );
         }
         return emitter;
     }

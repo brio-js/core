@@ -199,6 +199,8 @@ function colorsOverLife(stops: readonly string[] | undefined): Uint32Array {
  * ```
  */
 export class BrioParticleEmitter2D extends BrioObject2D implements SelfDrawn2D {
+    /** @internal */
+    public readonly isLive: boolean = true;
     readonly #options: BrioParticleEmitter2DOptions;
     readonly #capacity: number;
     readonly #spriteIds: readonly number[];

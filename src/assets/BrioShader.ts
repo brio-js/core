@@ -1,3 +1,5 @@
+import { BROWSER_FILES, type AssetFetch, type AssetFiles } from "./assetFetch";
+
 /**
  * What a `BrioShader` changes:
  * - `"surface"`: the materials of 3D objects.
@@ -320,14 +322,15 @@ export class BrioShader {
     /**
      * Fetches the files given as `url` (called by `preload()`); resolves at once for inline shaders.
      *
+     * @param files How the files are read; `game.preload()` passes its own
      * @returns This shader
      * @throws {Error} When a file cannot be fetched or breaks the source rules
      */
-    public async load(): Promise<this> {
+    public async load(files: AssetFiles = BROWSER_FILES): Promise<this> {
         if (this.#loaded) return this;
         const [glsl, wgsl] = await Promise.all([
-            this.#fetchHooks(this.#url),
-            this.#fetchHooks(this.#wgslUrl),
+            this.#fetchHooks(this.#url, files.fetch),
+            this.#fetchHooks(this.#wgslUrl, files.fetch),
         ]);
         if (glsl) {
             this.#fragment = glsl.fragment;
@@ -340,9 +343,12 @@ export class BrioShader {
     }
 
     /** Fetches a shader file and splits its hooks; `undefined` without a URL. */
-    async #fetchHooks(url: string | undefined): Promise<BrioShaderHooks | undefined> {
+    async #fetchHooks(
+        url: string | undefined,
+        fetchFile: AssetFetch,
+    ): Promise<BrioShaderHooks | undefined> {
         if (url === undefined) return undefined;
-        const response = await fetch(url);
+        const response = await fetchFile(url);
         if (!response.ok) {
             throw new Error(`Failed to load the shader '${this.#name}': HTTP ${response.status}.`);
         }

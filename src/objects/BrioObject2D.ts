@@ -1,5 +1,6 @@
 import type { SelfDrawn2D } from "./SelfDrawn2D";
 import { parseTint } from "../rendering/color";
+import type { BrioPalette } from "../assets/BrioPalette";
 import { NO_TINT } from "../rendering/tintedImages";
 import { CollisionListener, CollisionListeners } from "../physics/BrioCollisionEvents";
 import { BrioSprite } from "../assets/BrioSprite";
@@ -421,6 +422,13 @@ export class BrioObject2D implements VisualSlotOwner {
     }
 
     /**
+     * Shows colors of the image as others, to swap or move them (see `BrioPalette`). Several objects can share one. An
+     * object with a palette on a `"static"` layer is drawn in every frame. Copies share the palette; checkpoints and saves
+     * leave it out. `undefined` (the default) keeps the image as it is.
+     */
+    public palette: BrioPalette | undefined = undefined;
+
+    /**
      * World position of the bottom, written by the layer when it sorts by it.
      *
      * @internal
@@ -584,6 +592,7 @@ export class BrioObject2D implements VisualSlotOwner {
         object.tag = gameObject.tag;
         object.material = gameObject.#material;
         object.tint = gameObject.#tint;
+        object.palette = gameObject.palette;
         object.blendMode = gameObject.#blendMode;
         object.ySortOffset = gameObject.#ySortOffset;
         object.body = gameObject.#body?.clone();

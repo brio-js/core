@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.6.0).
+Last updated: 2026-12-31 (v0.7.0).
 
 ## Known issues
 
@@ -28,8 +28,8 @@ Last updated: 2026-12-31 (v0.6.0).
 | Save states          | `game.saves` restores a save after a reload by matching objects by name; objects created only at run time come back as plain `BrioObject2D` / `BrioObject3D`.                                                                        | Register such objects from `load()`, or recreate them from the `warnings` of `load()`.                                                      |
 | Canvas2D 3D fallback | Triangles are depth-sorted by centroid (Painter's Algorithm, no z-buffer), so large triangles such as a 2-triangle ground plane can cover objects standing on them.                                                                  | Subdivide large surfaces: `BrioMesh.createPlane(name, w, d, segments)`. GPU backends are not affected.                                      |
 | Canvas2D 3D fallback | No texture sampling: textured materials render with their base color.                                                                                                                                                                | Use the WebGL2 backend (the default where available).                                                                                       |
-| Tile maps            | Flipped, rotated and animated tiles, isometric/hexagonal maps, infinite maps, compressed Tiled data and `.tmx` files are not supported; only the first tileset's `firstgid` is applied.                                              | Export orthogonal maps as JSON with CSV layers and a single tileset.                                                                        |
-| Text                 | `BrioText` uses the fonts the page provides; a web font that has not loaded yet is measured with the fallback font.                                                                                                                  | Await `document.fonts.load()` before `game.load()`.                                                                                         |
+| Tile maps            | Isometric/hexagonal maps, infinite maps, compressed Tiled data and `.tmx` files are not supported.                                              | Export orthogonal maps as JSON with CSV layers.                                                                        |
+| Text                 | A web font that comes from the page and not from a `BrioFont` is measured with the fallback font until it loads.                                                                                                                  | Await `document.fonts.load()` before `game.load()`.                                                                                         |
 | Scenes               | `game.setScene()` for a scene with `preload()` / `load()` completes asynchronously.                                                                                                                                                  | `await game.ready()` before touching the scene content.                                                                                     |
 | Packaging            | ESM only: `require("@brio-js/core")` from CommonJS fails.                                                                                                                                                                            | Use `import` (or `await import("@brio-js/core")` from CommonJS).                                                                            |
 | Bundle size          | The 3D backends and model loaders are split out, but `BrioGame` still references the 3D object, camera and math classes, so a 2D-only game bundles about 164 kB minified (48 kB gzip; the backends and loaders add 29 kB on demand). | None yet; see "Before 1.0".                                                                                                                 |
@@ -55,22 +55,34 @@ Last updated: 2026-12-31 (v0.6.0).
 - **UI widgets** on the `"ui"` layer (buttons, panels, bars) with keyboard/gamepad focus, built on `BrioText`.
 - **Unified render stats** across backends (programs and GPU memory; 3D draw calls and triangles are in
   `game.renderStats` since v0.5).
-- **3D particles** (2D emitters are in v0.6), and **2D shapes, nine-slices and web fonts**.
+- **3D particles** (2D emitters are in v0.6).
 
 ## Later
 
 - Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
-- Mesh colliders and joints (P-04).
-- Scene manager and scene transitions.
+- Joints between bodies.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
-## Done on `develop` (unreleased)
+## Done in v0.7.0
 
-Nothing yet: the details of each change go under `[Unreleased]` in [`CHANGELOG.md`](../CHANGELOG.md).
+The details are under `[0.7.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- Several scenes at once (`game.scenes`): additive loads, unloads, pause menus over a level.
+- Scene transitions with a fade, a wipe, an iris or a drawing of the game, and loading scenes.
+- 3D cameras that draw into an image, for minimaps, mirrors and screens.
+- Reverb zones, and sounds muffled behind walls.
+- Normal, metallic-roughness, occlusion and emissive maps, blended textures, and the glTF materials that use them.
+- Nine-slices, repeated sprites, 2D shapes, bitmap fonts, color palettes and fonts loaded with the assets.
+- Turned and animated tiles, and tile maps with several sheets.
+- Asset loading with progress by bytes, retries, placeholders and reference counts (`game.loading`, `game.loadAssets()`).
+- Render scale and dynamic resolution for 3D passes, integer scaling and pixel snapping for pixel art.
+- Level meshes, capsules and turned boxes as 3D colliders (`object.addMeshCollider()`, `collision.oriented`).
+- Models saved as glTF (`model.toGLB()`), and rigs made in code (`BrioSkinBinder`).
+- Procedural animation: two-bone inverse kinematics, look-at, spring bones and `BrioSpring`.
 
 ## Done in v0.6.0
 

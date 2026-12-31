@@ -2,6 +2,7 @@ import { ADDITIVE_SLOT } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_LIT,
     FEATURE_MAP,
@@ -127,7 +128,7 @@ const FRAGMENT = `${PASS}
 struct Material {
     color: vec4f,
     emissive: vec4f,  // w: alpha cutoff
-    surface: vec4f,   // roughness, metalness
+    surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
     // Indices of the point and spot lights of this draw, -1 after the last one
     lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
 };
@@ -135,6 +136,16 @@ struct Material {
 #ifdef USE_MAP
 @group(1) @binding(1) var map: texture_2d<f32>;
 @group(1) @binding(2) var mapSampler: sampler;
+#endif
+#ifdef USE_DETAIL_MAPS
+@group(1) @binding(5) var normalMap: texture_2d<f32>;
+@group(1) @binding(6) var normalSampler: sampler;
+@group(1) @binding(7) var surfaceMap: texture_2d<f32>;
+@group(1) @binding(8) var surfaceSampler: sampler;
+@group(1) @binding(9) var occlusionMap: texture_2d<f32>;
+@group(1) @binding(10) var occlusionSampler: sampler;
+@group(1) @binding(11) var emissiveMap: texture_2d<f32>;
+@group(1) @binding(12) var emissiveSampler: sampler;
 #endif
 #ifdef USE_LIGHTING
 struct BrioLights {
@@ -279,6 +290,25 @@ struct FragmentIn {
     @location(3) tint: vec3f,
 #endif
 };
+#ifdef USE_DETAIL_MAPS
+// Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
+fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
+    let dx = dpdx(in.worldPosition);
+    let dy = -dpdy(in.worldPosition);
+    let uvX = dpdx(in.uv);
+    let uvY = -dpdy(in.uv);
+    let across = cross(dy, normal);
+    let along = cross(normal, dx);
+    let tangent = across * uvX.x + along * uvY.x;
+    let bitangent = across * uvX.y + along * uvY.y;
+    let size = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    var side = select(-1.0, 1.0, in.frontFacing);
+    if (size == 0.0) { side = 0.0; } else { side *= inverseSqrt(size); }
+    var relief = textureSample(normalMap, normalSampler, in.uv).xyz * 2.0 - 1.0;
+    relief = vec3f(relief.xy * material.surface.z, relief.z);
+    return normalize((tangent * relief.x - bitangent * relief.y) * side + normal * relief.z);
+}
+#endif
 @fragment fn fs(in: FragmentIn) -> @location(0) vec4f {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
@@ -307,6 +337,17 @@ struct FragmentIn {
     var emissive = material.emissive.rgb;
     var surfaceRoughness = material.surface.x;
     var surfaceMetalness = material.surface.y;
+    var occlusion = 1.0;
+#ifdef USE_DETAIL_MAPS
+    // The shadow map is read along the normal of the mesh: relief has no place in it
+    let meshNormal = normal;
+    normal = reliefNormal(in, normal);
+    let surfaceTexel = textureSample(surfaceMap, surfaceSampler, in.uv);
+    surfaceRoughness *= surfaceTexel.g;
+    surfaceMetalness *= surfaceTexel.b;
+    occlusion = 1.0 + material.surface.w * (textureSample(occlusionMap, occlusionSampler, in.uv).r - 1.0);
+    emissive *= textureSample(emissiveMap, emissiveSampler, in.uv).rgb;
+#endif
 #ifdef USE_SURFACE_HOOK
     var hook = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, in.worldPosition, in.uv);
     surface(&hook);
@@ -322,11 +363,15 @@ struct FragmentIn {
     var color = base.rgb;
 #ifdef USE_LIGHTING
     let hemisphere = normal.y * 0.5 + 0.5;
-    let ambient = lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere);
+    let ambient = (lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere)) * occlusion;
     let directionalCount = i32(lights.count.x);
     let punctualCount = i32(lights.count.y);
 #ifdef USE_SHADOW
+#ifdef USE_DETAIL_MAPS
+    let shadow = shadowFactor(meshNormal, in.worldPosition);
+#else
     let shadow = shadowFactor(normal, in.worldPosition);
+#endif
     let shadowLight = i32(frame.shadowParams.w);
 #else
     let shadow = 1.0;
@@ -342,7 +387,7 @@ struct FragmentIn {
     let NoV = max(dot(normal, V), 1e-4);
     let reflected = reflect(-V, normal);
     let skyReflection = mix(lights.ground.rgb, lights.sky.rgb, reflected.y * 0.5 + 0.5) + lights.ambient.rgb;
-    var lit = ambient * diffuseColor + skyReflection * environmentBRDF(f0, roughness, NoV);
+    var lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
         lit += shadeStandard(normal, V, lights.dirDirection[i].xyz, lights.dirColor[i].rgb * visibility, diffuseColor, f0, alpha);
@@ -687,6 +732,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
+    if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");

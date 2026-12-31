@@ -1,6 +1,7 @@
 // Scenes drawn through the public API by two backends in the same page, and the comparison of the two images. Served to
 // the tests of `e2e/webgpu/`, which import it inside the page.
 import * as B from "/dist/index.js";
+import { BrioSkinBinder } from "/dist/animation/BrioSkinBinder.js";
 import { WebGPUBackend } from "/dist/rendering/WebGPUBackend.js";
 
 export { B, WebGPUBackend };
@@ -128,6 +129,37 @@ function still({
             new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
             ...more(),
         ],
+    };
+}
+
+/** Bumps, and a surface that goes from rough to shiny metal, with dark folds and glowing cells. */
+const reliefArt = await (async () => {
+    const image = new ImageData(64, 64);
+    const surface = new ImageData(64, 64);
+    for (let i = 0; i < 64 * 64; i++) {
+        const u = ((i % 64) / 64) * Math.PI * 8;
+        const v = (Math.floor(i / 64) / 64) * Math.PI * 8;
+        const [x, y] = [Math.cos(u) * 0.5, Math.cos(v) * 0.5];
+        const z = Math.sqrt(1 - x * x - y * y);
+        const normal = [x, y, z].map((value) => Math.round(value * 127.5 + 127.5));
+        image.data.set([...normal, 255], i * 4);
+        const fold = Math.round((Math.sin(u) * Math.sin(v) * 0.5 + 0.5) * 255);
+        surface.data.set([fold, 255 - fold, (i % 64) * 4, 255], i * 4);
+    }
+    return Promise.all([image, surface].map((data) => createImageBitmap(data)));
+})();
+
+function maps() {
+    const surface = new B.BrioTexture("surface", reliefArt[1]);
+    return {
+        shading: "standard",
+        roughness: 0.9,
+        metalness: 0.8,
+        normalMap: new B.BrioTexture("relief", reliefArt[0]),
+        metallicRoughnessMap: surface,
+        occlusionMap: surface,
+        emissiveMap: texture({}),
+        emissive: "#404040",
     };
 }
 
@@ -326,6 +358,109 @@ const skinning = {
         ];
     },
 };
+
+/** An open tube along +Y, 3 high, whose texture coordinates go around it. */
+function tubeMesh(name) {
+    const [rings, sides] = [31, 20];
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const indices = [];
+    for (let r = 0; r < rings; r++) {
+        for (let s = 0; s <= sides; s++) {
+            const angle = (s / sides) * Math.PI * 2;
+            positions.push(Math.cos(angle) * 0.3, r / 10, Math.sin(angle) * 0.3);
+            normals.push(Math.cos(angle), 0, Math.sin(angle));
+            uvs.push(s / sides, r / (rings - 1));
+            if (r + 1 === rings || s === sides) continue;
+            const a = r * (sides + 1) + s;
+            indices.push(a, a + sides + 1, a + 1, a + 1, a + sides + 1, a + sides + 2);
+        }
+    }
+    return new B.BrioMesh(
+        name,
+        new Float32Array(positions),
+        new Float32Array(normals),
+        new Float32Array(uvs),
+        new Uint16Array(indices),
+    );
+}
+
+/** Three bones along +Y, one above the other. */
+export const chain = B.BrioSkeleton.create("chain", [
+    { name: "a" },
+    { name: "b", parent: "a", position: [0, 1, 0] },
+    { name: "c", parent: "b", position: [0, 1, 0] },
+]);
+
+/** A tube bound to `chain` with a texture and a clip that bends it, as a model made in code. */
+export function boundTube(name, options, look = {}) {
+    const { mesh, skin } = BrioSkinBinder.bind(tubeMesh(`mesh_${name}`), chain, options);
+    const turn = [Math.sin(0.4), Math.cos(0.4)];
+    const bend = new B.BrioAnimationClip("bend")
+        .rotation("b", [0, 1], [0, 0, 0, 1, 0, 0, ...turn])
+        .rotation("c", [0, 1], [0, 0, 0, 1, 0, 0, ...turn]);
+    const material = new B.BrioMaterial(`mat_${name}`, {
+        shading: "lambert",
+        texture: new B.BrioTexture("art", art),
+        ...look,
+    });
+    return B.BrioModel.fromData(name, [mesh], [material], { skeleton: chain, skin, clips: [bend] });
+}
+
+/** Instances of models with a tube, in a row, at the end of their clip. */
+export function bentRow(models) {
+    return {
+        preload: () => [
+            ...models.flatMap((m) => [...m.meshes.values(), ...m.materials.values()]),
+            B.BrioMesh.createPlane("mesh_plane", 9, 9, 2),
+            new B.BrioMaterial("mat_floor", { color: "#b8b8b8" }),
+        ],
+        load: () => [
+            camera({ position: { x: 0, y: 3, z: 8 }, target: { x: -0.4, y: 1.3, z: 0 } }),
+            ...sunAndFill(true),
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            ...models.map((model, i) => {
+                const object = place(
+                    model.instantiate(`tube_${i}`),
+                    (i - (models.length - 1) / 2) * 2 + 0.6,
+                    0,
+                    0,
+                );
+                object.animator.play("bend", { loop: false }).update(1);
+                return object;
+            }),
+        ],
+    };
+}
+
+/** Tubes bound by distance: smooth, rigid and in one piece with the weights of its middle bone as colors. */
+function binding() {
+    const smooth = boundTube("smooth");
+    const rigid = boundTube("rigid", { mode: "rigid" });
+    const row = bentRow([smooth, rigid]);
+    return {
+        preload: () => {
+            const canvas = new OffscreenCanvas(64, 1);
+            const ctx = canvas.getContext("2d");
+            for (let i = 0; i < 64; i++) {
+                ctx.fillStyle = `rgb(${i * 4}, 60, ${255 - i * 4})`;
+                ctx.fillRect(i, 0, 1, 1);
+            }
+            const ramp = new B.BrioTexture("ramp", canvas.transferToImageBitmap());
+            ramp.wrap = "clamp";
+            return [
+                ...row.preload(),
+                BrioSkinBinder.weightMesh(smooth.primaryMesh, 1, "mesh_weights"),
+                new B.BrioMaterial("mat_weights", { shading: "unlit", texture: ramp }),
+            ];
+        },
+        load: () => [
+            ...row.load(),
+            place(new B.BrioObject3D("weights", "mesh_weights", "mat_weights"), 2.4, 0, 0),
+        ],
+    };
+}
 
 /** A tile with no normals, no UVs and an odd number of 16-bit indices, beside a complete mesh. */
 const bareMesh = {
@@ -577,6 +712,44 @@ const particles = {
     },
 };
 
+/** 3D at half resolution, beside the same view at full resolution, under a sign and a text of the interface. */
+function scaled(upscale) {
+    const shadows = still({ material: { shading: "standard", roughness: 0.6 }, shadow: true });
+    return {
+        dimension: "hybrid",
+        // Every pixel of the smaller image covers two
+        reach: 2,
+        preload: () => [...shadows.preload(), sprite("spr_art")],
+        load: (game) => {
+            game.addLayer(new B.BrioLayer({ name: "hud", order: 0, policy: "ui" }));
+            const sign = new B.BrioObject2D("sign", "spr_art", 0);
+            sign.transform.position = { x: 8, y: 8 };
+            sign.transform.size = { x: 64, y: 32 };
+            game.addObject(sign, "hud");
+            const text = new B.BrioText("txt", "Score 120", { size: 16 });
+            text.transform.position = { x: 84, y: 14 };
+            game.addObject(text, "hud");
+            const view = (name, x, options) =>
+                camera({ name, viewport: new B.BrioViewport(x, 0, 0.5, 1), ...options });
+            const objects = shadows.load().filter((o) => !(o instanceof B.BrioCamera3D));
+            return [
+                view("cam_scaled", 0, { renderScale: 0.5, upscale }),
+                view("cam_full", 0.5, {}),
+                ...objects,
+            ];
+        },
+    };
+}
+
+/** The scene `layers`, whose 3D pass keeps the picture under it, with that pass at half resolution. */
+const scaledLayers = {
+    ...layers,
+    load: (game) => {
+        game.rendering.renderScale = 0.5;
+        return layers.load(game);
+    },
+};
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
@@ -595,6 +768,13 @@ export const scenes = {
         material: { alphaCutoff: 0.6, doubleSided: true },
     }),
     transparent: still({ material: { opacity: 0.45, shading: "standard" } }),
+    "material-maps": still({ map: {}, material: maps() }),
+    "material-maps-shadow": still({
+        material: { ...maps(), doubleSided: true, normalScale: 0.6 },
+        shadow: true,
+    }),
+    "material-maps-skinned": bentRow([boundTube("relief", {}, maps())]),
+    blend: still({ map: {}, material: { shading: "standard", alphaMode: "blend" } }),
     "double-sided": still({ material: { doubleSided: true, shading: "flat" } }),
     shadow: still({ material: { shading: "standard", roughness: 0.6 }, shadow: true }),
     "shadow-edge": still({
@@ -622,6 +802,7 @@ export const scenes = {
     "bare-mesh": bareMesh,
     instances,
     skinning,
+    binding: binding(),
     levels,
     sprites,
     layers,
@@ -629,6 +810,9 @@ export const scenes = {
     tints,
     split: split(240),
     "split-odd": split(241),
+    scaled: scaled("linear"),
+    "scaled-nearest": scaled("nearest"),
+    "scaled-layers": scaledLayers,
 };
 for (const mode of ["linear", "exponential", "exponential2"]) {
     scenes[`fog-${mode}`] = still({
@@ -709,8 +893,10 @@ export function pixels(game) {
  * @returns `off2` and `off8`: pixels with a channel that differs by more than 2 and 8 levels; `max`: the largest
  * difference; `flatMax`: the largest one away from edges (where the 3x3 neighborhood of both images varies by at most
  * 16 levels), so antialiasing differences do not hide a wrong shade; `colors`: distinct colors of `a`
+ *
+ * @param reach Pixels to each side in that neighborhood: more for images enlarged in blocks
  */
-export function compare(a, b) {
+export function compare(a, b, reach = 1) {
     if (a.width !== b.width || a.height !== b.height) throw new Error("the image sizes differ");
     const { width, height } = a;
     const result = { pixels: width * height, off2: 0, off8: 0, max: 0, flatMax: 0, colors: 0 };
@@ -723,7 +909,7 @@ export function compare(a, b) {
         if (difference > 2) result.off2++;
         if (difference > 8) result.off8++;
         result.max = Math.max(result.max, difference);
-        if (difference > result.flatMax && neighborhoodRange(a, b, i / 4) <= 16) {
+        if (difference > result.flatMax && neighborhoodRange(a, b, i / 4, reach) <= 16) {
             result.flatMax = difference;
         }
     }
@@ -731,16 +917,16 @@ export function compare(a, b) {
     return result;
 }
 
-/** Largest range of one channel over the 3x3 neighborhood of pixel `index` in both images. */
-function neighborhoodRange(a, b, index) {
+/** Largest range of one channel over the pixels up to `reach` away from pixel `index` in both images. */
+function neighborhoodRange(a, b, index, reach) {
     const x = index % a.width;
     const y = Math.floor(index / a.width);
     let range = 0;
     for (let c = 0; c < 4; c++) {
         let low = 255;
         let high = 0;
-        for (let v = Math.max(0, y - 1); v <= Math.min(a.height - 1, y + 1); v++) {
-            for (let u = Math.max(0, x - 1); u <= Math.min(a.width - 1, x + 1); u++) {
+        for (let v = Math.max(0, y - reach); v <= Math.min(a.height - 1, y + reach); v++) {
+            for (let u = Math.max(0, x - reach); u <= Math.min(a.width - 1, x + reach); u++) {
                 const at = (v * a.width + u) * 4 + c;
                 low = Math.min(low, a.data[at], b.data[at]);
                 high = Math.max(high, a.data[at], b.data[at]);
@@ -757,7 +943,7 @@ export async function compareScene(name) {
     const webgpu = await start(scenes[name], "webgpu");
     await settle(webgpu.renderBackend);
     const result = {
-        ...compare(pixels(webgl2), pixels(webgpu)),
+        ...compare(pixels(webgl2), pixels(webgpu), scenes[name].reach),
         drawCalls: [webgl2.renderStats.drawCalls3D, webgpu.renderStats.drawCalls3D],
         triangles: [webgl2.renderStats.triangles3D, webgpu.renderStats.triangles3D],
         images: [webgl2.canvas.toDataURL(), webgpu.canvas.toDataURL()],

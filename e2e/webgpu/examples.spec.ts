@@ -68,6 +68,14 @@ const EXAMPLES: readonly Example[] = [
         webgl2: "../feature-demos.spec.ts-snapshots/parade-chromium-linux.png",
     },
     {
+        name: "uneven-steps",
+        path: "/examples/3d-uneven-steps/",
+        frames: 60,
+        stepped: true,
+        hide: true,
+        webgl2: "../feature-demos.spec.ts-snapshots/steps-chromium-linux.png",
+    },
+    {
         name: "lod-forest",
         path: "/examples/3d-lod-forest/?trees=800",
         frames: 10,

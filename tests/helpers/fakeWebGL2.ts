@@ -68,6 +68,10 @@ const CONSTANTS: Record<string, number> = {
     STREAM_DRAW: 0x88e0,
     BROWSER_DEFAULT_WEBGL: 0x9244,
     MAX_TEXTURE_SIZE: 0x0d33,
+    RENDERBUFFER: 0x8d41,
+    READ_FRAMEBUFFER: 0x8ca8,
+    DRAW_FRAMEBUFFER: 0x8ca9,
+    MAX_SAMPLES: 0x8d57,
 };
 
 /** A copy of the typed arrays, as the driver makes one: the backend writes new values into the same arrays. */

@@ -1,4 +1,6 @@
 import { BrioAudio } from "../assets/BrioAudio";
+import type { BrioBitmapFont } from "../assets/BrioBitmapFont";
+import type { BrioFont } from "../assets/BrioFont";
 import { BrioSprite } from "../assets/BrioSprite";
 import { BrioAtlas } from "../assets/BrioAtlas";
 import { BrioSpriteSheet } from "../assets/BrioSpriteSheet";
@@ -67,6 +69,7 @@ export class BrioAssetManager implements BrioAssets {
     readonly #atlases = new Map<string, BrioAtlas>();
     readonly #spriteSheets = new Map<string, BrioSpriteSheet>();
     readonly #shaders = new Map<string, BrioShader>();
+    readonly #fonts = new Map<string, BrioFont | BrioBitmapFont>();
 
     /** Map of active `BrioObject2D` entities keyed by `name`. */
     public get objects(): Map<string, BrioObject2D> {
@@ -119,6 +122,11 @@ export class BrioAssetManager implements BrioAssets {
     }
 
     /** Map of preloaded `BrioAtlas` texture atlases keyed by `name`. */
+    /** Preloaded `BrioFont` and `BrioBitmapFont` assets keyed by name. */
+    public get fonts(): Map<string, BrioFont | BrioBitmapFont> {
+        return this.#fonts;
+    }
+
     /** Preloaded `BrioShader` assets keyed by name. */
     public get shaders(): Map<string, BrioShader> {
         return this.#shaders;

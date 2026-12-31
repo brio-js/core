@@ -398,10 +398,25 @@ export class BrioPose {
     public updateWorld(): void {
         if (this.#worldVersion === this.#version) return;
         this.#worldVersion = this.#version;
+        this.#updateRange(0, this.skeleton.boneCount);
+    }
+
+    /**
+     * Computes `world` of one bone again, for solvers that go down a chain. The bones above are up to date, and the
+     * solver calls `markChanged()` at its end, since the bones below are not.
+     *
+     * @param bone Bone index
+     * @internal
+     */
+    public updateBoneWorld(bone: number): void {
+        this.#updateRange(bone, bone + 1);
+    }
+
+    #updateRange(from: number, to: number): void {
         const parents = this.skeleton.parents;
         const l = this.local;
         const w = this.world;
-        for (let i = 0; i < parents.length; i++) {
+        for (let i = from; i < to; i++) {
             const s = i * BONE_FLOATS;
             const x = l[s + 3];
             const y = l[s + 4];

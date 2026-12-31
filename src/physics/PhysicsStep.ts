@@ -1,5 +1,5 @@
 import type { BrioObject2D } from "../objects/BrioObject2D";
-import type { BrioObject3D } from "../objects/BrioObject3D";
+import { BrioObject3D } from "../objects/BrioObject3D";
 import { sortInPlace } from "../tools/sort";
 import {
     RIGIDBODY_ACCELERATION_OFFSET,
@@ -10,6 +10,7 @@ import {
 } from "../ecs/ComponentStorage";
 import type { BrioRigidBody } from "./BrioRigidBody";
 import { ScratchVec2 } from "../math/scratch";
+import { CONTACT, isShaped, pushOut, readBounds } from "../math/shapes3D";
 
 /** Whether `body` moves: attached and not static. */
 function isDynamic(body: BrioRigidBody | undefined): body is BrioRigidBody {
@@ -31,6 +32,8 @@ interface SweepEntry<T> {
     maxZ: number;
     /** Radius of a circle or sphere collider (`-1` for a box). */
     radius: number;
+    /** Whether the collider is neither an upright box nor a circle or sphere. */
+    shaped: boolean;
     /** Transform slot buffer and index of the position. */
     position: Float32Array | undefined;
     positionBase: number;
@@ -53,6 +56,7 @@ function newEntry<T>(): SweepEntry<T> {
         minZ: 0,
         maxZ: 0,
         radius: -1,
+        shaped: false,
         position: undefined,
         positionBase: 0,
         velocity: undefined,
@@ -173,6 +177,21 @@ function contactOf(
     return true;
 }
 
+/** `contactOf` for a pair with a capsule, a turned box or a mesh in it, which are 3D only. */
+function shapedContactOf(
+    a: SweepEntry<unknown>,
+    b: SweepEntry<unknown>,
+    out: Float64Array,
+): boolean {
+    const one = a.object;
+    const two = b.object;
+    if (!(one instanceof BrioObject3D) || !(two instanceof BrioObject3D)) return false;
+    if (!one.collision || !two.collision) return false;
+    if (!pushOut(one, one.collision, two, two.collision)) return false;
+    for (let k = 0; k < 3; k++) out[k] = CONTACT[1 + k] * CONTACT[0];
+    return true;
+}
+
 /**
  * Moves an entry and its slot position by `sign * share * mtv`, where `share` is the entry's part of the push
  * (`inverseMass / mtv[3]`, the pair's total inverse mass). Only objects and small integers are passed: a
@@ -211,7 +230,9 @@ function resolve(
     dims: number,
     mtv: Float64Array,
 ): void {
-    if (!contactOf(a, b, dims, mtv)) return;
+    if (a.shaped || b.shaped) {
+        if (!shapedContactOf(a, b, mtv)) return;
+    } else if (!contactOf(a, b, dims, mtv)) return;
     const length = Math.sqrt(mtv[0] * mtv[0] + mtv[1] * mtv[1] + mtv[2] * mtv[2]);
     if (length === 0) return;
     // Unit normal from b to a
@@ -326,6 +347,8 @@ export class PhysicsStep {
      * typed array: the fields of a plain `{ x, y, z }` literal can be tagged in V8, which boxes fractional stores.
      */
     readonly #mtv = new Float64Array(4);
+    /** Bounds of the shapes that are not upright boxes or spheres. */
+    readonly #bounds = new Float64Array(6);
 
     /** Visitors bound once, so the game can pass them to `Map.forEach` without allocating. */
     public readonly add2D = (object: BrioObject2D): void => {
@@ -475,6 +498,18 @@ export class PhysicsStep {
             const p = entry.position;
             if (!collision || !p) continue;
             const base = entry.positionBase;
+            entry.shaped = isShaped(collision);
+            if (entry.shaped && entry.object) {
+                const bounds = this.#bounds;
+                readBounds(entry.object, collision, bounds);
+                entry.minX = bounds[0];
+                entry.minY = bounds[1];
+                entry.minZ = bounds[2];
+                entry.maxX = bounds[3];
+                entry.maxY = bounds[4];
+                entry.maxZ = bounds[5];
+                continue;
+            }
             entry.minX = p[base] + collision.pos.x;
             entry.minY = p[base + 1] + collision.pos.y;
             entry.minZ = p[base + 2] + collision.pos.z;

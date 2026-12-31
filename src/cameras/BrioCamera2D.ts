@@ -109,6 +109,18 @@ export class BrioCamera2D {
         /** Returns a uniformly distributed number in `[0, 1)`. */
         next(): number;
     };
+    /**
+     * Whether the view and the 2D objects in it are drawn at whole canvas pixels (`false` by default). It keeps pixel
+     * art from shimmering while the camera follows something smoothly. Only what is drawn moves, by less than one
+     * canvas pixel: positions keep their fractions, and a rotated camera is not snapped.
+     *
+     * @example
+     * ```ts
+     * camera.follow(player, 0.1);
+     * camera.pixelSnap = true;
+     * ```
+     */
+    public pixelSnap: boolean = false;
     #deadzone: Vec2 = { x: 0, y: 0 };
     #bounds?: CameraBounds2D;
 

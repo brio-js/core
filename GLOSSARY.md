@@ -28,6 +28,26 @@ _Avoid_: Clock, Scheduler (for the class), setTimeout
 An isolated, self-contained game stage (such as a main menu, playable level, or game-over screen) that owns its lifecycle phases (`preload`, `load`, `update`), active objects, layers, and cameras.
 _Avoid_: Level, Screen, Room, World
 
+**Open Scene**:
+A registered scene that runs and is drawn now. Several can be open (`game.scenes.open`); a scene that closes keeps its content until it is unloaded.
+_Avoid_: Loaded Scene (for one that is only in memory), Current Scene
+
+**Active Scene**:
+The open scene whose cameras, sounds and interface requests come first (`game.activeScene`).
+_Avoid_: Main Scene, Focused Scene
+
+**Overlay Scene**:
+A scene opened over the others by `game.scenes.push()`, such as a pause menu. It stops them until `pop()`, and checkpoints and saves leave it out.
+_Avoid_: Modal, Popup Scene
+
+**Scene Transition (`BrioSceneTransition`)**:
+A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`).
+_Avoid_: Transition (alone, which is a way between animation states), Screen Wipe, Crossfade (the two scenes are never mixed)
+
+**Loading Scene**:
+The scene that a **Scene Transition** shows while the new one loads (`loading`).
+_Avoid_: Splash Screen, Loader
+
 **Object2D (`BrioObject2D`)**:
 A concrete 2D interactive entity within a scene that possesses a 2D spatial transform and optional 2D visual, physical, or behavioral capabilities.
 _Avoid_: BrioObject (as an ambiguous alias), Actor2D, Node2D, Sprite (when referring to the entity itself)
@@ -59,6 +79,14 @@ _Avoid_: Coordinates3D, Placement3D
 **Hierarchy Pass**:
 The loop that computes the world matrix of every 3D transform bound to a storage, parents before children, into `storage.worldMatrix3D`. It runs once per drawn frame, before the 3D passes; between passes, `transform.worldMatrix` stays exact on its own.
 _Avoid_: Scene Graph Update, Transform Sync
+
+**Asset Owner**:
+Whoever asked for an asset: the game, a scene, or an object given to `game.loadAssets()`. An asset is freed when its last owner releases it.
+_Avoid_: Asset User, Reference Holder
+
+**Placeholder**:
+What an asset shows or plays when its file cannot be loaded and the error policy is `"placeholder"`: magenta squares, a magenta box or silence.
+_Avoid_: Fallback Asset, Dummy
 
 **Asset Id**:
 The small integer that `BrioAssetIdTable.shared` assigns to an asset name (sprite, mesh, material), stored in an entity's `visual` slot and used by the render path to find the asset without a string lookup. `0` means none.
@@ -98,6 +126,26 @@ _Avoid_: Profile, Bucket
 A 2D object that draws a string with a font, color, alignment, wrapping, outline and shadow; its size is measured from the text.
 _Avoid_: Label, TextSprite, Caption (as class names)
 
+**Font (`BrioFont`)**:
+A font file loaded with the other assets; texts name its family in `font`.
+_Avoid_: Typeface, Web Font (as class names)
+
+**Nine-Slice (`BrioNineSlice`)**:
+A sprite cut in nine parts, so its borders keep their size when it takes another size.
+_Avoid_: Nine-Patch, Sliced Sprite, Panel
+
+**Repeated Sprite (`BrioRepeatedSprite`)**:
+An area filled with copies of one sprite, which can scroll.
+_Avoid_: Tiling Sprite, Tiled Background
+
+**Shape (`BrioShape2D`)**:
+A rectangle, ellipse, line or polygon drawn in code. It has no collider of its own.
+_Avoid_: Graphics, Primitive
+
+**Tile Flip (`TileFlip`)**:
+How one tile of a map is turned: axes swapped first, then mirrored.
+_Avoid_: Tile Rotation, Tile Flags
+
 **Shader (`BrioShader`)**:
 Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
 _Avoid_: Program, Effect (for the asset)
@@ -127,7 +175,7 @@ The graphics API implementation that draws the 3D passes and, on the GPU, 2D spr
 _Avoid_: Renderer (for the backend), Driver, Storage Backend (a storage tier is not a backend)
 
 **Compositor (`BrioCompositor`)**:
-The per-frame stage that draws the game, then the active scene: 2D passes per 2D camera, 3D passes per 3D camera, then every `ui` layer on top.
+The per-frame stage that draws the game, then the open scenes: 2D passes per 2D camera, 3D passes per 3D camera, then every `ui` layer on top.
 _Avoid_: Render Loop, Pipeline (for the frame composition)
 
 **Render Submission (`RenderSubmission`)**:
@@ -167,8 +215,16 @@ The picture a GPU backend holds on its private canvas since the last `present()`
 _Avoid_: Framebuffer, Back Buffer (for this picture)
 
 **Render Target (`BrioRenderTarget`)**:
-An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`.
+An offscreen surface a 3D pass draws into instead of the canvas (`RenderPassDescriptor.target`): one or more color attachments and an optional depth attachment, allocated by each backend on first use. Its colors are read back as textures with `target.texture(i)`. A 3D camera draws into one with `camera.renderTarget`.
 _Avoid_: Framebuffer, Offscreen Canvas (for the engine object)
+
+**Render Scale (`camera.renderScale`)**:
+The resolution of a 3D pass relative to its viewport. A pass below `1` is drawn into a smaller image and enlarged (**Upscale Filter**); 2D content is not affected.
+_Avoid_: Resolution Scale, Pixel Ratio (canvas pixels per logical pixel, which affects 2D too), Supersampling
+
+**Dynamic Resolution (`game.rendering.dynamicResolution`)**:
+A Render Scale the engine chooses from the time between frames, between two limits.
+_Avoid_: Adaptive Quality
 
 **Render List (`RenderList`)**:
 The draws a backend queued for one pass, pooled and split into opaque (sorted by a packed state key, then front-to-back) and transparent (back-to-front). It makes no graphics API call, so every GPU backend shares it.
@@ -242,6 +298,15 @@ _Avoid_: Geometry, Shape3D
 The surface appearance definition of a 3D mesh, specifying color, textures, shading mode, and opacity.
 _Avoid_: Skin, ShaderConfig
 
+**Material Map**:
+A texture of a material that changes how each point takes light (`normalMap`, `metallicRoughnessMap`, `occlusionMap`,
+`emissiveMap`), apart from its color (`texture`).
+_Avoid_: Channel, Detail Texture
+
+**Alpha Mode (`material.alphaMode`)**:
+What the alpha of a material does: nothing (`"opaque"`), cut pixels (`"mask"`) or mix them with what is behind (`"blend"`).
+_Avoid_: Transparency Mode, Blend Mode (2D objects)
+
 **Model (`BrioModel`)**:
 A loaded 3D file (glTF 2.0, GLB, OBJ) whose meshes and materials are registered under `"<model>/<name>"` and turned into objects with `instantiate()`.
 _Avoid_: Scene (for the file), Asset Pack, Prefab (for the loaded file)
@@ -253,8 +318,12 @@ _Avoid_: Loader Plugin, Codec (for the handler)
 ## Physics & Collision
 
 **Collider**:
-A spatial volume (2D rectangle, square, circle, or 3D box, sphere) attached to an object for intersection testing and physical resolution.
+A spatial volume (2D rectangle, square, circle, or 3D box, sphere, capsule) or a **Collision Mesh** attached to an object for intersection testing and physical resolution.
 _Avoid_: Mask, Hitbox, BoundingBox
+
+**Collision Mesh (`BrioCollisionMesh`)**:
+The triangles of a piece of level geometry, sorted so that a query tests only the few near it, used as the collider of an object that other colliders walk or land on.
+_Avoid_: Trimesh, Navmesh (a different thing), Physics Mesh
 
 **Solid**:
 A collider mode that enforces physical obstruction by calculating the minimum translation vector and resolving penetration between colliding objects.
@@ -267,6 +336,23 @@ _Avoid_: Blend Tree, Mixer
 **Root Motion (`animator.setRootMotion()`)**:
 Movement of a character that comes from its clip: a bone's movement is taken from the pose and moves the object.
 _Avoid_: Baked Movement
+
+**Post-Pose Edit (`animator.postPose()`)**:
+A function that changes the pose of a character after its clips are mixed and before it is drawn. The solvers of
+`@brio-js/core/procedural` run there.
+_Avoid_: Pose Hook, IK Pass
+
+**Pole (`BrioTwoBoneIK.pole`)**:
+World point that the joint in the middle of a limb, a knee or an elbow, points to while the limb reaches its target.
+_Avoid_: Hint, Knee Target
+
+**Skin Binding (`BrioSkinBinder`)**:
+Choosing which bones move each vertex of a mesh, and how much. In the engine it is done by distance, for shapes made in code.
+_Avoid_: Auto-Rig, Skin Painting
+
+**Spring (`BrioSpring`)**:
+A value that follows a target like a mass on a damped spring, given by its frequency and its damping ratio.
+_Avoid_: Smoothing, Lerp
 
 **Trigger**:
 A collider mode (`colliderType: "trigger"`) that detects spatial overlap without obstructing physical movement.
@@ -314,6 +400,26 @@ _Avoid_: Channel, Track
 **Audio Emitter (`BrioAudioEmitter`)**:
 One playing positional sound, at a fixed world point (`game.audio.playAt`) or following an object (`game.audio.playOn`), whose panning and gain follow its distance and direction from the **Audio Listener**. Directional emitters shape the sound with cones around their forward axis.
 _Avoid_: Sound Source, Speaker, 3D Sound
+
+**Bitmap Font (`BrioBitmapFont`)**:
+A font whose characters are parts of an image, drawn by a `BrioBitmapText` with every pixel kept.
+_Avoid_: Sprite Font, Raster Font
+
+**Palette (`BrioPalette`)**:
+A list of colors of an image and the colors shown in their place. Objects that share a palette change together.
+_Avoid_: Color Map, Tint (which multiplies every color), Color Lookup Table (which changes a whole frame)
+
+**Color Cycle**:
+A run of colors of a **Palette** that move round in time (`palette.cycle()`).
+_Avoid_: Palette Animation, Palette Shift
+
+**Reverb Zone (`BrioReverbZone`)**:
+A part of the world whose positional sounds are heard with an echo made in code. In the `fade` around it the echo gets weaker.
+_Avoid_: Reverb Volume (volume is loudness here), Echo Area
+
+**Sound Occlusion (`occlusion`)**:
+The muffling of a positional sound while a solid collider stands between it and the **Audio Listener**.
+_Avoid_: Obstruction, Occlusion Culling (nothing is left out)
 
 **Ducking**:
 Lowering one bus while another plays, such as music under dialogue or effects (`BrioAudioMixer.duck`). The gain ramps down over the attack when the first voice of the trigger bus starts and back up over the release after its last voice.

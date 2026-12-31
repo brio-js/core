@@ -215,7 +215,9 @@ export class BrioAnimator {
     readonly #nodes: Attachment[] = [];
     /** Objects following a bone in model space (`attach()`). */
     readonly #attachments: Attachment[] = [];
-    readonly #postPose: ((pose: BrioPose) => void)[] = [];
+    readonly #postPose: ((pose: BrioPose, deltaTime: number) => void)[] = [];
+    /** Seconds since the functions of `postPose()` last ran. */
+    readonly #sinceEdit = new Float64Array(1);
     readonly #listeners = new Map<string, Set<BrioAnimatorEventListener>>();
     readonly #finishListeners = new Set<(clip: string, layer: string) => void>();
     /** Weighted mix of the layer being evaluated, and the weight each bone channel received. */
@@ -668,7 +670,10 @@ export class BrioAnimator {
      * Registers a function that edits the pose after the clips are mixed and before anything is drawn: the place
      * for looking at a target, inverse kinematics or springs. It runs on every evaluated frame.
      *
-     * @param edit Receives the pose; `pose.updateWorld()` gives it up-to-date matrices to read
+     * The solvers of `@brio-js/core/procedural` run here.
+     *
+     * @param edit Receives the pose and the seconds since its last call, at the speed of the animator;
+     * `pose.updateWorld()` gives up-to-date matrices to read
      * @returns Function that unregisters it
      * @example
      * ```ts
@@ -676,7 +681,7 @@ export class BrioAnimator {
      * animator.postPose((pose) => pose.rotate(head, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)));
      * ```
      */
-    public postPose(edit: (pose: BrioPose) => void): () => void {
+    public postPose(edit: (pose: BrioPose, deltaTime: number) => void): () => void {
         this.#postPose.push(edit);
         return () => {
             const at = this.#postPose.indexOf(edit);
@@ -730,6 +735,7 @@ export class BrioAnimator {
      */
     public update(deltaTime: number): void {
         this.#step[0] = deltaTime * this.speed;
+        this.#sinceEdit[0] += Math.abs(this.#step[0]);
         this.rootDelta.fill(0);
         const layers = this.#layers;
         let playing = false;
@@ -746,8 +752,16 @@ export class BrioAnimator {
         const pose = this.#pose;
         const seen = pose.takeSeen();
         if ((playing || this.#postPose.length > 0) && (seen || this.updateOffscreen)) {
-            if (playing) this.#evaluate();
-            for (let i = 0; i < this.#postPose.length; i++) this.#postPose[i](pose);
+            if (playing) {
+                this.#evaluate();
+                // Before the edits too, which read the matrices of this pose
+                pose.markChanged();
+            }
+            if (this.#postPose.length > 0) {
+                const elapsed = this.#sinceEdit[0];
+                this.#sinceEdit[0] = 0;
+                for (let i = 0; i < this.#postPose.length; i++) this.#postPose[i](pose, elapsed);
+            }
             pose.markChanged();
             this.#placeObjects(playing);
         }
