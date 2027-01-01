@@ -1,6 +1,7 @@
 import type { BrioShader, BrioShaderError } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import type { UpscaleFilter } from "../contracts/RenderBackend";
+import type { ShaderGlobalValues } from "../gpu/ShaderGlobalValues";
 import type { BrioBloom } from "../effects/BrioBloom";
 import type { BrioScreenEffect } from "../effects/BrioScreenEffect";
 import {
@@ -126,6 +127,8 @@ export interface EffectOptions {
     readonly samples: number;
     /** Samples per pixel of the scene. */
     readonly sceneSamples: number;
+    /** Parameters of shaders that their effects do not set. */
+    readonly globals: ShaderGlobalValues;
     readonly compiler: CompilerWatch;
     /** Whether the shader has a WGSL variant; otherwise the backend reports it. */
     usable(this: void, shader: BrioShader): boolean;
@@ -352,6 +355,7 @@ export class WebGPUEffects {
             this.#uniforms,
             program.parameters,
             effect.parameters,
+            this.#options.globals.values,
             effect.stage === "scene" ? this.#options.linear : this.#options.srgb,
         );
         if (!target) return source;

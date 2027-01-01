@@ -1,8 +1,14 @@
 import type { BrioMaterial } from "../../assets/BrioMaterial";
 import type { BrioShader } from "../../assets/BrioShader";
-import type { RasterPlaneDraw, SpriteDraw, SpriteImage } from "../contracts/RenderBackend";
+import type {
+    RasterPlaneDraw,
+    SpriteDraw,
+    SpriteImage,
+    SpriteView,
+} from "../contracts/RenderBackend";
 import {
     FLOATS_PER_SPRITE,
+    gridVertices,
     imageHeight,
     imageWidth,
     isDynamicImage,
@@ -10,14 +16,18 @@ import {
     packSprite,
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
+    spriteGrid,
 } from "../gpu/SpritePacking";
 import { textureBytes } from "../gpu/GpuMemory";
+import type { ShaderGlobalValues } from "../gpu/ShaderGlobalValues";
 import {
     sameSpriteLights,
     SPRITE_LIGHT_FLOATS,
     spriteLightFloats,
     UNLIT_SPRITES,
 } from "../gpu/SpriteLights";
+import { IDENTITY_VIEW, inverseView, sameView, VIEW_FLOATS } from "../gpu/SpriteViews";
+import { NO_TINT } from "../tintedImages";
 import type { CompilerWatch } from "./CompilerWatch";
 import { GpuArena, UNIFORM_ALIGNMENT } from "./GpuArena";
 import { pushShaderParameters } from "./ShaderParameters";
@@ -72,6 +82,8 @@ interface SpriteBatch {
     material: BrioMaterial | undefined;
     shaded: CanvasPipeline | undefined;
     readonly offsets: Uint32Array;
+    /** Grid of its sprites (`spriteGrid()`), `0` for plain ones. */
+    grid: number;
     /** Bind group of several images and the views it was made of: a steady frame makes the same batches again. */
     group: GPUBindGroup | undefined;
     readonly groupViews: (GPUTextureView | undefined)[];
@@ -103,6 +115,10 @@ export interface SpriteBatcherOptions {
     shaderOf(this: void, material: BrioMaterial): BrioShader | undefined;
     /** Resolves a CSS color to sRGB floats, for shader parameters. */
     colorOf(this: void, color: string): Float32Array;
+    /** Parameters of shaders that their materials do not set. */
+    readonly globals: ShaderGlobalValues;
+    /** Influences of `game.interaction` (`gpu/Influences.ts`). */
+    readonly influences: GPUBuffer;
 }
 
 /**
@@ -149,6 +165,10 @@ export class WebGPUSpriteBatcher {
     #parametersBuffer: GPUBuffer | undefined;
     #parametersGroup: GPUBindGroup | undefined;
     #time: number = 0;
+    /** Canvas pixels to the world, for the sprites being added, and its offset in the run (`-1` until one needs it). */
+    readonly #view = inverseView(new Float32Array(VIEW_FLOATS), IDENTITY_VIEW);
+    readonly #nextView = new Float32Array(VIEW_FLOATS);
+    #viewOffset: number = -1;
     /** Whether a batch of the run has a custom shader. */
     #shaded: boolean = false;
     /** Material of the last sprite with one, and the pipeline it draws with (`undefined`: plain). */
@@ -194,6 +214,11 @@ export class WebGPUSpriteBatcher {
                     visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
                     buffer: {},
                 },
+                {
+                    binding: 1,
+                    visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                    buffer: {},
+                },
             ],
         });
         this.#canvasLayout = canvasLayout;
@@ -213,7 +238,10 @@ export class WebGPUSpriteBatcher {
         });
         this.#canvasGroup = device.createBindGroup({
             layout: canvasLayout,
-            entries: [{ binding: 0, resource: { buffer: this.#canvasBuffer } }],
+            entries: [
+                { binding: 0, resource: { buffer: this.#canvasBuffer } },
+                { binding: 1, resource: { buffer: options.influences } },
+            ],
         });
         const pipelineOf = (slots: number) => {
             const visibility = GPUShaderStage.FRAGMENT;
@@ -295,6 +323,20 @@ export class WebGPUSpriteBatcher {
         if (lights) this.#lights.set(lights);
     }
 
+    /** Sets where the world is for the shaders of the sprites added from now on. */
+    public setView(view: Readonly<SpriteView>): void {
+        const next = inverseView(this.#nextView, view);
+        if (sameView(next, this.#view)) return;
+        this.#view.set(next);
+        this.#viewOffset = -1;
+    }
+
+    /** Offset of the view that a new batch reads, copied to the run when it is the first one to need it. */
+    #offsetOfView(): number {
+        if (this.#viewOffset < 0) this.#viewOffset = this.#parameters.push(this.#view);
+        return this.#viewOffset;
+    }
+
     /** Offset of the block that a new batch reads, copied to the run when it is the first one to need it. */
     #blockOffset(): number {
         const known = this.#hasLights ? this.#lightsOffset : this.#unlitOffset;
@@ -355,8 +397,10 @@ export class WebGPUSpriteBatcher {
             this.#lastImage = image;
         }
         const shaded = sprite.material ? this.#pipelineOf(sprite.material) : undefined;
+        if (!shaded && sprite.needsShader === true) return false;
         // Two materials can share a shader, and differ in their parameters
         const material = shaded ? sprite.material : undefined;
+        const grid = shaded ? spriteGrid(sprite) : 0;
         const lit = this.#hasLights;
         const relief =
             lit && sprite.normals && !shaded ? this.#reliefOf(sprite.normals, smooth) : undefined;
@@ -366,20 +410,22 @@ export class WebGPUSpriteBatcher {
             batch.plane >= 0 ||
             batch.count === SPRITE_BATCH_CAPACITY ||
             batch.material !== material ||
+            batch.grid !== grid ||
+            (shaded && batch.offsets[2] !== this.#viewOffset) ||
             batch.lit !== lit ||
             (lit && batch.lights[0] !== this.#lightsOffset)
         ) {
-            batch = this.#nextBatch(material, shaded);
+            batch = this.#nextBatch(material, shaded, grid);
         }
         let slot = -1;
         if (entry.batch === this.#serial) slot = smooth ? entry.smoothSlot : entry.nearestSlot;
         if (slot >= 0 && batch.normals[slot] !== relief) {
-            batch = this.#nextBatch(material, shaded);
+            batch = this.#nextBatch(material, shaded, grid);
             slot = -1;
         }
         if (slot < 0) {
             if (batch.slots === (shaded ? 1 : SPRITE_TEXTURE_SLOTS)) {
-                batch = this.#nextBatch(material, shaded);
+                batch = this.#nextBatch(material, shaded, grid);
             }
             if (entry.batch !== this.#serial) {
                 entry.batch = this.#serial;
@@ -402,6 +448,7 @@ export class WebGPUSpriteBatcher {
             entry.width,
             entry.height,
             relief ? slot + NORMAL_SLOT : slot,
+            shaded ? grid : (sprite.tint ?? NO_TINT),
         );
         batch.count++;
         this.#count++;
@@ -451,9 +498,9 @@ export class WebGPUSpriteBatcher {
                 pass.setPipeline(shaded);
                 pass.setVertexBuffer(0, this.#sprites.buffer);
                 pass.setBindGroup(1, this.#singleGroupOf(batch));
-                pass.setBindGroup(2, this.#groupOfParameters(), batch.offsets, 0, 2);
+                pass.setBindGroup(2, this.#groupOfParameters(), batch.offsets, 0, 3);
                 pass.setBindGroup(3, this.#groupOfLights(), batch.lights, 0, 1);
-                pass.draw(4, batch.count, 0, batch.first);
+                pass.draw(gridVertices(batch.grid), batch.count, 1, batch.first);
                 continue;
             }
             if (batch.lit) {
@@ -498,6 +545,7 @@ export class WebGPUSpriteBatcher {
         this.#unlitOffset = -1;
         this.#currentNormals = undefined;
         this.#lastNormals = undefined;
+        this.#viewOffset = -1;
         this.#shaded = false;
         // Shaders can change between runs
         this.#lastMaterial = undefined;
@@ -525,13 +573,14 @@ export class WebGPUSpriteBatcher {
             entries: [
                 { binding: 0, resource },
                 { binding: 1, resource },
+                { binding: 2, resource: { buffer, size: VIEW_FLOATS * 4 } },
             ],
         });
         return this.#parametersGroup;
     }
 
     /** Starts a batch: plain, or of the sprites of `material`. */
-    #nextBatch(material?: BrioMaterial, shaded?: CanvasPipeline): SpriteBatch {
+    #nextBatch(material?: BrioMaterial, shaded?: CanvasPipeline, grid: number = 0): SpriteBatch {
         const batch = (this.#batches[this.#batchCount++] ??= {
             copies: new Array<ImageCopy | undefined>(SPRITE_TEXTURE_SLOTS).fill(undefined),
             smooth: new Array<boolean>(SPRITE_TEXTURE_SLOTS).fill(false),
@@ -541,7 +590,8 @@ export class WebGPUSpriteBatcher {
             plane: -1,
             material: undefined,
             shaded: undefined,
-            offsets: new Uint32Array(2),
+            offsets: new Uint32Array(3),
+            grid: 0,
             group: undefined,
             groupViews: new Array<GPUTextureView | undefined>(SPRITE_TEXTURE_SLOTS).fill(undefined),
             groupSmooth: new Array<boolean>(SPRITE_TEXTURE_SLOTS).fill(false),
@@ -561,25 +611,29 @@ export class WebGPUSpriteBatcher {
         batch.plane = -1;
         batch.material = material;
         batch.shaded = shaded;
+        batch.grid = grid;
         batch.lit = this.#hasLights;
         // Plain sprites without lights read no block
         if (batch.lit || shaded) batch.lights[0] = this.#blockOffset();
         if (material && shaded) {
             this.#shaded = true;
             const { parameters } = material;
-            const { colorOf } = this.#options;
+            const { colorOf, globals } = this.#options;
             batch.offsets[0] = pushShaderParameters(
                 this.#parameters,
                 shaded.fragmentParameters,
                 parameters,
+                globals.values,
                 colorOf,
             );
             batch.offsets[1] = pushShaderParameters(
                 this.#parameters,
                 shaded.vertexParameters,
                 parameters,
+                globals.values,
                 colorOf,
             );
+            batch.offsets[2] = this.#offsetOfView();
         }
         return batch;
     }

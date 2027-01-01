@@ -1,5 +1,6 @@
 import type { BrioDOMRoot } from "./BrioDOMRoot";
 import type { BrioVirtualInput } from "../input/BrioVirtualInput";
+import { stickDeflection } from "../input/stickDeflection";
 
 /** When on-screen controls are visible. */
 export type BrioVirtualControlVisibility = "touch" | "always";
@@ -270,6 +271,8 @@ export class BrioVirtualStick extends BrioVirtualControl {
     #centerY = 0;
     #scale = 1;
     #value = { x: 0, y: 0 };
+    /** Push on both axes, then the place of the knob in radii. */
+    readonly #push = new Float64Array(4);
 
     /**
      * Creates the stick and appends its element to `root`.
@@ -365,20 +368,12 @@ export class BrioVirtualStick extends BrioVirtualControl {
 
     protected moved(event: PointerEvent): void {
         const reach = this.#radius * this.#scale;
-        let dx = (event.clientX - this.#centerX) / reach;
-        let dy = (event.clientY - this.#centerY) / reach;
-        const length = Math.hypot(dx, dy);
-        if (length > 1) {
-            dx /= length;
-            dy /= length;
-        }
-        this.#moveKnob(dx, dy);
-        // Dead zone on the length, then rescaled so the output still reaches 1
-        const clamped = Math.min(1, length);
-        const dead = this.#deadzone;
-        const strength = clamped <= dead ? 0 : (clamped - dead) / (1 - dead);
-        const k = clamped > 0 ? strength / clamped : 0;
-        this.#value = { x: dx * k, y: dy * k };
+        const push = this.#push;
+        const dx = (event.clientX - this.#centerX) / reach;
+        const dy = (event.clientY - this.#centerY) / reach;
+        stickDeflection(dx, dy, this.#deadzone, push);
+        this.#moveKnob(push[2], push[3]);
+        this.#value = { x: push[0], y: push[1] };
         this.input.inject({
             device: "virtual",
             control: this.control,

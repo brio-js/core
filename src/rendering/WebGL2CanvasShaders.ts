@@ -2,6 +2,7 @@ import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioShader, BrioShaderHooks } from "../assets/BrioShader";
 import { glslHook } from "../assets/ShaderIncludes";
 import { BrioConsole } from "../debugging/BrioConsole";
+import { CANVAS_INFLUENCES, INFLUENCE_BINDING_GL, INFLUENCE_BLOCK_GL } from "./gpu/Influences";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { glslErrors } from "./gpu/ShaderReport";
 import { spriteLightsGlsl } from "./gpu/SpriteLights";
@@ -11,7 +12,17 @@ import type { ParameterLocations } from "./WebGL2ShaderParameters";
 const BUILT_INS = `uniform highp float brio_time;
 uniform highp vec2 brio_invSize;
 #define TIME brio_time
-#define RESOLUTION (2.0 / brio_invSize)`;
+#define RESOLUTION (2.0 / brio_invSize)
+#define CANVAS_SHADER`;
+
+/** Places of the world and of the sprite, from `brio_base` and `brio_axes`: the box of the sprite in the world. */
+const PLACES = `vec2 spriteToWorld(vec2 place) { return brio_base + brio_axes.xy * place.x + brio_axes.zw * place.y; }
+vec2 worldToSprite(vec2 place) {
+    float area = brio_axes.x * brio_axes.w - brio_axes.y * brio_axes.z;
+    if (area == 0.0) return vec2(0.0);
+    vec2 at = place - brio_base;
+    return vec2(at.x * brio_axes.w - at.y * brio_axes.z, at.y * brio_axes.x - at.x * brio_axes.y) / area;
+}`;
 
 /**
  * GLSL of a sprite batch drawn with the hooks of a `BrioShader` whose domain is `"canvas"`. The instance attributes are
@@ -30,15 +41,29 @@ layout(location = 0) in vec2 brio_origin;
 layout(location = 1) in vec4 brio_edges;
 layout(location = 2) in vec4 brio_uvRect;
 layout(location = 3) in vec2 brio_look;
+layout(location = 4) in float brio_grid;
+// Canvas pixels to the world: the two axes, and the origin
+uniform highp vec4 brio_viewAxes;
+uniform highp vec2 brio_viewBase;
 uniform highp vec2 brio_imageSize;
 ${BUILT_INS}
 out highp vec2 brio_box;
 flat out highp vec4 brio_rect;
 flat out highp vec2 brio_size;
 flat out highp float brio_opacity;
-${glslHook(hooks.vertex)}
+flat out highp vec2 brio_base;
+flat out highp vec4 brio_axes;
+${PLACES}
+${glslHook(hooks.vertex, CANVAS_INFLUENCES)}
 void main() {
-    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    // A strip of rows of cells, which starts at vertex 1 (gridVertices())
+    ivec2 cells = ivec2(int(brio_grid) % 256, int(brio_grid) / 256);
+    int across = 2 * cells.x + 4;
+    int k = clamp(gl_VertexID % across - 1, 0, across - 3);
+    vec2 corner = vec2(float(k >> 1), float(gl_VertexID / across + (k & 1))) / vec2(cells);
+    mat2 toWorld = mat2(brio_viewAxes.xy, brio_viewAxes.zw);
+    brio_base = toWorld * brio_origin + brio_viewBase;
+    brio_axes = vec4(toWorld * brio_edges.xy, toWorld * brio_edges.zw);
     brio_box = corner;
     brio_rect = brio_uvRect;
     brio_size = (brio_uvRect.zw - brio_uvRect.xy) * brio_imageSize;
@@ -55,6 +80,9 @@ in highp vec2 brio_box;
 flat in highp vec4 brio_rect;
 flat in highp vec2 brio_size;
 flat in highp float brio_opacity;
+flat in highp vec2 brio_base;
+flat in highp vec4 brio_axes;
+${PLACES}
 ${spriteLightsGlsl("brio_")}
 out vec4 brio_color;
 vec2 brio_dx;
@@ -72,7 +100,7 @@ vec4 sampleSprite(vec2 uv) {
     vec4 texel = textureGrad(brio_image, at, brio_dx, brio_dy);
     return texel.a > 0.0 ? vec4(texel.rgb / texel.a, texel.a) : vec4(0.0);
 }
-${glslHook(hooks.fragment)}
+${glslHook(hooks.fragment, CANVAS_INFLUENCES)}
 void main() {
     vec2 span = brio_rect.zw - brio_rect.xy;
     brio_dx = dFdx(brio_box) * span;
@@ -89,6 +117,13 @@ ${hooks.fragment ? "    fragment(color);" : ""}
     };
 }
 
+/** Points the block of influences of `program`, if it reads one, to the buffer of the backend. @internal */
+export function bindInfluences(gl: WebGL2RenderingContext, program: WebGLProgram): void {
+    const index = gl.getUniformBlockIndex(program, INFLUENCE_BLOCK_GL);
+    // gl.INVALID_INDEX
+    if (index !== 0xffffffff) gl.uniformBlockBinding(program, index, INFLUENCE_BINDING_GL);
+}
+
 /** A linked program of a canvas shader. @internal */
 export interface CanvasProgram {
     readonly program: WebGLProgram;
@@ -96,6 +131,8 @@ export interface CanvasProgram {
     readonly invSize: WebGLUniformLocation | null;
     readonly imageSize: WebGLUniformLocation | null;
     readonly lights: WebGLUniformLocation | null;
+    readonly viewAxes: WebGLUniformLocation | null;
+    readonly viewBase: WebGLUniformLocation | null;
     readonly parameters: ParameterLocations;
 }
 
@@ -187,6 +224,7 @@ export class WebGL2CanvasShaders {
         gl.deleteShader(vs);
         gl.deleteShader(fs);
         shader.reportCompile({ backend: "webgl2", version: shader.version, ok: true, errors: [] });
+        bindInfluences(gl, program);
         gl.useProgram(program);
         gl.uniform1i(gl.getUniformLocation(program, "brio_image"), 0);
         return {
@@ -195,6 +233,8 @@ export class WebGL2CanvasShaders {
             invSize: gl.getUniformLocation(program, "brio_invSize"),
             imageSize: gl.getUniformLocation(program, "brio_imageSize"),
             lights: gl.getUniformLocation(program, "brio_lights"),
+            viewAxes: gl.getUniformLocation(program, "brio_viewAxes"),
+            viewBase: gl.getUniformLocation(program, "brio_viewBase"),
             parameters: new Map(),
         };
     }

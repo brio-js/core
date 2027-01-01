@@ -86,6 +86,17 @@ void surface(inout BrioSurface s) {
                     sources: buildShaderSources(features, retro),
                 });
             }
+            const reads =
+                "for (int i = 0; i < BRIO_INFLUENCE_COUNT; i++) color += BRIO_INFLUENCES[i].velocity;";
+            variants.push({
+                name: "sway",
+                sources: buildShaderSources(0, {
+                    vertex: `#include <brio/sway>
+void vertex(inout vec3 position, inout vec3 normal) { position = brio_sway(position, 1.0, 0.5); }`,
+                    fragment: `#include <brio/sway>
+void surface(inout BrioSurface s) { vec3 color = brio_push(s.worldPosition); ${reads} s.emissive = color; }`,
+                }),
+            });
             const canvasVertex = `uniform vec2 uMove;
 void vertex(inout vec2 position) { position += uMove * sin(TIME) / RESOLUTION; }`;
             const canvasFragment = `uniform vec3 uTint;
@@ -97,6 +108,12 @@ void fragment(inout vec4 color) {
                 "canvas fragment": { fragment: canvasFragment },
                 "canvas vertex": { vertex: canvasVertex },
                 "canvas both": { fragment: canvasFragment, vertex: canvasVertex },
+                "canvas sway": {
+                    vertex: `#include <brio/sway>
+void vertex(inout vec2 corner) { corner = brio_sway(corner, 8.0); }`,
+                    fragment: `#include <brio/sway>
+void fragment(inout vec4 c) { vec3 color = brio_push(vec3(spriteToWorld(UV), 0.0)); ${reads} c.rgb = color; }`,
+                },
             })) {
                 variants.push({ name, sources: buildCanvasShaderSources(canvasHooks) });
             }

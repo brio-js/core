@@ -55,7 +55,8 @@ export async function engineBytesPerFrame(
             const B = (await import("/dist/index.js" as string)) as typeof import("../src/index");
             // Boxes with a shadow-casting sun, half of them outside the view: they still reach the shadow map
             const shadows = scenario === "shadows3d" || scenario === "lampshadows3d";
-            // The same with cascades, and a lamp and a spot with shadows among the boxes (R-07)
+            // The same with cascades, a lamp and a spot with shadows among the boxes, of which some are bent by a shader and
+            // others cut out by a texture (R-07)
             const shadowMaps = scenario === "lampshadows3d";
             // One instanced mesh (34 instances, 2 grid cells) per object, all under a parent that moves every frame,
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
@@ -68,7 +69,7 @@ export async function engineBytesPerFrame(
             // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01);
-            // "shaded2d" gives them custom shaders
+            // "shaded2d" gives them custom shaders, a grid and an influence
             const shaded = scenario === "shaded2d";
             // "lights2d" puts moving lamps between them, and a normal map on one of the images (T-04)
             const lamps = scenario === "lights2d";
@@ -112,7 +113,7 @@ export async function engineBytesPerFrame(
                 pixelRatio: 1,
                 pauseWhenHidden: false,
             });
-            // Passes drawn into a smaller image and enlarged (Q-01)
+            // Passes drawn into a smaller image and enlarged (Q-01), lit by an environment that is also the sky (R-05)
             if (scenario === "scaled3d" || glow) game.rendering.renderScale = 0.5;
             const box = B.BrioMesh.createBox("box");
             const bent = new B.BrioMesh(
@@ -173,6 +174,26 @@ export async function engineBytesPerFrame(
                           skinned ? bent : B.BrioMesh.createBox("box"),
                           B.BrioMesh.createBox("far"),
                           new B.BrioMaterial("mat", { color: "#f80" }),
+                          ...(shadowMaps
+                              ? [
+                                    new B.BrioShader("shd", {
+                                        glsl: {
+                                            vertex: "uniform float uLean; void vertex(inout vec3 p, inout vec3 n) { p.x += p.y * uLean * sin(TIME); }",
+                                        },
+                                        wgsl: {
+                                            vertex: "struct BrioParameters { uLean: f32 }; fn vertex(p: ptr<function, vec3f>, n: ptr<function, vec3f>) { (*p).x += (*p).y * parameters.uLean * sin(TIME); }",
+                                        },
+                                    }),
+                                    new B.BrioMaterial("mat_bent", {
+                                        shader: "shd",
+                                        parameters: { uLean: 0.3 },
+                                    }),
+                                    new B.BrioMaterial("mat_cut", {
+                                        texture: new B.BrioTexture(svg(16, 16)),
+                                        alphaCutoff: 0.5,
+                                    }),
+                                ]
+                              : []),
                           ...(props || sparks ? [new B.BrioSprite("spr", svg(16, 16))] : []),
                       ]
                     : [
@@ -185,10 +206,12 @@ export async function engineBytesPerFrame(
                           new B.BrioShader("shd2d", {
                               domain: "canvas",
                               glsl: {
+                                  vertex: "#include <brio/sway>\nuniform float uWind; void vertex(inout vec2 c) { c = brio_sway(c, uWind); }",
                                   fragment:
                                       "uniform vec3 uTint; uniform float uMix; void fragment(inout vec4 c) { c.rgb = mix(c.rgb, uTint, uMix * abs(sin(TIME))); }",
                               },
                               wgsl: {
+                                  vertex: "#include <brio/sway>\nstruct BrioParameters { uWind: f32 }; fn vertex(c: ptr<function, vec2f>) { *c = brio_sway(*c, parameters.uWind); }",
                                   fragment:
                                       "struct BrioParameters { uTint: vec3f, uMix: f32 }; fn fragment(c: ptr<function, vec4f>) { *c = vec4f(mix((*c).rgb, parameters.uTint, parameters.uMix * abs(sin(TIME))), (*c).a); }",
                               },
@@ -283,6 +306,9 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
+                            if (scenario === "scaled3d") {
+                                cam.environment = cam.sky = B.BrioEnvironment.studio("env");
+                            }
                             if (glow) {
                                 const table = new B.BrioTexture(svg(256, 16));
                                 cam.toneMapping = "aces";
@@ -354,7 +380,11 @@ export async function engineBytesPerFrame(
                                     pixelsPerUnit: 1,
                                     lit: i % 2 === 0,
                                 })
-                              : new B.BrioObject3D(`b${i}`, "box", "mat");
+                              : new B.BrioObject3D(
+                                    `b${i}`,
+                                    "box",
+                                    shadowMaps ? ["mat", "mat_bent", "mat_cut"][i % 3] : "mat",
+                                );
                         if (levels) {
                             cube.lod = lod;
                             if (i % 3 === 0) cube.cullDistance = 40;
@@ -464,7 +494,12 @@ export async function engineBytesPerFrame(
                         // Two materials between plain sprites and texts: every sprite is a batch
                         if (mixed && i % 3 === 0) object.tint = "#ff8040";
                         if (mixed && i % 5 === 0) object.blendMode = "additive";
-                        if (shaded && i % 4 > 0) object.material = `mat${1 + (i % 2)}`;
+                        if (shaded && i % 4 > 0) {
+                            object.material = `mat${1 + (i % 2)}`;
+                            object.meshSprite = { columns: 1, rows: 1 + (i % 4) };
+                            // More than a frame can take: they are sorted by distance (T-05)
+                            game.interaction.add(object, { radius: 30 });
+                        }
                         if (scenario === "collisions") {
                             B.BrioCollision.addRectangle({
                                 object,

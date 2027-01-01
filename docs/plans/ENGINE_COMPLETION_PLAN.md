@@ -335,7 +335,7 @@ must, S. Depends on WP-11. Stone: `rendering`.
 
 Accept: golden tests per operator; default output for lit Lambert content stays documented in the changelog, because it changes visually.
 
-#### WP-19 Environment, sky, fog `[ ]`
+#### WP-19 Environment, sky, fog `[x]` (see R-05 of the lifecycle plan)
 
 should, L. Depends on WP-17, WP-18. Stones: `rendering`, `assets`.
 
@@ -345,7 +345,7 @@ should, L. Depends on WP-17, WP-18. Stones: `rendering`, `assets`.
 
 Accept: PBR metal sphere reflects the environment in a golden test. PMREM generation runs during loading, not in the frame.
 
-#### WP-20 Shadows `[~]` (see R-07 of the lifecycle plan)
+#### WP-20 Shadows `[x]` (without PCSS, which is optional; see R-07 of the lifecycle plan)
 
 must, L. Depends on WP-11, WP-12, WP-16. Stones: `rendering`, `cameras`, `objects`.
 
@@ -612,7 +612,7 @@ game.scenes.push("pause_menu");         // overlay, pauses below; pop() resumes
 
 Accept: an additive level streams in with the first scene still running; progress is monotonic; the test covers cancel, double load and unload during load.
 
-#### WP-32 Transitions `[ ]`
+#### WP-32 Transitions `[x]`
 
 should, S. Depends on WP-31, later WP-42 for shader wipes. Stones: `scenes`, `rendering`.
 

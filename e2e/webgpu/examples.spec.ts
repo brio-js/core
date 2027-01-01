@@ -104,6 +104,13 @@ const EXAMPLES: readonly Example[] = [
         hide: false,
         webgl2: "../retro.spec.ts-snapshots/room-chromium-linux.png",
     },
+    {
+        name: "meadow",
+        path: "/examples/2d-meadow/",
+        frames: 90,
+        hide: false,
+        webgl2: "../sway.spec.ts-snapshots/meadow-chromium-linux.png",
+    },
 ];
 
 /** Fraction of pixels of the shown game canvas that differ by more than 8 levels from an image file. */

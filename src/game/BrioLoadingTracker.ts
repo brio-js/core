@@ -36,7 +36,8 @@ export type BrioAssetKind =
     | "model"
     | "mesh"
     | "material"
-    | "shader";
+    | "shader"
+    | "environment";
 
 /** Where the load of an asset stands. */
 export type BrioLoadingStatus = "loading" | "loaded" | "failed" | "placeholder";

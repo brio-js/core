@@ -70,14 +70,14 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
-| WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
-| WP-20 shadows | Atlas, cascades, spot and point shadows and caching done (R-07); `vertex()` hooks in the pass and PCSS open | R-07 |
+| WP-19 environment | Done: fog, image-based lighting and sky | R-05 |
+| WP-20 shadows | Atlas, cascades, spot and point shadows and caching, `vertex()` hooks and cut-out materials in the pass done (R-07); PCSS, optional, not done | R-07 |
 | WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes are open | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
@@ -86,7 +86,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-42 post-processing | Done (R-06, Q-03) | R-06, Q-03 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
-| WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
+| WP-45 input | Input map, injection and virtual controls, as HTML and as canvas widgets, done | U-06 |
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
 | WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
@@ -373,16 +373,38 @@ the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and i
   with the prefix `brio_` is accepted only if an include of the hook brings it.
 - Includes come from a registry and not from files: a relative `#include "./file"` would need a second round of loading.
 
-Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
-in the shadow pass: it works in the space of the camera.
+Done (2027-01-01), with T-05: global parameters (`game.shaderGlobals`).
 
-#### R-05 Environment lighting and sky `[ ]`
+Done (2027-01-01), with R-07: `vertex()` in the shadow pass. `clip()` does not belong there: it works in the space of the
+camera.
+
+Open: texture parameters on `BrioShader`, and the rest of the list.
+
+#### R-05 Environment lighting and sky `[x]`
 
 P2, L. Depends on R-03, R-06. Design: WP-19.
 
 - `BrioEnvironment` from an equirectangular HDR, prefiltered at load; a procedural default so no asset is required; sky background (solid, gradient, equirectangular).
 
 Accept: as in WP-19.
+
+Done on 2027-01-01: `BrioEnvironment` (a file, `studio()`, `gradient()`, `fromData()`), `camera.environment`,
+`camera.environmentIntensity` and `camera.sky`. Tests: `tests/assets/BrioEnvironment.test.ts`, `e2e/environment.spec.ts`
+(golden balls from mirror to rough, an `.hdr` file loaded, unloaded and loaded again) with its WebGPU twin, four parity
+scenes and the heap scenario `scaled3d`. Decisions:
+- The light is prepared on the CPU, in steps of 8 ms while the asset loads. WP-19 named the generator of Three.js, which
+  runs on the GPU: it would need a twin in each shading language, and its passes would fall into the first frame. So
+  nothing was ported, and both backends upload the same numbers.
+- One texture of 646 x 258 half floats holds it all: six octahedral squares for six roughnesses and one for the diffuse
+  light. An octahedral square needs no cube map and no seam handling beyond a border of one pixel.
+- The roughness of the squares goes by `(i / 5)^2`, so most of them are where reflections still have a shape.
+- Every lit shading takes the diffuse light; only `"standard"` has reflections. It adds to the lights of the scene
+  instead of replacing them, and occlusion dims it as it dims ambient light.
+- `environment` and `sky` are fields of the camera, next to `fog`, and take the asset itself: a scene that shows one light
+  and another background needs no third option. A solid background stays `clearColor`.
+- The sky is drawn after the opaque objects, where the depth is still clear, so what they hide costs nothing. Fog does not
+  cover it: its color would have to match the picture at every height.
+- `.hdr` is the only format with light above white. OpenEXR needs inflate and several codecs, for the same picture.
 
 #### R-06 HDR target, MSAA and effect chain `[x]`
 
@@ -413,7 +435,7 @@ contexts without float images) with its WebGPU twin, 14 parity scenes and the he
   are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
 - Cameras with a `renderTarget` and the passes of an XR session ignore effects.
 
-#### R-07 Shadows completion `[~]` (slice 1: `claude/elegant-mendel-olod79`)
+#### R-07 Shadows completion `[x]` (`claude/elegant-mendel-olod79`)
 
 P1, L. Depends on R-01. Design: WP-20.
 
@@ -438,8 +460,18 @@ both GPU backends: 1 to 4 cascades of the directional light, one tile per spot a
 - **Front faces are drawn**, with a slope offset, a normal offset and a shift toward a lamp, and not the opposite faces that
   WP-20 suggests: planes and other open meshes would not cast.
 
-Open (slice 2): `vertex()` hooks in the shadow pass (a surface that bends casts the shadow of its modeled shape) and cut-out
-materials, which cast as solid; a benchmark of the pass on a real GPU; PCSS, which is optional.
+Done (slice 2, 2027-01-01): surfaces that a `vertex()` hook bends and cut-out materials cast what they show.
+
+- **Programs.** `FEATURE_CAST` makes a variant of the surface program with the matrix of the light and a fragment stage that
+  only cuts. `casterFeatures()` is 0 for all other casters, which keep the depth-only programs and merge across materials.
+- **Caching.** A map with a bent caster is drawn every frame: the shape can depend on `TIME`, on a shared parameter or on
+  `game.interaction`, and following each of them costs more than it saves. `autoUpdate: false` is the way out.
+- `clip()` is left out, because it works in the space of the camera, and so is an opacity that `surface()` sets, because that
+  hook would need the inputs of the light.
+- The pictures of both backends match (`shadow-shapes`, `shadow-shapes-spot`, `shadow-shapes-skinned`).
+- Found on the way: `packStateKey()` cut the features at 4096, so objects that differ in a newer feature could merge.
+
+Not done: PCSS, which is optional, and a benchmark of the pass on a real GPU, which needs a machine with one.
 
 #### R-08 Instancing and static batches `[x]` (slice 1: `feat/r-08-instancing`; slice 2: `feat/r-08-instanced-mesh`; slice 3: `feat/r-08-static-batches`; slice 4: `feat/r-08-grid-culling`)
 
@@ -1073,7 +1105,7 @@ sprites, the 2D canvas) with its WebGPU twin, the parity scene and the heap scen
 - Texts, shapes, particles, tile maps and planes are lit as flat images.
 - Left out, as in WP-39: shadows through `BrioLightOccluder2D`.
 
-#### T-05 Deformable sprites and the interaction field `[ ]`
+#### T-05 Deformable sprites and the interaction field `[x]`
 
 P1, M. Depends on T-01, R-04. Tier: opt-in module plus recipe. Stones: `rendering`, `objects`.
 
@@ -1094,6 +1126,22 @@ game.shaderGlobals.set("uWind", 0.4);
 - Canvas2D: mesh sprites draw undeformed, with one warning.
 
 Engine: mesh sprites, the field, the include. Developer: which objects react and how. Accept: golden of a bent sprite; the field upload is one buffer write per frame regardless of object count.
+
+Done on 2027-01-01: `BrioObject2D.meshSprite`, `game.interaction` (`BrioInteractionField`), `game.shaderGlobals`
+(`BrioShaderGlobals`), the include `<brio/sway>` and the example `2d-meadow`. Tests: `tests/rendering/Interaction.test.ts`,
+`e2e/sway.spec.ts` (golden frames of bent sprites and of bent 3D blades, one write per frame for any number of objects, the
+2D canvas, the example), the parity scenes `sway` and `sway-3d`, and the heap scenario `shaded2d`. Decisions:
+- The grid is drawn without a vertex buffer: the vertex shader finds its cell from the vertex number, so a batch holds
+  sprites of one grid size, and plain sprites keep the strip of four vertices. At most 64 cells each way.
+- 2D and 3D objects have a list of 16 each, because their worlds have different units. Each list takes the nearest to the
+  first camera of its kind, once per frame and not per pass: two halves of a split screen share it.
+- The velocity is measured from the movement between frames, so it is right for an object that physics, a tween or the
+  game moves. It is zero in the first frame, and stays as it was while the
+  time stands still.
+- A program gets the block only when one of its hooks mentions it, and the block is sent only when it changed.
+- The wind is a parameter of `brio_sway()`, not a global of the engine: a game names its own.
+- A material overrides a global of the same name, so one plant can have its own wind.
+- Influences do not reach the `"screen"` domain.
 
 #### T-06 Sprite animator and tweens `[x]`
 
@@ -1327,8 +1375,7 @@ and the heap scenario `widgets`. Decisions:
   widget wins over what is nearer to a side.
 - Nothing reacts while `game.pause()` stops the frames, since nothing would be drawn either: a pause menu keeps the frames
   running, as in the example.
-- Not here: text fields, scrolling and styled runs in a label (use a DOM root), widgets on a layer that a camera moves, and
-  the canvas versions of the virtual stick and button (U-05).
+- Not here: text fields, scrolling and styled runs in a label (use a DOM root), and widgets on a layer that a camera moves.
 
 #### U-03 DOM roots `[x]`
 
@@ -1427,7 +1474,15 @@ Done: `src/input/BrioVirtualInput.ts` (`game.input.virtual`), `src/ui/BrioVirtua
 - Controls feed the input map through a new binding device, `"virtual"`, over named controls, rather than calling actions directly: actions stay rebindable and saved in JSON, a stick works with `axis()` and `value()` like a gamepad stick, and the controls are part of recordings and replays as `"virtual"` input events.
 - The DOM controls use pointer events with pointer capture instead of touch events, so each finger stays with the control it pressed, multi-touch needs no identifier bookkeeping, and a mouse can test them on a desktop (`show: "always"`).
 - A stick follows its first finger only; more fingers on it keep it held but do not steer.
-- Only the DOM versions are built here, since U-03 was merged and U-02 was not. U-02 has landed since: the canvas-widget versions, which would report to the same `game.input.virtual`, are still open.
+- Only the DOM versions are built here, since U-03 was merged and U-02 was not. The canvas versions came later (below).
+
+Done (2027-01-01): `BrioUIVirtualStick` and `BrioUIVirtualButton` (`src/ui/widgets/BrioUIVirtualControls.ts`), which report to the same
+`game.input.virtual`. Tests: `tests/ui/BrioUIVirtualControls.test.ts` and `e2e/touch-controls.spec.ts`. Decisions:
+
+- They are pressed like buttons but never focused: a menu on the same canvas keeps the keyboard and gamepads.
+- What they report is not recorded, as with the requests of widgets: a replay has the touches that moved them.
+- The widget box is the area that takes the finger, so the `zone` of the HTML stick is `floating: true` with a larger box.
+- A control that is hidden, disabled or removed under a finger is let go, or its action would stay down.
 
 #### U-07 React renderer for canvas widgets `[ ]`
 
@@ -1659,10 +1714,14 @@ Done on 2026-12-31: `src/game/BrioSceneManager.ts` and `src/game/BrioSceneLoad.t
 
 P2, S. Depends on C-02, R-06. Design: WP-32. Accept: as in WP-32.
 
-Done on 2026-12-31, without shader wipes: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
+Done on 2026-12-31: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
 
-- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader stay with R-06, as one more `type`.
+- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader came later, as one more `type` (below).
 - The cover waits for the new scene, so a slow load is never seen half done. With `loading`, that scene opens as an overlay, which stops the old one, and the load is held until the canvas is covered again.
+- Added on 2027-01-01, the covers made by a shader: `type: "dissolve"` (`src/game/dissolveMaterial.ts`), and a `BrioMaterial` as `type`. Tests: `e2e/dissolveScene.ts`, on both GPU backends, and `tests/game/SceneTransition.test.ts`.
+  - They use `"canvas"` shaders on one sprite over the finished frame (`BrioCompositor.drawCover()`), not the `"screen"` domain of WP-32: that one changes the picture of a 3D camera, and a transition also covers 2D games and the `"ui"` layers.
+  - The two scenes are not mixed as in `three: RenderTransitionPass`. The old one is gone before the new one is drawn, which keeps one scene in memory and lets a slow load hide behind the cover.
+  - A shader that cannot run gives a fade, never an uncovered change of scene.
 - The time is that of the game, after its clamp of long frames: a frame that took long does not jump over the transition.
 - Holding input back works on actions (`game.input`). Raw devices and DOM interfaces still answer. A key held through the transition counts as down afterwards, and not as pressed again.
 - Another change of scene ends the transition with `done` as `false`; a new transition goes on from what is covered.
@@ -1755,7 +1814,7 @@ P2, M. Depends on M-01 (package folder pattern). Decision DL-05 (confirmed). A N
 
 Accept: generated levels load through R-09; the tool refuses to overwrite its input without a flag.
 
-#### X-03 Packaging and release `[ ]`
+#### X-03 Packaging and release `[~]` (`claude/elegant-mendel-olod79`; API review open)
 
 P2, M. Design: WP-53, extended.
 
@@ -1764,6 +1823,22 @@ P2, M. Design: WP-53, extended.
 - A quality settings model (`game.rendering.quality = "low" | "medium" | "high" | custom`) that groups render scale, shadows, effects and LOD bias, stored through the state store.
 
 Accept: a new user follows the guide from an empty folder to an installable build.
+
+Done (2027-01-01):
+- **Quality.** `game.rendering.quality` (`src/rendering/quality.ts`) multiplies what the game, its cameras and its lights ask for,
+  and never replaces it, so `"high"` is exactly the game without the setting. It is plain data and needs no storage code of its
+  own: a store of `game.state` with `tier: "local"` keeps it. `"light"` effects leave out only the bloom, the one effect that
+  takes many passes; color grading and the like are the look of a game and stay in `"low"`. Anti-aliasing is not in it, because
+  a backend cannot change it after its start.
+- **Budgets.** `tests/bundle/BundleBudget.test.ts` builds small games with Vite and compares what they load at the start, and each
+  part that loads later, with a number. It runs with the unit tests, so CI needed no new job. Measured: 161 kB gzip at the start
+  for a 2D and for a 3D game, 46 kB for a GPU backend. The roadmap still said 48 kB, which was true of a much smaller engine.
+- **Guide.** `docs/guides/SHIP_A_GAME.md`. Every file of it was run: Chromium reports no installability error, the game starts
+  with its server stopped, and the Electron program draws. The Capacitor project was created but not built, which needs
+  Android Studio or Xcode.
+
+Open: the public API surface review of "Before 1.0", which is a decision of the maintainers, and with it a smaller start for 2D
+games (`@brio-js/core/3d` or an injected 3D module).
 
 #### X-04 Reference examples `[ ]`
 

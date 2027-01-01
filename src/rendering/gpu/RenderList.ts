@@ -1,3 +1,4 @@
+import { FEATURE_KEY_SPAN } from "./MaterialFeatures";
 import { sortInPlace } from "../../tools/sort";
 
 /**
@@ -21,10 +22,10 @@ export interface RenderItem {
     depth: number;
 }
 
-/** Program keys stay below this value; the material id fills the low bits. */
-const PROGRAM_KEY_LIMIT = 2 ** 12;
+/** Program keys stay below this value, which every `FEATURE_*` bit must; the material id fills the low bits. */
+const PROGRAM_KEY_LIMIT = FEATURE_KEY_SPAN;
 /** Material ids stay below this value, so `program * MATERIAL_SPAN + material` is an exact integer. */
-const MATERIAL_SPAN = 2 ** 40;
+const MATERIAL_SPAN = 2 ** 53 / PROGRAM_KEY_LIMIT;
 
 /**
  * Packs the state an opaque item is grouped by into one number: the program first (feature bits and shader

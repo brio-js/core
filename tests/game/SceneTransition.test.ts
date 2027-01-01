@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioModel } from "../../src/assets/BrioModel";
 import { BrioScene } from "../../src/core/BrioScene";
 import { BrioConsole } from "../../src/debugging/BrioConsole";
@@ -7,6 +8,7 @@ import { BrioSceneLoad } from "../../src/game/BrioSceneLoad";
 import {
     BrioSceneTransition,
     type BrioSceneTransitionOptions,
+    type SceneCoverPainter,
     type SceneTransitionFrame,
 } from "../../src/game/BrioSceneTransition";
 import { BrioObject2D } from "../../src/objects/BrioObject2D";
@@ -171,7 +173,11 @@ describe("game.scenes.transition", () => {
 
 describe("the cover", () => {
     /** What a transition draws at half of the cover, going in or away. */
-    function drawn(options: BrioSceneTransitionOptions, revealing: boolean = false): string[] {
+    function drawn(
+        options: BrioSceneTransitionOptions,
+        revealing: boolean = false,
+        drawCover: SceneCoverPainter["drawCover"] = () => false,
+    ): string[] {
         const load = new BrioSceneLoad(fake<BrioScene>({}), "single", false, () => undefined);
         const host = { push: () => load, pop: () => undefined };
         const transition = new BrioSceneTransition(load, host, { duration: 1, ...options }, 0);
@@ -198,7 +204,7 @@ describe("the cover", () => {
             arc: say("arc"),
             fill: say("fill"),
         });
-        transition.draw(ctx, 200, 100);
+        transition.draw(ctx, 200, 100, { drawCover });
         return calls;
     }
 
@@ -221,5 +227,32 @@ describe("the cover", () => {
         const frames: SceneTransitionFrame[] = [];
         drawn({ type: (_ctx, frame) => frames.push({ ...frame }) });
         expect(frames).toEqual([{ cover: 0.5, revealing: false, width: 200, height: 100 }]);
+    });
+
+    it("gives a shader the cover and the image, and fades when it cannot run", () => {
+        const seen: unknown[] = [];
+        const paint: SceneCoverPainter["drawCover"] = (width, height, { parameters }, image) => {
+            seen.push({ width, height, image, ...parameters });
+            return true;
+        };
+        const material = new BrioMaterial("mat_own", { parameters: { uOwn: 3 } });
+        expect(drawn({ type: material, image: "spr_a" }, true, paint)).toEqual([]);
+        expect(drawn({ type: "dissolve", color: "#123456", softness: 0 }, false, paint)).toEqual(
+            [],
+        );
+        expect(seen).toEqual([
+            { width: 200, height: 100, image: "spr_a", uOwn: 3, uCover: 0.5, uRevealing: 1 },
+            {
+                width: 200,
+                height: 100,
+                image: undefined,
+                uCover: 0.5,
+                uRevealing: 0,
+                uColor: "#123456",
+                uNoise: 1,
+                uSoftness: 0.001,
+            },
+        ]);
+        expect(drawn({ type: "dissolve" })).toEqual(["fillRect 0 0 200 100"]);
     });
 });

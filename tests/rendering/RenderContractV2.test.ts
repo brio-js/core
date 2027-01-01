@@ -3,6 +3,7 @@ import { WebGL2Backend } from "../../src/rendering/WebGL2Backend";
 import { Canvas2DBackend } from "../../src/rendering/Canvas2DBackend";
 import { BrioRenderer } from "../../src/rendering/BrioRenderer";
 import { adaptRenderBackend } from "../../src/rendering/LegacyBackendAdapter";
+import { PASS_FLOATS } from "../../src/rendering/gpu/FrameBlocks";
 import { RenderSubmission } from "../../src/rendering/gpu/RenderSubmission";
 import {
     SHADOW_CAST,
@@ -182,7 +183,7 @@ describe("WebGL2Backend render contract v2", () => {
         expect(Array.from(backend.passData.subarray(16, 32))).toEqual(Array.from(vp));
         const passUploads = gl
             .callsOf("bufferSubData")
-            .filter((args) => (args[2] as Float32Array).length === 32);
+            .filter((args) => (args[2] as Float32Array).length === PASS_FLOATS);
         expect(passUploads).toHaveLength(1);
         const camera = gl
             .callsOf("uniformMatrix4fv")

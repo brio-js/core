@@ -103,3 +103,74 @@ test("two simultaneous touches drive a stick and a button", async ({ page }) => 
     await touch("touchEnd", []);
     expect(await probe()).toMatchObject({ axis: 0, jumpDown: false });
 });
+
+test("the controls drawn in the game answer two touches too", async ({ page }) => {
+    await page.goto("/e2e/pages/blank.html");
+    await page.evaluate(async () => {
+        const B = (await import("/dist/index.js" as string)) as typeof import("../src/index");
+        document.body.style.margin = "0";
+        document.body.style.background = "#334155"; // The controls are white and translucent
+        const game = new B.BrioGame({
+            width: 400,
+            height: 300,
+            container: window.__must(document.getElementById("game"), "#game"),
+            pauseWhenHidden: false,
+        });
+        await game.ready();
+        game.useFullScreen("fit"); // Two client pixels per logical pixel
+        game.input.bind("left", { device: "virtual", control: "move", axis: 0, direction: -1 });
+        game.input.bind("right", { device: "virtual", control: "move", axis: 0, direction: 1 });
+        game.input.bind("jump", { device: "virtual", control: "jump" });
+        const controls = new B.BrioUICanvas(game, { name: "controls", padding: 20 });
+        controls.add(
+            new B.BrioUIVirtualStick({
+                control: "move",
+                radius: 50,
+                deadzone: 0,
+                floating: true,
+                width: 200,
+                height: "fill",
+                home: { x: 50, y: 210 },
+            }),
+            new B.BrioUIVirtualButton({ control: "jump", label: "A", anchor: "bottom-right" }),
+        );
+        // The loop runs by itself here, so a press is latched: it may fall in a frame before the probe
+        const state = { axis: 0, jumpDown: false, jumpPressed: false };
+        game.update(() => {
+            state.axis = game.input.axis("left", "right");
+            state.jumpDown = game.input.isDown("jump");
+            state.jumpPressed ||= game.input.isPressed("jump");
+        });
+        game.step(1 / 60);
+        window.probe = () => {
+            game.step(1 / 60);
+            return state;
+        };
+    });
+
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (
+        type: "touchStart" | "touchMove" | "touchEnd",
+        points: { x: number; y: number; id: number }[],
+    ) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+    const probe = () => page.evaluate(() => window.__must(window.probe, "window.probe")());
+
+    // Away from where the stick rests: it comes to the finger
+    const stick = { x: 200, y: 200, id: 1 };
+    const button = { x: 800 - 40 - 72, y: 600 - 40 - 72, id: 2 };
+    await touch("touchStart", [stick]);
+    expect(await probe()).toMatchObject({ axis: 0, jumpDown: false });
+    await touch("touchStart", [stick, button]);
+    await touch("touchMove", [{ ...stick, x: stick.x + 60 }, button]);
+    const both = await probe();
+    expect(both).toMatchObject({ jumpDown: true, jumpPressed: true });
+    expect(both.axis).toBeCloseTo(0.6, 1);
+    await expect(page.locator("#game canvas").first()).toHaveScreenshot("touch-controls.png");
+
+    await touch("touchEnd", [button]);
+    const stickOnly = await probe();
+    expect(stickOnly.jumpDown).toBe(false);
+    expect(stickOnly.axis).toBeCloseTo(0.6, 1);
+    await touch("touchEnd", []);
+    expect(await probe()).toMatchObject({ axis: 0, jumpDown: false });
+});

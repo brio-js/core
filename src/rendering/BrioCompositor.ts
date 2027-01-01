@@ -51,6 +51,8 @@ import {
 import { LightPicker, ViewLights } from "./lightSelection";
 import { placeSprite, SpriteQuads } from "./spriteQuads";
 import { sortInPlace } from "../tools/sort";
+import { BrioInteractionField } from "./BrioInteractionField";
+import { BrioShaderGlobals } from "./BrioShaderGlobals";
 import { drawRasterPlane2D, rasterPlaneDrawOf } from "./BrioRasterPlaneRenderer";
 import { drawTileMaps, type TileChunkSink } from "./BrioTileMapRenderer";
 import { LayerView, resolveLayerView } from "../cameras/layerView";
@@ -61,6 +63,21 @@ type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export interface AssetsById<T> {
     /** Asset registered under the name that `id` stands for in `BrioAssetIdTable.shared`. */
     byId(id: number): T | undefined;
+}
+
+let white: HTMLCanvasElement | undefined;
+
+/** One white pixel, for shaders that are drawn without an image. */
+function whitePixel(): HTMLCanvasElement {
+    if (white) return white;
+    white = document.createElement("canvas");
+    white.width = white.height = 1;
+    const ctx = white.getContext("2d");
+    if (ctx) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, 1, 1);
+    }
+    return white;
 }
 
 const NO_ASSETS: AssetsById<never> = { byId: () => undefined };
@@ -472,13 +489,23 @@ export class BrioCompositor {
     public lodBias: number = 1;
     /** Resolution of every 3D pass, multiplied by `BrioCamera3D.renderScale`; set by `BrioGame`. */
     public renderScale: number = 1;
+    /** Factor on the resolution of every shadow map, `0` for no shadows; set by `BrioGame`. */
+    public shadowScale: number = 1;
+    /** Effects of the cameras that are drawn (`BrioQualitySettings.effects`); set by `BrioGame`. */
+    public drawnEffects: "all" | "light" | "none" = "all";
+    /** The effects of a camera without those that `drawnEffects` leaves out, rewritten for each pass. */
+    readonly #keptEffects: BrioEffect[] = [];
     /** How passes at a lower resolution are enlarged, unless the camera says otherwise. */
     public upscale: UpscaleFilter = "linear";
     /** Whether `#renderScaleOf()` has reported a backend without render scale. */
     #warnedScale: boolean = false;
     /** Whether `#effectsOf()` has reported a backend without effects. */
     #warnedEffects = false;
+    /** Whether `#passParameters()` has reported a backend without skies. */
+    #warnedSky = false;
     #warnedTarget: boolean = false;
+    /** Whether `drawCover()` has reported a shader that it could not use. */
+    #warnedCover: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
     #hasLayerLimits: boolean = false;
@@ -496,6 +523,10 @@ export class BrioCompositor {
     #viewIndex: number = 0;
     /** Game time in seconds, set by `BrioGame` every frame step (custom shaders read it as `TIME`). */
     public time: number = 0;
+    /** What the shaders of the game react to (`game.interaction`). */
+    public readonly interaction = new BrioInteractionField();
+    /** Parameters that the shaders of the game share (`game.shaderGlobals`). */
+    public readonly shaderGlobals = new BrioShaderGlobals();
     /** Pass parameters handed to the 3D backend, reused for every camera. */
     readonly #passParams: RenderPassParameters = {
         cameraX: 0,
@@ -512,6 +543,9 @@ export class BrioCompositor {
         fogNear: 10,
         fogFar: 50,
         fogDensity: 0.04,
+        environment: undefined,
+        environmentIntensity: 1,
+        sky: undefined,
         reuseShadowMap: false,
     };
     /** Draws of the current 3D pass, reused by every pass. */
@@ -566,6 +600,24 @@ export class BrioCompositor {
     readonly #effectMatrix = new Affine2D();
     readonly #queueSprite = (draw: Readonly<SpriteDraw>): boolean =>
         this.#backend2D?.drawSprite?.(draw) ?? false;
+    /** Sprite record of `drawCover()`. */
+    readonly #coverDraw: SpriteDraw = {
+        image: undefined,
+        x: 0,
+        y: 0,
+        ux: 0,
+        uy: 0,
+        vx: 0,
+        vy: 0,
+        sx: 0,
+        sy: 0,
+        sw: 0,
+        sh: 0,
+        opacity: 1,
+        version: 0,
+        smooth: true,
+        needsShader: true,
+    };
     /** Sprite record handed to `drawSprite()`, reused for every sprite. */
     readonly #spriteDraw: SpriteDraw = {
         image: undefined,
@@ -582,6 +634,8 @@ export class BrioCompositor {
         opacity: 1,
         version: -1,
         smooth: true,
+        columns: 1,
+        rows: 1,
         material: undefined,
         tint: NO_TINT,
         additive: false,
@@ -628,6 +682,31 @@ export class BrioCompositor {
         this.#backend3D = backend ? adaptRenderBackend(backend) : undefined;
         this.#meshes = meshes;
         this.#materials = materials;
+        this.#shareShaderInputs(this.#backend3D);
+    }
+
+    /** Hands `backend`, which is new, what its custom shaders read from the game. */
+    #shareShaderInputs(backend: RenderBackend | undefined): void {
+        backend?.setShaderGlobals?.(this.shaderGlobals.values);
+        backend?.setInfluences?.(this.interaction.block);
+    }
+
+    /** Reads the influences where the objects are in this frame, and uploads them when they changed. */
+    #updateInfluences(sources: readonly CompositorSource[]): void {
+        const field = this.interaction;
+        const before = field.version;
+        let camera2D: BrioCamera2D | undefined;
+        let camera3D: BrioCamera3D | undefined;
+        // The scene on top is the one that is played
+        for (let s = sources.length - 1; s >= 0; s--) {
+            const { cameras2D, cameras3D } = sources[s];
+            if (!camera2D && cameras2D.length > 0) camera2D = cameras2D[0];
+            if (!camera3D && cameras3D.length > 0) camera3D = cameras3D[0];
+        }
+        field.update(this.time, camera2D, camera3D);
+        if (field.version === before) return;
+        this.#backend3D?.setInfluences?.(field.block);
+        if (this.#backend2D !== this.#backend3D) this.#backend2D?.setInfluences?.(field.block);
     }
 
     /**
@@ -647,6 +726,7 @@ export class BrioCompositor {
                 ? backend
                 : undefined;
         this.#chunkSink.backend = this.#backend2D;
+        if (this.#backend2D !== this.#backend3D) this.#shareShaderInputs(this.#backend2D);
     }
 
     /**
@@ -729,6 +809,8 @@ export class BrioCompositor {
         this.#sprites.syncSmoothingState();
         this.#pixelRatio = pixelRatio > 0 ? pixelRatio : 1;
 
+        this.#updateInfluences(sources);
+
         let done = false;
         try {
             this.#renderSources(ctx, width, height, gameScale, sources, debug);
@@ -747,6 +829,65 @@ export class BrioCompositor {
             }
             sources[s].world.clearAllDirty();
         }
+    }
+
+    /**
+     * Covers the finished frame with an image drawn by the shader of `material`, for scene transitions.
+     *
+     * @internal
+     * @param image Name of a sprite, or `undefined` for a white image
+     * @returns `false` when there is no GPU 2D renderer, or the shader or the image is not ready; nothing is then drawn
+     */
+    public drawCover(
+        width: number,
+        height: number,
+        material: BrioMaterial,
+        image: string | undefined,
+    ): boolean {
+        const backend = this.#backend2D;
+        if (!backend?.drawSprite || !backend.beginSprites) return this.#refuseCover(material);
+        const draw = this.#coverDraw;
+        const ratio = this.#pixelRatio;
+        draw.ux = width * ratio;
+        draw.vy = height * ratio;
+        draw.material = material;
+        draw.sx = draw.sy = draw.sw = draw.sh = 0;
+        if (image === undefined) draw.image = whitePixel();
+        else {
+            const id = BrioAssetIdTable.shared.intern(image);
+            const sprite = this.#sprites.spriteAssets.byId(id);
+            const element = sprite?.element;
+            if (!sprite || !element?.complete || element.naturalWidth === 0) return false;
+            draw.image = element;
+            const part = sprite.sourceRect;
+            if (part) {
+                draw.sx = part.x;
+                draw.sy = part.y;
+                draw.sw = part.width;
+                draw.sh = part.height;
+            }
+        }
+        if (!backend.beginSprites(0, 0, draw.ux, draw.vy, true, this.time)) return false;
+        backend.setSpriteLights?.(undefined);
+        backend.setSpriteView?.(this.#lightMatrix.set(ratio, 0, 0, ratio, 0, 0));
+        const drawn = backend.drawSprite(draw);
+        backend.endSprites?.();
+        if (!drawn) return this.#refuseCover(material);
+        this.#gpuFrame = backend;
+        this.#present();
+        return true;
+    }
+
+    /** Reports, once, a cover that fades because its shader cannot run. */
+    #refuseCover(material: BrioMaterial): false {
+        if (!this.#warnedCover) {
+            this.#warnedCover = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: a scene transition fades, because the shader of material '${material.name}' cannot be drawn: it needs the GPU 2D renderer and a loaded "canvas" shader that compiles.`,
+            );
+        }
+        return false;
     }
 
     #readMemory(): void {
@@ -973,6 +1114,15 @@ export class BrioCompositor {
         const lit = this.#findLights(source, layer, camera, vx, vy, vw, vh, gameScale);
         const lights = this.#lights;
         const backend = this.#backend2D;
+        if (backend?.setSpriteView) {
+            const ratio = this.#pixelRatio;
+            const matrix = this.#lightMatrix.set(ratio, 0, 0, ratio, 0, 0);
+            matrix.translate(vx, vy);
+            const view = resolveLayerView(this.#lightView, camera, layer, vw, vh, gameScale);
+            this.#applyLayerView(matrix, camera, view, vw, vh, gameScale);
+            if (gameScale !== 1) matrix.scale(gameScale, gameScale);
+            backend.setSpriteView(matrix);
+        }
         if (backend?.setSpriteLights) {
             backend.setSpriteLights(lit ? lights : undefined);
         } else if (lit) {
@@ -1287,8 +1437,18 @@ export class BrioCompositor {
 
     /** Effects of the passes of `camera`; `undefined` without an enabled one, or where the backend draws none. */
     #effectsOf(backend: RenderBackend, camera: BrioCamera3D): readonly BrioEffect[] | undefined {
-        const { effects } = camera;
-        if (camera.renderTarget || !hasActiveEffects(effects)) return undefined;
+        if (camera.renderTarget || this.drawnEffects === "none") return undefined;
+        let { effects } = camera;
+        if (this.drawnEffects === "light") {
+            const kept = this.#keptEffects;
+            let count = 0;
+            for (let i = 0; i < effects.length; i++) {
+                if (effects[i].kind !== "bloom") kept[count++] = effects[i];
+            }
+            if (kept.length > count) kept.length = count;
+            effects = kept;
+        }
+        if (!hasActiveEffects(effects)) return undefined;
         if (backend.capabilities.effects) return effects;
         if (!this.#warnedEffects) {
             this.#warnedEffects = true;
@@ -1564,6 +1724,9 @@ export class BrioCompositor {
             const result = sprites.spriteDrawOf(obj, matrix, draw);
             if (result === SpriteDrawResult.Nothing) continue;
             draw.material = obj.materialId === 0 ? undefined : this.#materials.byId(obj.materialId);
+            const cells = obj.meshSprite;
+            draw.columns = cells ? cells.columns : 1;
+            draw.rows = cells ? cells.rows : 1;
             if (
                 result === SpriteDrawResult.Sprite &&
                 backend &&
@@ -1943,6 +2106,7 @@ export class BrioCompositor {
     }
 
     #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {
+        this.#lightEnvironment.shadowScale = this.shadowScale;
         const environment = buildLightingEnvironment(lights, this.#lightEnvironment);
         backend.setLights?.(environment);
         this.#lightPicker.begin(environment);
@@ -1982,6 +2146,7 @@ export class BrioCompositor {
         pass.clearColor = camera.clearColor;
         pass.keepColor =
             !camera.clearColor &&
+            !camera.sky?.isLoaded &&
             (camera.layerOrder !== undefined || camera.pixelCamera !== undefined);
         pass.viewProjection = viewProj;
         const scale = camera.renderTarget ? 1 : this.#renderScaleOf(backend, camera);
@@ -1991,7 +2156,7 @@ export class BrioCompositor {
         if (scale < this.#stats.renderScale3D) this.#stats.renderScale3D = scale;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;
-        this.#passParameters(camera).reuseShadowMap = reuse;
+        this.#passParameters(camera, backend.capabilities.gpu).reuseShadowMap = reuse;
         backend.beginPass(pass);
 
         const submission = this.#submission;
@@ -2643,7 +2808,7 @@ export class BrioCompositor {
     }
 
     /** Fills the reused pass parameters from `camera` (position, tone mapping, exposure, fog). */
-    #passParameters(camera: BrioCamera3D): RenderPassParameters {
+    #passParameters(camera: BrioCamera3D, gpu: boolean): RenderPassParameters {
         const p = this.#passParams;
         const position = camera.eyePosition;
         p.cameraX = position.x;
@@ -2665,6 +2830,16 @@ export class BrioCompositor {
             p.fogDensity = fog.density ?? 0.04;
         } else {
             p.fogMode = 0;
+        }
+        p.environment = camera.environment;
+        p.environmentIntensity = camera.environmentIntensity;
+        p.sky = camera.sky;
+        if (camera.sky && !gpu && !this.#warnedSky) {
+            this.#warnedSky = true;
+            BrioConsole.report(
+                "warn",
+                "BrioCompositor: this backend draws no sky and no reflections of an environment; they need WebGPU or WebGL2.",
+            );
         }
         return p;
     }

@@ -8,6 +8,12 @@ declare global {
     interface Window {
         /** The text reveal of the visual novel example. */
         brioReveal?: BrioTextReveal;
+        /** State of the meadow example. */
+        meadow?: {
+            walk: { x: number };
+            wind: { value: number };
+            flowers: { x: number; swing: { value: number } }[];
+        };
         /** The storage class, exposed by the file storage spec. */
         BrioStorage?: typeof BrioStorage;
         /** Reports what a page observed (clicks, input states), for the DOM root and touch specs. */

@@ -1,4 +1,5 @@
-import { BrioMaterial } from "../../assets/BrioMaterial";
+import type { BrioEnvironment } from "../../assets/BrioEnvironment";
+import { BrioMaterial, type ShaderParameterValue } from "../../assets/BrioMaterial";
 import { BrioMesh } from "../../assets/BrioMesh";
 import type { BrioShader } from "../../assets/BrioShader";
 import type { BrioTexture } from "../../assets/BrioTexture";
@@ -47,6 +48,12 @@ export interface RenderPassParameters {
     fogFar: number;
     /** Density of exponential fog, per world unit (`BrioFog.density`, defaults to `0.04`). */
     fogDensity: number;
+    /** Light around the scene (`BrioCamera3D.environment`), when its picture is loaded. */
+    environment?: BrioEnvironment | undefined;
+    /** What that light is multiplied by (`BrioCamera3D.environmentIntensity`). */
+    environmentIntensity?: number;
+    /** Panorama drawn behind everything (`BrioCamera3D.sky`), when its picture is loaded. */
+    sky?: BrioEnvironment | undefined;
     /**
      * Whether this pass may reuse the shadow map of the previous pass: set by the compositor for the second and
      * later views of one camera in a frame (the eyes of a headset), which share the light box and the casters.
@@ -158,6 +165,12 @@ export interface SpriteDraw {
      * `parameters` apply. Plain sprite when omitted, or when the backend cannot use the shader.
      */
     material?: BrioMaterial | undefined;
+    /** Whether `drawSprite()` refuses the sprite, instead of drawing it plain, when the shader of `material` cannot be used. */
+    needsShader?: boolean;
+    /** Columns of cells the sprite is drawn with, for a shader that bends it (`1` when omitted). Needs a `material`. */
+    columns?: number;
+    /** Rows of cells, like `columns`. */
+    rows?: number;
     /** Color the image is multiplied with, as `0xRRGGBB` (white when omitted). Not applied with a `material`. */
     tint?: number;
     /** Whether the sprite adds its light to what is under it instead of covering it. Not applied with a `material`. */
@@ -167,6 +180,16 @@ export interface SpriteDraw {
      * `setSpriteLights()` is on, and not with a `material`.
      */
     normals?: SpriteImage | undefined;
+}
+
+/** An affine matrix from the 2D world to the canvas (`RenderBackend.setSpriteView()`). */
+export interface SpriteView {
+    readonly a: number;
+    readonly b: number;
+    readonly c: number;
+    readonly d: number;
+    readonly e: number;
+    readonly f: number;
 }
 
 /**
@@ -367,9 +390,11 @@ export interface RenderBackend {
      * instances of a `BrioInstancedMesh`); a mesh, texture or set of instances is uploaded again and a render target
      * allocated again if used later.
      *
-     * @param resource Mesh, texture, render target or instance data whose GPU copy is released
+     * @param resource Mesh, texture, environment, render target or instance data whose GPU copy is released
      */
-    release?(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void;
+    release?(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void;
 
     /**
      * Optional (`capabilities.sprites2D`): frees the GPU copy of an image drawn by `drawSprite()`, uploaded
@@ -419,6 +444,29 @@ export interface RenderBackend {
      * @param lights Block described in `rendering/gpu/SpriteLights.ts` (reused by the caller), or `undefined` for none
      */
     setSpriteLights?(lights: Float32Array | undefined): void;
+
+    /**
+     * Optional (`capabilities.sprites2D`): sets where the world is on the canvas for the sprites drawn from now on, which
+     * custom shaders read through `spriteToWorld()` and `worldToSprite()`.
+     *
+     * @param view World to canvas pixels, `x' = a * x + c * y + e` and `y' = b * x + d * y + f` (reused by the caller)
+     */
+    setSpriteView?(view: Readonly<SpriteView>): void;
+
+    /**
+     * Optional: sets the influences that custom shaders read as `BRIO_INFLUENCES`, for every draw from now on. Called at
+     * most once per frame, when they changed.
+     *
+     * @param block Block described in `rendering/gpu/Influences.ts` (reused by the caller)
+     */
+    setInfluences?(block: Float32Array): void;
+
+    /**
+     * Optional: sets the parameters that custom shaders read when their material or effect has none of the same name.
+     *
+     * @param values Values by name, read at every draw
+     */
+    setShaderGlobals?(values: Readonly<Record<string, ShaderParameterValue>>): void;
 
     /**
      * Optional (`capabilities.sprites2D`): draws a raster plane in the current run, in submission order with its

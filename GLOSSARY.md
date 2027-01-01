@@ -41,7 +41,7 @@ A scene opened over the others by `game.scenes.push()`, such as a pause menu. It
 _Avoid_: Modal, Popup Scene
 
 **Scene Transition (`BrioSceneTransition`)**:
-A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`).
+A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`): a fade, a wipe, an iris, a dissolve, or one drawn by the game or its shader.
 _Avoid_: Transition (alone, which is a way between animation states), Screen Wipe, Crossfade (the two scenes are never mixed)
 
 **Loading Scene**:
@@ -158,6 +158,14 @@ _Avoid_: Shader Type, Shader Stage
 Code shared between shaders, brought into a hook by a line `#include <name>`. Names that start with `brio/` belong to the engine.
 _Avoid_: Shader Library, Shader Chunk
 
+**Shader Globals (`game.shaderGlobals`)**:
+Shader parameters that every shader of a game shares, such as the strength of the wind. A material that sets one of the same name keeps its own.
+_Avoid_: Global Uniforms, Shader Constants
+
+**Influence (`game.interaction.add()`)**:
+An object that shaders react to, seen as a place with a radius, a strength and a velocity. The **interaction field** (`BrioInteractionField`) is the set of them.
+_Avoid_: Force Field, Attractor, Collider (an influence moves only pictures)
+
 **Shader Variant (`BrioShaderVariant`)**:
 The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU. The variants are written separately and never translated into each other.
 _Avoid_: Shader Version, Translation (the feature combinations of the built-in shader are not variants in this sense)
@@ -238,6 +246,10 @@ _Avoid_: Slot, Before/After Upscale
 How a game smooths jagged edges: `"msaa"` takes several samples per pixel, `"fxaa"` smooths the finished picture (`BrioFXAA`), `"none"` leaves them.
 _Avoid_: Smoothing (used by sprites and images)
 
+**Quality (`game.rendering.quality`)**:
+How much detail a game draws on the device it runs on: a level (`"low"`, `"medium"`, `"high"`) or settings of its own, applied on top of what the game, its cameras and its lights ask for. It changes the picture, not the game.
+_Avoid_: Graphics Preset, Performance Mode
+
 **Dynamic Resolution (`game.rendering.dynamicResolution`)**:
 A Render Scale the engine chooses from the time between frames, between two limits.
 _Avoid_: Adaptive Quality
@@ -254,8 +266,12 @@ _Avoid_: Z-Index, Depth, Priority
 A light of a scene's 3D passes: `"ambient"`, `"hemisphere"`, `"directional"`, `"point"` or `"spot"`; the last three can cast shadows. Without lights, a default rig is used.
 _Avoid_: Lamp, LightSource
 
+**Environment (`BrioEnvironment`)**:
+A panorama of the light around a place. A 3D camera lights its scene with it (`camera.environment`) and can draw it behind everything as the **sky** (`camera.sky`). Its blurred copies for rough surfaces are made while it loads.
+_Avoid_: Skybox, Cubemap, Reflection Probe
+
 **Shadow Map**:
-The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed.
+The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed or a shader bends something in it.
 _Avoid_: Shadow Texture, Shadow Buffer
 
 **Cascade**:
@@ -536,8 +552,8 @@ _Avoid_: Command, Control, Keybind (for the action itself)
 Applying an input event (`game.input.inject(event)`, a `BrioInputEvent`) through the same path a DOM event takes, without the device: for tests, bots and replays.
 _Avoid_: Fake Input, Simulated Event
 
-**Virtual Control (`BrioVirtualStick`, `BrioVirtualButton`)**:
-An on-screen stick or button in a **DOM Root** that reports a named control of `game.input.virtual`, bound to actions with `{ device: "virtual", control }` like a key or a gamepad button.
+**Virtual Control (`BrioVirtualStick`, `BrioVirtualButton`, `BrioUIVirtualStick`, `BrioUIVirtualButton`)**:
+An on-screen stick or button, in a **DOM Root** or as a canvas widget, that reports a named control of `game.input.virtual`, bound to actions with `{ device: "virtual", control }` like a key or a gamepad button.
 _Avoid_: Virtual Joystick, Touch Button, On-Screen Gamepad
 
 **Input Recording (`BrioInputRecording`)**:
@@ -661,6 +677,10 @@ _Avoid_: Color Filter, Overlay
 **Blend Mode (`object.blendMode`)**:
 Whether a 2D object covers what is under it (`"normal"`) or adds its light to it (`"additive"`).
 _Avoid_: Composite Operation
+
+**Mesh Sprite (`object.meshSprite`)**:
+A sprite drawn as a grid of cells instead of one rectangle, so that a shader can bend it.
+_Avoid_: Deformable Sprite, Sprite Mesh
 
 **Y-Sort (`layer.ySort`)**:
 Drawing the objects of one depth from top to bottom, by their bottom edge in the world.

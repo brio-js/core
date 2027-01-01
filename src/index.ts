@@ -25,6 +25,7 @@ import { BrioMaterial as Material } from "./assets/BrioMaterial";
 import { BrioBitmapFont as BitmapFont } from "./assets/BrioBitmapFont";
 import { BrioPalette as Palette } from "./assets/BrioPalette";
 import { BrioBitmapText as BitmapText } from "./objects/BrioBitmapText";
+import { BrioEnvironment as Environment } from "./assets/BrioEnvironment";
 import { BrioFont as Font } from "./assets/BrioFont";
 import { BrioShader as Shader } from "./assets/BrioShader";
 import { BrioModel as Model } from "./assets/BrioModel";
@@ -89,6 +90,10 @@ import { BrioUIImage as UIImage } from "./ui/widgets/BrioUIImage";
 import { BrioUIButton as UIButton } from "./ui/widgets/BrioUIButton";
 import { BrioUIProgressBar as UIProgressBar } from "./ui/widgets/BrioUIProgressBar";
 import { BrioUISlider as UISlider } from "./ui/widgets/BrioUISlider";
+import {
+    BrioUIVirtualButton as UIVirtualButton,
+    BrioUIVirtualStick as UIVirtualStick,
+} from "./ui/widgets/BrioUIVirtualControls";
 import { BrioUIWidget as UIWidget } from "./ui/widgets/BrioUIWidget";
 import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
 import { BrioSceneLoad as SceneLoad } from "./game/BrioSceneLoad";
@@ -127,6 +132,7 @@ import { BrioStorageQuotaError as StorageQuotaError } from "./storage/BrioStorag
 import { BrioRenderer as Renderer } from "./rendering/BrioRenderer";
 import { Canvas2DBackend } from "./rendering/Canvas2DBackend";
 import { WebGL2Backend } from "./rendering/WebGL2Backend";
+import { BRIO_QUALITY } from "./rendering/quality";
 import { RenderSubmission } from "./rendering/gpu/RenderSubmission";
 import { BrioRenderTarget } from "./rendering/BrioRenderTarget";
 import {
@@ -159,6 +165,8 @@ export type {
 export type { ComponentStorageLayout } from "./ecs/ComponentStorage";
 export type { ViewportPreset } from "./core/BrioViewport";
 export type { CompositorStats } from "./rendering/BrioCompositor";
+export type { BrioInfluenceOptions, BrioInteractionField } from "./rendering/BrioInteractionField";
+export type { BrioShaderGlobals } from "./rendering/BrioShaderGlobals";
 export type { RenderBackendFactory } from "./rendering/BrioRenderer";
 export type { CanvasBackground } from "./game/BrioCanvasBackground";
 export type { CanvasFPSPosition } from "./game/BrioSpriteRenderer";
@@ -288,6 +296,11 @@ export type { BrioUIImageOptions } from "./ui/widgets/BrioUIImage";
 export type { BrioUIButtonOptions } from "./ui/widgets/BrioUIButton";
 export type { BrioUIProgressBarOptions } from "./ui/widgets/BrioUIProgressBar";
 export type { BrioUISliderOptions } from "./ui/widgets/BrioUISlider";
+export type {
+    BrioUIVirtualButtonOptions,
+    BrioUIVirtualControlOptions,
+    BrioUIVirtualStickOptions,
+} from "./ui/widgets/BrioUIVirtualControls";
 export type { BrioUIAnchor, BrioUISize, BrioUIWidgetOptions } from "./ui/widgets/BrioUIWidget";
 export type {
     BrioUIBoxStyle,
@@ -298,6 +311,8 @@ export type {
     BrioUITextStyle,
     BrioUITheme,
     BrioUIThemeOptions,
+    BrioUIVirtualButtonStyle,
+    BrioUIVirtualStickStyle,
 } from "./ui/widgets/BrioUITheme";
 export type { LightingEnvironment } from "./rendering/lighting";
 export type { BrioRandomSeed } from "./math/BrioRandom";
@@ -313,12 +328,13 @@ export type {
     CollisionShapeType,
 } from "./objects/BrioObject2D";
 export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject3D";
-export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
+export type { BlendMode2D, BrioMeshSprite, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSlice";
 export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
 export type { BrioLight2DBlend, BrioLight2DOptions, BrioLight2DType } from "./objects/BrioLight2D";
 export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
+export type { BrioEnvironmentGradient, BrioEnvironmentOptions } from "./assets/BrioEnvironment";
 export type { BrioFontOptions } from "./assets/BrioFont";
 export type { BrioBitmapFontGrid } from "./assets/BrioBitmapFont";
 export type { BrioBitmapTextOptions } from "./objects/BrioBitmapText";
@@ -505,6 +521,7 @@ export type {
     LegacyRenderBackend,
     RasterPlaneDraw,
     SpriteDraw,
+    SpriteView,
     SpriteImage,
     UpscaleFilter,
     AntialiasMode,
@@ -512,6 +529,7 @@ export type {
     RenderMemory,
 } from "./rendering/contracts/RenderBackend";
 export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
+export type { BrioQualityLevel, BrioQualitySettings } from "./rendering/quality";
 export type {
     BrioAssetCacheMode,
     BrioAssetErrorPolicy,
@@ -586,6 +604,7 @@ export {
     Game as BrioGame,
     GameState,
     DEFAULT_LAYER_NAME,
+    BRIO_QUALITY,
     Scene as BrioScene,
     Layer as BrioLayer,
     Viewport as BrioViewport,
@@ -609,6 +628,7 @@ export {
     Mesh as BrioMesh,
     Material as BrioMaterial,
     Shader as BrioShader,
+    Environment as BrioEnvironment,
     Font as BrioFont,
     BitmapFont as BrioBitmapFont,
     BitmapText as BrioBitmapText,
@@ -675,6 +695,8 @@ export {
     UIButton as BrioUIButton,
     UIProgressBar as BrioUIProgressBar,
     UISlider as BrioUISlider,
+    UIVirtualButton as BrioUIVirtualButton,
+    UIVirtualStick as BrioUIVirtualStick,
     UIWidget as BrioUIWidget,
     TextReveal as BrioTextReveal,
     parseTextMarkup,
@@ -779,6 +801,7 @@ const Brio = {
     ParticleEmitter3D,
     StaticBatch,
     Text,
+    Environment,
     Font,
     BitmapFont,
     BitmapText,
@@ -824,6 +847,8 @@ const Brio = {
     UIButton,
     UIProgressBar,
     UISlider,
+    UIVirtualButton,
+    UIVirtualStick,
     UIWidget,
     TextReveal,
     parseTextMarkup,
@@ -875,6 +900,7 @@ const Brio = {
     Matrix4,
     Math,
     DEFAULT_LAYER_NAME,
+    BRIO_QUALITY,
     TILE_MAP_LIMITS,
     GAMEPAD_BUTTON_NAMES,
     MOUSE_BUTTON_NAMES,

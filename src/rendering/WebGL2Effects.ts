@@ -2,6 +2,7 @@ import type { BrioShader } from "../assets/BrioShader";
 import type { BrioTexture } from "../assets/BrioTexture";
 import { BrioConsole } from "../debugging/BrioConsole";
 import type { UpscaleFilter } from "./contracts/RenderBackend";
+import type { ShaderGlobalValues } from "./gpu/ShaderGlobalValues";
 import type { BrioBloom } from "./effects/BrioBloom";
 import type { BrioScreenEffect } from "./effects/BrioScreenEffect";
 import {
@@ -92,6 +93,8 @@ export interface EffectOptions {
     srgb(this: void, color: string): Float32Array;
     /** Effect of every pass on the canvas. */
     readonly always: BrioScreenEffect | undefined;
+    /** Parameters of shaders that their effects do not set. */
+    readonly globals: ShaderGlobalValues;
     /** Counts the images. */
     readonly memory: GpuMemory;
 }
@@ -311,6 +314,7 @@ export class WebGL2Effects {
             program.program,
             program.parameters,
             effect.parameters,
+            this.#options.globals.values,
             effect.stage === "scene" ? linear : srgb,
         );
         gl.activeTexture(gl.TEXTURE1);

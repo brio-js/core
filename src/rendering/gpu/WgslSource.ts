@@ -1,4 +1,5 @@
 import { includedCode, withoutIncludes } from "../../assets/ShaderIncludes";
+import { influencesWgsl, type InfluenceSource } from "./Influences";
 
 /**
  * Selects the lines of `source` for a set of names: `#ifdef X`, `#ifndef X`, `#else` and `#endif`, each on its own line
@@ -31,6 +32,7 @@ export function preprocessWgsl(source: string, defines: ReadonlySet<string>): st
  * @param marker The line
  * @param hook WGSL hook
  * @param defines Names that the includes can test with `#ifdef`
+ * @param influences The influences of `game.interaction` that the hook can read, none when omitted
  * @returns The module, and the lines before the hook
  */
 export function insertHook(
@@ -38,13 +40,22 @@ export function insertHook(
     marker: string,
     hook: string | undefined,
     defines: ReadonlySet<string>,
+    influences?: InfluenceSource,
 ): { code: string; hookOffset: number } {
     const source = hook ?? "";
     const library = preprocessWgsl(includedCode(source, "wgsl"), defines);
-    const inserted = (library ? `${library}\n` : "") + withoutIncludes(source);
+    let before = library ? `${library}\n` : "";
+    let body = withoutIncludes(source);
+    if (influences) {
+        const field = influencesWgsl(before + body, influences);
+        if (field.declaration !== "") {
+            before = field.declaration + influencesWgsl(before, influences).code;
+            body = influencesWgsl(body, influences).code;
+        }
+    }
     const line = code.split("\n").indexOf(marker);
     return {
-        code: code.replace(marker, () => inserted),
-        hookOffset: line < 0 ? line : line + (library ? library.split("\n").length : 0),
+        code: code.replace(marker, () => before + body),
+        hookOffset: line < 0 ? line : line + before.split("\n").length - 1,
     };
 }
