@@ -1,3 +1,4 @@
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioMesh } from "../assets/BrioMesh";
 import type { BrioTexture } from "../assets/BrioTexture";
@@ -205,7 +206,10 @@ class LegacyBackendAdapter implements RenderBackend {
         this.#inner.releaseTexture?.(texture);
     }
 
-    public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
+    public release(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void {
+        if ("intensity" in resource) return;
         // The first contract has no render targets and keeps no instance data; a mesh has index data, a texture does not
         if (isRenderTarget(resource) || "mirroredStart" in resource) return;
         if ("indices" in resource) this.#inner.releaseMesh?.(resource);

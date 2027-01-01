@@ -90,6 +90,24 @@ export interface BrioUISliderStyle {
     readonly knobSize: number;
 }
 
+/** How a `BrioUIVirtualButton` looks. Its boxes are round unless they say otherwise. */
+export interface BrioUIVirtualButtonStyle {
+    /** Without a finger on it. */
+    readonly normal: BrioUIBoxStyle;
+    /** While a finger holds it. Like `normal` when omitted. */
+    readonly pressed?: BrioUIBoxStyle;
+    /** Its text. What is left out comes from the `text` of the theme, and its size from the radius. */
+    readonly text?: BrioUITextStyle;
+}
+
+/** How a `BrioUIVirtualStick` looks. Its boxes are round unless they say otherwise. */
+export interface BrioUIVirtualStickStyle {
+    /** The circle that the knob moves in. */
+    readonly base: BrioUIBoxStyle;
+    /** The knob. */
+    readonly knob: BrioUIBoxStyle;
+}
+
 /** Looks of the canvas widgets of a `BrioUICanvas`. A widget changes its own with its `style` option. */
 export interface BrioUITheme {
     /** Texts. */
@@ -104,6 +122,10 @@ export interface BrioUITheme {
     readonly progressBar: BrioUIProgressBarStyle;
     /** Sliders. */
     readonly slider: BrioUISliderStyle;
+    /** On-screen buttons. */
+    readonly virtualButton: BrioUIVirtualButtonStyle;
+    /** On-screen sticks. */
+    readonly virtualStick: BrioUIVirtualStickStyle;
     /** Box drawn around the widget that the keyboard or a gamepad has focused. */
     readonly focus: BrioUIBoxStyle;
 }
@@ -140,6 +162,23 @@ export const DEFAULT_UI_THEME: BrioUITheme = {
         trackSize: 6,
         knobSize: 10,
     },
+    virtualButton: {
+        normal: {
+            fill: "rgba(255, 255, 255, 0.25)",
+            stroke: "rgba(255, 255, 255, 0.6)",
+            strokeWidth: 2,
+        },
+        pressed: { fill: "rgba(255, 255, 255, 0.5)", stroke: "#ffffff", strokeWidth: 2 },
+        text: { weight: "bold", color: "#ffffff" },
+    },
+    virtualStick: {
+        base: {
+            fill: "rgba(255, 255, 255, 0.15)",
+            stroke: "rgba(255, 255, 255, 0.5)",
+            strokeWidth: 2,
+        },
+        knob: { fill: "rgba(255, 255, 255, 0.5)" },
+    },
     focus: { stroke: "#facc15", strokeWidth: 2 },
 };
 
@@ -157,6 +196,8 @@ export function mergeTheme(options: BrioUIThemeOptions = {}): BrioUITheme {
         button: { ...base.button, ...options.button },
         progressBar: { ...base.progressBar, ...options.progressBar },
         slider: { ...base.slider, ...options.slider },
+        virtualButton: { ...base.virtualButton, ...options.virtualButton },
+        virtualStick: { ...base.virtualStick, ...options.virtualStick },
         focus: options.focus ?? base.focus,
     };
 }

@@ -61,6 +61,13 @@ export interface LightingEnvironment {
     readonly punctualCones: Float32Array;
     /** Index (into the directional lights) of the light that casts shadows, or `-1`. */
     shadowLight: number;
+    /**
+     * Factor on the resolution of every shadow map, `0` for no shadows (`BrioQualitySettings`). Set before the lights are
+     * read.
+     */
+    shadowScale: number;
+    /** `shadowScale` that the lights were last read with. */
+    builtShadowScale: number;
     /** Ray direction of the shadow-casting light (not normalized toward the light, unlike `directions`). */
     readonly shadowDirection: Float32Array;
     /**
@@ -105,6 +112,8 @@ export function createLightingEnvironment(): LightingEnvironment {
         punctualDirections: new Float32Array(MAX_PUNCTUAL_LIGHTS * 4),
         punctualCones: new Float32Array(MAX_PUNCTUAL_LIGHTS * 4),
         shadowLight: -1,
+        shadowScale: 1,
+        builtShadowScale: 1,
         shadowDirection: new Float32Array(3),
         shadowSettings: new Float32Array(10),
         punctualShadowCount: 0,
@@ -172,7 +181,11 @@ export function buildLightingEnvironment(
     const versions = out.sourceVersions;
     // Lights that belong to objects follow them: their version changes when they have moved
     for (let i = 0; i < lights.length; i++) lights[i].syncWorld();
-    if (out.version !== 0 && sources.length === lights.length) {
+    if (
+        out.version !== 0 &&
+        sources.length === lights.length &&
+        out.builtShadowScale === out.shadowScale
+    ) {
         let same = true;
         for (let i = 0; i < lights.length; i++) {
             if (sources[i] !== lights[i] || versions[i] !== lights[i].version) {
@@ -182,6 +195,7 @@ export function buildLightingEnvironment(
         }
         if (same) return out;
     }
+    out.builtShadowScale = out.shadowScale;
     sources.length = lights.length;
     versions.length = lights.length;
     for (let i = 0; i < lights.length; i++) {
@@ -225,7 +239,7 @@ export function buildLightingEnvironment(
                 out.directions[o + 1] = -scratch[1] / len;
                 out.directions[o + 2] = -scratch[2] / len;
                 addScaled(out.colors, o, linearRgb(light.color), light.intensity);
-                if (light.castShadow && out.shadowLight < 0) {
+                if (light.castShadow && out.shadowScale > 0 && out.shadowLight < 0) {
                     out.shadowLight = out.directionalCount;
                     out.shadowDirection[0] = scratch[0] / len;
                     out.shadowDirection[1] = scratch[1] / len;
@@ -234,7 +248,7 @@ export function buildLightingEnvironment(
                     const settings = out.shadowSettings;
                     settings[0] = shadow.size;
                     settings[1] = shadow.distance;
-                    settings[2] = shadow.resolution;
+                    settings[2] = scaledResolution(shadow.resolution, out.shadowScale);
                     settings[3] = shadow.bias;
                     settings[4] = shadow.normalBias;
                     settings[5] = shadow.strength;
@@ -275,6 +289,13 @@ export function buildLightingEnvironment(
     return out;
 }
 
+/** A shadow map of `resolution` texels at a lower quality: never so small that its texels are as large as objects. */
+function scaledResolution(resolution: number, scale: number): number {
+    return scale === 1
+        ? resolution
+        : Math.min(resolution, Math.max(128, Math.round(resolution * scale)));
+}
+
 let warnedShadowViews = false;
 
 /** Gives the point and spot lights of `out` that cast shadows their maps, after those of the directional light. */
@@ -286,7 +307,7 @@ function assignPunctualShadows(lights: readonly BrioLight[], out: LightingEnviro
         if (!light.enabled || light.intensity <= 0) continue;
         if (light.type !== "point" && light.type !== "spot") continue;
         const at = index++;
-        if (!light.castShadow) continue;
+        if (!light.castShadow || out.shadowScale <= 0) continue;
         const spot = light.type === "spot";
         const needed = spot ? 1 : 6;
         if (views + needed > MAX_SHADOW_VIEWS) {
@@ -304,7 +325,7 @@ function assignPunctualShadows(lights: readonly BrioLight[], out: LightingEnviro
         const values = out.punctualShadows;
         values[o] = at;
         values[o + 1] = light.range > 0 ? light.range : shadow.distance;
-        values[o + 2] = shadow.resolution;
+        values[o + 2] = scaledResolution(shadow.resolution, out.shadowScale);
         values[o + 3] = shadow.bias;
         values[o + 4] = shadow.normalBias;
         values[o + 5] = shadow.strength;

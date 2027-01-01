@@ -2,6 +2,7 @@ import type { AssetFiles } from "../assets/assetFetch";
 import { BrioAtlas } from "../assets/BrioAtlas";
 import { BrioAudio } from "../assets/BrioAudio";
 import { BrioBitmapFont } from "../assets/BrioBitmapFont";
+import { BrioEnvironment } from "../assets/BrioEnvironment";
 import { BrioFont } from "../assets/BrioFont";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
@@ -29,6 +30,8 @@ export interface AssetLibraryHost {
     releaseMesh(mesh: BrioMesh): void;
     /** Frees the GPU copies of an image: as a texture and as the image of 2D sprites. */
     releaseTexture(texture: BrioTexture): void;
+    /** Frees the GPU copies of an environment. */
+    releaseEnvironment(environment: BrioEnvironment): void;
     /** Forgets what the 3D renderer keeps for a sprite. */
     releaseSprite(sprite: BrioSprite, imageInUse: boolean): void;
     /** Writes to the game console. */
@@ -54,6 +57,7 @@ function kindOf(asset: PreloadAsset): BrioAssetKind {
     if (asset instanceof BrioAtlas) return "atlas";
     if (asset instanceof BrioAudio) return "audio";
     if (asset instanceof BrioFont || asset instanceof BrioBitmapFont) return "font";
+    if (asset instanceof BrioEnvironment) return "environment";
     if (asset instanceof BrioModel) return "model";
     if (asset instanceof BrioMesh) return "mesh";
     if (asset instanceof BrioMaterial) return "material";
@@ -310,6 +314,7 @@ export class AssetLibrary {
         } else if (asset instanceof BrioMesh) assets.meshes.set(asset.name, asset);
         else if (asset instanceof BrioMaterial) assets.materials.set(asset.name, asset);
         else if (asset instanceof BrioShader) assets.shaders.set(asset.name, asset);
+        else if (asset instanceof BrioEnvironment) assets.environments.set(asset.name, asset);
         else {
             assets.models.set(asset.name, asset);
             asset.meshes.forEach((mesh) => assets.meshes.set(mesh.name, mesh));
@@ -337,6 +342,7 @@ export class AssetLibrary {
             atlas: assets.atlases,
             audio: assets.audios,
             font: assets.fonts,
+            environment: assets.environments,
             model: assets.models,
             mesh: assets.meshes,
             material: assets.materials,
@@ -356,7 +362,8 @@ export class AssetLibrary {
             a.models.get(name) ??
             a.meshes.get(name) ??
             a.materials.get(name) ??
-            a.fonts.get(name)
+            a.fonts.get(name) ??
+            a.environments.get(name)
         );
     }
 
@@ -376,6 +383,9 @@ export class AssetLibrary {
             asset.stop();
             asset.dispose();
         } else if (asset instanceof BrioFont) {
+            asset.dispose();
+        } else if (asset instanceof BrioEnvironment) {
+            this.#host.releaseEnvironment(asset);
             asset.dispose();
         } else if (asset instanceof BrioBitmapFont) {
             if (asset.texture) this.#freeImage(asset.texture);
@@ -491,7 +501,11 @@ async function showPlaceholder(
         );
     } else if (asset instanceof BrioAtlas) {
         await asset.texture.usePlaceholder(asset.width, asset.height, true);
-    } else if (asset instanceof BrioAudio || asset instanceof BrioModel) {
+    } else if (
+        asset instanceof BrioAudio ||
+        asset instanceof BrioModel ||
+        asset instanceof BrioEnvironment
+    ) {
         asset.usePlaceholder();
     } else if (asset instanceof BrioBitmapFont) {
         await asset.usePlaceholder();

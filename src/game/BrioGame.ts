@@ -1,5 +1,10 @@
 import { BrioTween, type BrioTweenEase } from "../animation/BrioTween";
 import { BrioSystemScheduler, type BrioSystemPhase } from "./BrioSystems";
+import {
+    qualitySettings,
+    type BrioQualityLevel,
+    type BrioQualitySettings,
+} from "../rendering/quality";
 import { DynamicResolution, type BrioDynamicResolutionSettings } from "./DynamicResolution";
 import type { AntialiasMode, UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import { BrioSprite } from "../assets/BrioSprite";
@@ -37,10 +42,13 @@ import {
     CompositorSource,
     CompositorStats,
 } from "../rendering/BrioCompositor";
+import type { BrioInteractionField } from "../rendering/BrioInteractionField";
 import { BrioRenderer } from "../rendering/BrioRenderer";
+import type { BrioShaderGlobals } from "../rendering/BrioShaderGlobals";
 import { RenderBackend, RenderBackendType } from "../rendering/contracts/RenderBackend";
 import { BrioAudio } from "../assets/BrioAudio";
 import type { BrioBitmapFont } from "../assets/BrioBitmapFont";
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import type { BrioFont } from "../assets/BrioFont";
 import { BrioAudioMixer } from "../audio/BrioAudioMixer";
 import { BrioConsole } from "../debugging/BrioConsole";
@@ -265,7 +273,8 @@ export type PreloadAsset =
     | BrioAtlas
     | BrioModel
     | BrioMesh
-    | BrioMaterial;
+    | BrioMaterial
+    | BrioEnvironment;
 
 /**
  * Progress of a `preload()` (of the game or of a scene), reported by `game.onLoadProgress()` after every asset.
@@ -383,6 +392,26 @@ export interface CanvasRendering {
      * ```
      */
     dynamicResolution?: BrioDynamicResolutionSettings;
+    /**
+     * How much detail the game draws: `"low"`, `"medium"`, `"high"` (everything as the game asks for it, the default), or
+     * settings of your own (`BrioQualitySettings`). It works on top of the other settings, so an options menu changes one value
+     * and not the lights and cameras one by one. It changes only the image, so replays are not affected.
+     *
+     * The value is plain data, which a store of `game.state` can keep for the next visit.
+     *
+     * @example
+     * ```ts
+     * const options = game.state.define("options", {
+     *     defaults: { quality: "high" as BrioQualityLevel },
+     *     tier: "local",
+     * });
+     * game.rendering.quality = options.get("quality");
+     * options.subscribe(() => (game.rendering.quality = options.get("quality")));
+     * // In the menu
+     * options.set("quality", "low");
+     * ```
+     */
+    quality?: BrioQualityLevel | BrioQualitySettings;
 }
 
 /**
@@ -608,6 +637,8 @@ export class BrioGame {
     /** Requested pixel ratio (`"auto"` follows `devicePixelRatio`). */
     #pixelRatioSetting: number | "auto" = "auto";
     #maxPixelRatio: number = 2;
+    /** `maxPixelRatio` of `game.rendering.quality`, as the canvas has it. */
+    #qualityPixelRatio: number = Infinity;
     /** CSS scale applied by `useFullScreen("fit")` (`1` otherwise). */
     #displayScale: number = 1;
     /** Canvas pixels per logical pixel in the `"integer"` full screen mode, `0` in the others. */
@@ -667,6 +698,7 @@ export class BrioGame {
             else backend?.releaseMesh?.(mesh);
         },
         releaseTexture: (texture) => this.#releaseTexture(texture),
+        releaseEnvironment: (environment) => this.#backend3D?.release?.(environment),
         releaseSprite: (sprite, imageInUse) => this.#compositor.releaseSprite(sprite, imageInUse),
         log: (level, message) => this.#console.out(level, message),
     });
@@ -1274,6 +1306,32 @@ export class BrioGame {
     }
 
     /**
+     * Objects that the shaders of the game react to, such as a player whose grass bends away: each one has a radius and a
+     * strength, and custom shaders read them as `BRIO_INFLUENCES`, or bend with `#include <brio/sway>`.
+     *
+     * @example
+     * ```ts
+     * game.interaction.add(player, { radius: 48 });
+     * ```
+     */
+    public get interaction(): BrioInteractionField {
+        return this.#compositor.interaction;
+    }
+
+    /**
+     * Parameters that every custom shader of the game can declare, such as the strength of the wind. A material or an
+     * effect that sets a parameter of the same name keeps its own value.
+     *
+     * @example
+     * ```ts
+     * game.shaderGlobals.set("uWind", 12);
+     * ```
+     */
+    public get shaderGlobals(): BrioShaderGlobals {
+        return this.#compositor.shaderGlobals;
+    }
+
+    /**
      * Sectors of the 3D objects added to the game: which rooms can be seen from which. Objects of a scene use
      * `scene.sectors`.
      *
@@ -1415,7 +1473,7 @@ export class BrioGame {
     #basePixelRatio(): number {
         if (this.#pixelRatioSetting !== "auto") return this.#pixelRatioSetting;
         const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-        return Math.min(Math.max(1, dpr), this.#maxPixelRatio);
+        return Math.min(Math.max(1, dpr), this.#maxPixelRatio, this.#qualityPixelRatio);
     }
 
     /** Sizes the canvas backing store (logical size x pixel ratio) and its CSS size (logical size x display scale). */
@@ -2749,6 +2807,12 @@ export class BrioGame {
      */
     public renderFrame(): void {
         if (!this.ctx) return;
+        const quality = qualitySettings(this.#rendering.quality);
+        const pixelRatio = Math.max(1, quality.maxPixelRatio ?? Infinity);
+        if (pixelRatio !== this.#qualityPixelRatio) {
+            this.#qualityPixelRatio = pixelRatio;
+            this.#applyCanvasSize();
+        }
         this.#ui.layoutSurfaces();
         this.#applyBaseTransform();
 
@@ -2773,13 +2837,17 @@ export class BrioGame {
         }
         const backend = this.#backend3D;
         if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
+        const shadowResolution = Math.min(1, Math.max(0.125, quality.shadowResolution ?? 1));
+        this.#compositor.shadowScale = quality.shadows === false ? 0 : shadowResolution;
+        this.#compositor.drawnEffects = quality.effects ?? "all";
         const lod = this.#rendering.lod;
         this.#compositor.lodEnabled = lod?.enabled !== false;
-        this.#compositor.lodBias = lod?.bias ?? 1;
+        this.#compositor.lodBias = (lod?.bias ?? 1) * (quality.lodBias ?? 1);
         this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
         this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
         const dynamic = this.#rendering.dynamicResolution ? this.#dynamicResolution.scale : 1;
-        this.#compositor.renderScale = (this.#rendering.renderScale ?? 1) * dynamic;
+        this.#compositor.renderScale =
+            (this.#rendering.renderScale ?? 1) * (quality.renderScale ?? 1) * dynamic;
         this.#compositor.upscale = this.#rendering.upscale ?? "linear";
 
         this.#compositor.renderFrame(
@@ -2795,7 +2863,7 @@ export class BrioGame {
         const transition = this.#scenes.currentTransition;
         if (transition) {
             this.#applyBaseTransform();
-            transition.draw(this.ctx, this.#width, this.#height);
+            transition.draw(this.ctx, this.#width, this.#height, this.#compositor);
         }
 
         if (renderConfig.fpsOverlay.enabled) {
@@ -3902,6 +3970,8 @@ export class BrioGame {
         this.#assets.shaders.clear();
         this.#assets.fonts.forEach((font) => font.dispose());
         this.#assets.fonts.clear();
+        this.#assets.environments.forEach((environment) => environment.dispose());
+        this.#assets.environments.clear();
         this.#library.clear();
         this.#layers.clear();
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));
@@ -4108,6 +4178,7 @@ export class BrioGame {
     public destroy(targetObject: BrioObject2D | BrioObject3D): void {
         if (!targetObject) return;
 
+        this.interaction.remove(targetObject);
         if (targetObject instanceof BrioObject3D) {
             this.#assets.objects3d.remove(targetObject);
             targetObject.forEachDescendant((part) => this.#releaseFromECS(part));

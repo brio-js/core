@@ -6,6 +6,7 @@ import {
     type LightingEnvironment,
 } from "../lighting";
 import type { DrawItem, DrawQueue } from "./DrawQueue";
+import { FEATURE_PREMULTIPLIED_MAP } from "./MaterialFeatures";
 
 /** Largest width and height of the shadow atlas in texels. */
 export const MAX_SHADOW_ATLAS = 4096;
@@ -92,6 +93,8 @@ export class ShadowAtlas {
     readonly #casters: DrawItem[] = [];
     #casterCount: number = 0;
     #hashes = new Int32Array(0);
+    /** `1` for a caster whose shape may change without a sign: a shader bends it, or a picture drawn by the game cuts it. */
+    #restless = new Uint8Array(0);
     readonly #key = new Int32Array(KEY_NUMBERS);
 
     readonly #sizes = new Int32Array(MAX_SHADOW_VIEWS);
@@ -274,15 +277,16 @@ export class ShadowAtlas {
             stale[v] = 0;
             if (this.#frozen[v]) continue;
             key.fill(0);
+            let same = this.#drawn[v] === 1;
             for (let i = 0; i < this.#casterCount; i++) {
                 if (!this.#reaches(v, this.#casters[i].sphere)) continue;
+                if (this.#restless[i] === 1) same = false;
                 // Sums, so that the order of the draws, which follows the camera, does not matter
                 key[0] += this.#hashes[i * 2];
                 key[1] += this.#hashes[i * 2 + 1];
                 key[2]++;
             }
             const matrix = this.matrices[v];
-            let same = this.#drawn[v] === 1;
             for (let k = 0; same && k < KEY_NUMBERS; k++)
                 same = keys[v * KEY_NUMBERS + k] === key[k];
             for (let k = 0; same && k < 16; k++) same = drawnMatrices[v * 16 + k] === matrix[k];
@@ -566,8 +570,10 @@ export class ShadowAtlas {
         const { opaque, opaqueCount } = queue.list;
         const casters = this.#casters;
         let count = 0;
-        if (this.#hashes.length < opaqueCount * 2)
+        if (this.#hashes.length < opaqueCount * 2) {
             this.#hashes = new Int32Array(Math.max(64, opaqueCount * 4));
+            this.#restless = new Uint8Array(this.#hashes.length >> 1);
+        }
         const hashes = this.#hashes;
         for (let i = 0; i < opaqueCount; i++) {
             const item = opaque[i];
@@ -582,6 +588,14 @@ export class ShadowAtlas {
             }
             a = Math.imul(a ^ item.poseId, 0x01000193) ^ item.poseVersion;
             b = Math.imul(b ^ item.poseVersion, 0x5bd1e995) ^ item.poseId;
+            const { castFeatures, material } = item;
+            if (castFeatures !== 0) {
+                const look = ((material.alphaCutoff / material.opacity) * 0x3fffffff) | 0;
+                a = Math.imul(a ^ queue.textureId(material.texture), 0x01000193) ^ castFeatures;
+                b = Math.imul(b ^ look, 0x5bd1e995) ^ queue.materialId(material);
+            }
+            this.#restless[count] =
+                item.castShader || (castFeatures & FEATURE_PREMULTIPLIED_MAP) !== 0 ? 1 : 0;
             hashes[count * 2] = a ^ (a >>> 15);
             hashes[count * 2 + 1] = b ^ (b >>> 13);
             count++;

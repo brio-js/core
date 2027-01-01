@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { WebGL2Backend } from "../../src/rendering/WebGL2Backend";
 import { BrioMesh } from "../../src/assets/BrioMesh";
+import { PASS_FLOATS } from "../../src/rendering/gpu/FrameBlocks";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioTexture } from "../../src/assets/BrioTexture";
 import { BrioGame } from "../../src/game/BrioGame";
@@ -344,12 +345,12 @@ describe("WebGL2Backend", () => {
             fake
                 .callsOf(method)
                 .filter((args) => (args[0] as { uniform: string } | null)?.uniform === name);
-        // The camera matrix lives in the BrioPass block (32 floats): one upload per changed pass, not per program
+        // The camera matrix lives in the BrioPass block: one upload per changed pass, not per program
         const passUploads = (): Float32Array[] =>
             fake
                 .callsOf("bufferSubData")
                 .map((args) => args[2] as Float32Array)
-                .filter((data) => data.length === 32);
+                .filter((data) => data.length === PASS_FLOATS);
         const frame = (vp: Float32Array): void => {
             backend.beginFrame(FULL);
             for (let i = 0; i < 3; i++) {

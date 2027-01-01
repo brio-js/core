@@ -2,9 +2,11 @@ import { spriteLightsWgsl } from "../gpu/SpriteLights";
 import { ADDITIVE_SLOT, NORMAL_SLOT, SPRITE_TEXTURE_SLOTS } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
 import { definesFunction } from "../../assets/ShaderIncludes";
+import { CANVAS_INFLUENCES, SURFACE_INFLUENCES } from "../gpu/Influences";
 import { insertHook, preprocessWgsl } from "../gpu/WgslSource";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
     FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_LIT,
@@ -17,8 +19,10 @@ import {
     FEATURE_VERTEX_COLORS,
     FEATURE_VERTEX_LIGHT,
     FEATURE_STANDARD,
+    FEATURE_ENVIRONMENT,
     FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
+import { ENVIRONMENT_WGSL, skyWgsl } from "../gpu/EnvironmentShaders";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { SRGB_WGSL, TONE_MAP_WGSL } from "../gpu/ToneMapping";
 import {
@@ -47,6 +51,7 @@ struct BrioPass {
     fogParams: vec4f,      // near, far, density, tone mapping
     timeParams: vec4f,     // time, encode sRGB, size of the picture in pixels
     viewProj: mat4x4f,
+    environment: vec4f,    // x: intensity
     shadowMatrix: mat4x4f,
     shadowParams: vec4f,   // depth bias, normal bias, texel, light index
     shadowStrength: vec4f,
@@ -149,6 +154,7 @@ ${skinning(2)}
 #endif
 #ifdef USE_VERTEX_HOOK
 var<private> UV: vec2f;
+var<private> WORLD_MATRIX: mat4x4f;
 ${VERTEX_HOOK_MARKER}
 #ifdef VERTEX_PARAMETERS
 @group(1) @binding(4) var<uniform> parameters: BrioParameters;
@@ -270,6 +276,7 @@ ${VARYINGS_MARKER}
 #endif
 #ifdef USE_VERTEX_HOOK
     UV = in.uv;
+    WORLD_MATRIX = mat4x4f(in.w0, in.w1, in.w2, in.w3);
 #endif
 #ifdef CALL_VERTEX
     vertex(&position, &normal);
@@ -290,15 +297,45 @@ ${VARYINGS_MARKER}
     out.light = light.light;
     out.shadowedLight = light.shadowed;
 #endif
+    // In the shadow pass this is the matrix of the light, and clip() works in the space of the camera
     var clipPosition = frame.viewProj * world;
 #ifdef CALL_CLIP
+#ifndef SHADOW_PASS
     clip(&clipPosition);
+#endif
 #endif
 ${VARYINGS_OUT_MARKER}
     out.clip = clipPosition;
     return out;
 }
 #endif`;
+
+/** Fragment stage of a caster with a shape of its own (`FEATURE_CAST`): only what is cut out of it matters. */
+const CAST_FRAGMENT = `${MATERIAL}
+#ifdef USE_MAP
+@group(1) @binding(1) var map: texture_2d<f32>;
+@group(1) @binding(2) var mapSampler: sampler;
+#endif
+struct CastVaryings {
+    @location(2) uv: vec2f,
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
+#endif
+};
+@fragment fn fs(in: CastVaryings) {
+    var alpha = material.color.a;
+#ifdef USE_MAP
+#ifdef PREMULTIPLIED_MAP
+    alpha *= textureSample(map, mapSampler, vec2f(in.uv.x, 1.0 - in.uv.y)).a;
+#else
+    alpha *= textureSample(map, mapSampler, in.uv).a;
+#endif
+#endif
+#ifdef USE_VERTEX_COLORS
+    alpha *= in.color.a;
+#endif
+    if (alpha < material.emissive.w) { discard; }
+}`;
 
 const FRAGMENT = `${PASS}
 ${MATERIAL}
@@ -318,6 +355,9 @@ ${MATERIAL}
 #endif
 #ifdef USE_LIGHTING
 ${LIGHTS}
+#endif
+#ifdef USE_ENVIRONMENT
+${ENVIRONMENT_WGSL}
 #endif
 #ifdef USE_SHADOW
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
@@ -596,7 +636,11 @@ ${VARYINGS_IN_MARKER}
     var color = base.rgb;
 #ifdef USE_LIGHTING
     let hemisphere = normal.y * 0.5 + 0.5;
-    let ambient = (lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere)) * occlusion;
+    var ambient = lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere);
+#ifdef USE_ENVIRONMENT
+    ambient += environmentDiffuse(normal);
+#endif
+    ambient *= occlusion;
     let directionalCount = i32(lights.count.x);
     let punctualCount = i32(lights.count.y);
 #ifdef USE_SHADOW
@@ -624,7 +668,10 @@ ${VARYINGS_IN_MARKER}
     let f0 = mix(vec3f(0.04), base.rgb, metalness);
     let NoV = max(dot(normal, V), 1e-4);
     let reflected = reflect(-V, normal);
-    let skyReflection = mix(lights.ground.rgb, lights.sky.rgb, reflected.y * 0.5 + 0.5) + lights.ambient.rgb;
+    var skyReflection = mix(lights.ground.rgb, lights.sky.rgb, reflected.y * 0.5 + 0.5) + lights.ambient.rgb;
+#ifdef USE_ENVIRONMENT
+    skyReflection += environmentReflection(reflected, roughness);
+#endif
     var lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
@@ -736,6 +783,9 @@ export const ERROR_MATERIAL_WGSL = `${PASS}
     return frame.viewProj * (mat4x4f(w0, w1, w2, w3) * vec4f(position, 1.0));
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 1.0, 1.0); }`;
+
+/** Draws the panorama of `BrioCamera3D.sky`. @internal */
+export const SKY_WGSL = skyWgsl(PASS);
 
 /** Fills the scissor rectangle with a color (WebGPU has no region-limited clear). @internal */
 export const FILL_WGSL = `
@@ -901,26 +951,47 @@ const CANVAS_COMMON = `struct brio_Run { invSize: vec4f };
 @group(0) @binding(0) var<uniform> brio_run: brio_Run;
 var<private> TIME: f32;
 var<private> RESOLUTION: vec2f;
+// The box of the sprite in the world: its corner and its edges
+var<private> brio_base: vec2f;
+var<private> brio_axes: vec4f;
+fn spriteToWorld(place: vec2f) -> vec2f { return brio_base + brio_axes.xy * place.x + brio_axes.zw * place.y; }
+fn worldToSprite(place: vec2f) -> vec2f {
+    let area = brio_axes.x * brio_axes.w - brio_axes.y * brio_axes.z;
+    if (area == 0.0) { return vec2f(0.0); }
+    let at = place - brio_base;
+    return vec2f(at.x * brio_axes.w - at.y * brio_axes.z, at.y * brio_axes.x - at.x * brio_axes.y) / area;
+}
 struct brio_V {
     @builtin(position) p: vec4f, @location(0) box: vec2f,
     @location(1) @interpolate(flat, either) rect: vec4f, @location(2) @interpolate(flat, either) opacity: f32,
+    @location(3) @interpolate(flat, either) base: vec2f, @location(4) @interpolate(flat, either) axes: vec4f,
 };`;
 
 const CANVAS_VERTEX = `${CANVAS_COMMON}
+// Canvas pixels to the world: the two axes, and the origin
+struct brio_View { axes: vec4f, base: vec4f };
+@group(2) @binding(2) var<uniform> brio_view: brio_View;
 #ifdef HOOK_PARAMETERS
 @group(2) @binding(1) var<uniform> parameters: BrioParameters;
 #endif
 ${VERTEX_HOOK_MARKER}
-@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f) -> brio_V {
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f, @location(4) grid: f32) -> brio_V {
     TIME = brio_run.invSize.z;
     RESOLUTION = 2.0 / brio_run.invSize.xy;
-    let box = vec2f(f32(i & 1u), f32(i >> 1u));
+    // A strip of rows of cells, which starts at vertex 1 (gridVertices())
+    let cells = vec2i(i32(grid) % 256, i32(grid) / 256);
+    let across = 2 * cells.x + 4;
+    let k = clamp(i32(i) % across - 1, 0, across - 3);
+    let box = vec2f(f32(k >> 1u), f32(i32(i) / across + (k & 1))) / vec2f(cells);
+    let toWorld = mat2x2f(brio_view.axes.xy, brio_view.axes.zw);
+    brio_base = toWorld * origin + brio_view.base.xy;
+    brio_axes = vec4f(toWorld * edges.xy, toWorld * edges.zw);
     var corner = box;
 #ifdef USE_HOOK
     vertex(&corner);
 #endif
     let p = origin + edges.xy * corner.x + edges.zw * corner.y;
-    return brio_V(vec4f(p.x * brio_run.invSize.x - 1.0, 1.0 - p.y * brio_run.invSize.y, 0.0, 1.0), box, uvRect, look.x);
+    return brio_V(vec4f(p.x * brio_run.invSize.x - 1.0, 1.0 - p.y * brio_run.invSize.y, 0.0, 1.0), box, uvRect, look.x, brio_base, brio_axes);
 }`;
 
 const CANVAS_FRAGMENT = `${CANVAS_COMMON}
@@ -952,6 +1023,8 @@ ${SURFACE_HOOK_MARKER}
     brio_dx = dpdx(v.box) * span;
     brio_dy = dpdy(v.box) * span;
     brio_rect = v.rect;
+    brio_base = v.base;
+    brio_axes = v.axes;
     TIME = brio_run.invSize.z;
     RESOLUTION = 2.0 / brio_run.invSize.xy;
     // Samples of a covered edge pixel can lie outside the box, where the image does not continue
@@ -982,10 +1055,16 @@ export function buildCanvasWgsl(hooks: BrioShaderHooks): WgslSources {
         marker: string,
         hook: string | undefined,
     ): { code: string; hookOffset: number } => {
-        const defines = new Set<string>();
+        const defines = new Set(["CANVAS_SHADER"]);
         if (hook) defines.add("USE_HOOK");
         if (hook && PARAMETERS_STRUCT.test(hook)) defines.add("HOOK_PARAMETERS");
-        return insertHook(preprocessWgsl(source, defines), marker, hook, defines);
+        return insertHook(
+            preprocessWgsl(source, defines),
+            marker,
+            hook,
+            defines,
+            CANVAS_INFLUENCES,
+        );
     };
     const vertex = build(CANVAS_VERTEX, VERTEX_HOOK_MARKER, hooks.vertex);
     const fragment = build(CANVAS_FRAGMENT, SURFACE_HOOK_MARKER, hooks.fragment);
@@ -1072,6 +1151,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_SHADOW_ATLAS) defines.add("SHADOW_ATLAS");
+    if (features & FEATURE_ENVIRONMENT) defines.add("USE_ENVIRONMENT");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
@@ -1085,9 +1165,18 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
         // With neither of them, the compiler says what is missing
         if (!clips || definesFunction(hooks.vertex, "vertex")) defines.add("CALL_VERTEX");
     }
-    if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
+    const cast = (features & FEATURE_CAST) !== 0;
+    if (cast) defines.add("SHADOW_PASS");
+    const surface = cast ? undefined : hooks?.fragment;
+    if (surface) defines.add("USE_SURFACE_HOOK");
     const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, hooks?.vertex, "VERTEX", defines);
-    const fragment = stage(FRAGMENT, SURFACE_HOOK_MARKER, hooks?.fragment, "FRAGMENT", defines);
+    const fragment = stage(
+        cast ? CAST_FRAGMENT : FRAGMENT,
+        SURFACE_HOOK_MARKER,
+        surface,
+        "FRAGMENT",
+        defines,
+    );
     return {
         vertex: vertex.code,
         fragment: fragment.code,
@@ -1105,8 +1194,8 @@ function stage(
     shared: ReadonlySet<string>,
 ): { code: string; hookOffset: number } {
     const defines = new Set(shared);
-    // An include tests this name for what only the fragment stage can read, as the GLSL stages do
-    if (name === "VERTEX") defines.delete("USE_SURFACE_HOOK");
+    // An include tests these names for what only one of the stages can read, as the GLSL stages do
+    defines.delete(name === "VERTEX" ? "USE_SURFACE_HOOK" : "USE_VERTEX_HOOK");
     if (hook && PARAMETERS_STRUCT.test(hook)) defines.add(`${name}_PARAMETERS`);
     const varyings = varyingFields(hook);
     if (varyings.length > 0) defines.add("USE_VARYINGS");
@@ -1115,7 +1204,8 @@ function stage(
     );
     const writes = varyings.map(({ name: field }, i) => `    out.brio_${i} = varyings.${field};`);
     const reads = varyings.map(({ name: field }, i) => `    varyings.${field} = in.brio_${i};`);
-    const built = insertHook(preprocessWgsl(source, defines), marker, hook, defines);
+    const code = preprocessWgsl(source, defines);
+    const built = insertHook(code, marker, hook, defines, SURFACE_INFLUENCES);
     built.code = built.code
         .replace(VARYINGS_MARKER, () => fields.join("\n"))
         .replace(VARYINGS_OUT_MARKER, () => writes.join("\n"))

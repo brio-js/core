@@ -1,5 +1,7 @@
+import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { CSSColor } from "../tools/base_types";
 import { Outcome, type BrioSceneLoad } from "./BrioSceneLoad";
+import { createDissolveMaterial } from "./dissolveMaterial";
 
 /** Way a transition moves across the canvas. */
 export type SceneTransitionDirection = "left" | "right" | "up" | "down";
@@ -20,9 +22,14 @@ export interface SceneTransitionFrame {
 export interface BrioSceneTransitionOptions {
     /**
      * What covers the canvas: `"fade"` (the default), `"wipe"`, an edge that crosses the canvas, or `"iris"`, a circle
-     * that closes. A function draws its own, over everything else on the canvas; at `cover` `1` it must hide all of it.
+     * that closes, or `"dissolve"`, which covers it in patches. A function draws its own, over everything else on the canvas; at
+     * `cover` `1` it must hide all of it.
+     *
+     * A `BrioMaterial` draws it with a shader: one with `domain: "canvas"`, over the whole canvas. Its hook may declare the
+     * parameters `uCover`, which goes from 0 to 1 and back, and `uRevealing`, 1 while the cover goes away; the transition sets
+     * both. At `uCover` 1 the color must be opaque. `"dissolve"` and materials need the GPU 2D renderer, and fade without it.
      */
-    readonly type?: "fade" | "wipe" | "iris" | SceneTransitionDraw;
+    readonly type?: "fade" | "wipe" | "iris" | "dissolve" | BrioMaterial | SceneTransitionDraw;
     /** Seconds to cover the canvas, and again to uncover it (defaults to `0.5`). */
     readonly duration?: number;
     /** Color of the cover (defaults to `"#000000"`). */
@@ -31,6 +38,13 @@ export interface BrioSceneTransitionOptions {
     readonly direction?: SceneTransitionDirection;
     /** Center of an `"iris"`, as a part of the canvas (defaults to its middle, `{ x: 0.5, y: 0.5 }`). */
     readonly center?: Readonly<{ x: number; y: number }>;
+    /**
+     * Name of a loaded sprite, stretched over the canvas. For `"dissolve"`, its dark parts are covered first and its white ones
+     * last, in place of the patches: a gradient, a spiral, a drawing. The shader of a `BrioMaterial` gets it as its image.
+     */
+    readonly image?: string;
+    /** Width of the edge of a `"dissolve"`, from `0`, sharp, to `1` (defaults to `0.1`). */
+    readonly softness?: number;
     /**
      * Scene to show when the new one is still loading once the canvas is covered. It is opened on top, with a transition of
      * its own, until the load ends. Load its assets early, for example with `game.scenes.load(name, { activate: false })`.
@@ -75,6 +89,21 @@ export interface SceneTransitionHost {
 
 type Context = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
+/** Draws covers with a shader. @internal */
+export interface SceneCoverPainter {
+    /**
+     * Covers the canvas with `material` over the sprite named `image`.
+     *
+     * @returns `false` when it cannot, and nothing was drawn
+     */
+    drawCover(
+        width: number,
+        height: number,
+        material: BrioMaterial,
+        image: string | undefined,
+    ): boolean;
+}
+
 /**
  * A change of scene behind a cover, returned by `game.scenes.transition()`. Its time is the time of the game loop, so
  * it advances with `game.step()` in a test.
@@ -97,6 +126,8 @@ export class BrioSceneTransition {
     #step: Step = "cover";
     #cover: number = 0;
     #loadingScene: BrioSceneLoad | undefined = undefined;
+    /** What draws the cover, when a shader does. */
+    readonly #material: BrioMaterial | undefined;
 
     /** @internal Created by `game.scenes.transition()`. */
     public constructor(
@@ -111,6 +142,12 @@ export class BrioSceneTransition {
         const duration = options.duration ?? 0.5;
         this.#duration = duration > 0 ? duration : 0;
         this.#cover = cover;
+        const { type, image } = options;
+        if (typeof type === "object") this.#material = type;
+        else if (type === "dissolve") {
+            const { color = "#000000", softness = 0.1 } = options;
+            this.#material = createDissolveMaterial(color, softness, image !== undefined);
+        }
     }
 
     /** What the transition is doing. */
@@ -185,11 +222,17 @@ export class BrioSceneTransition {
     }
 
     /** Draws the cover on `ctx`, in logical pixels. @internal */
-    public draw(ctx: Context, width: number, height: number): void {
+    public draw(ctx: Context, width: number, height: number, painter: SceneCoverPainter): void {
         const cover = this.#cover;
         if (cover <= 0) return;
         const { type = "fade", color = "#000000" } = this.#options;
         const revealing = this.#step === "reveal" || this.#step === "reveal-loading";
+        const material = this.#material;
+        if (material) {
+            material.parameters.uCover = cover;
+            material.parameters.uRevealing = revealing ? 1 : 0;
+            if (painter.drawCover(width, height, material, this.#options.image)) return;
+        }
         ctx.save();
         ctx.fillStyle = color;
         if (typeof type === "function") {

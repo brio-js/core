@@ -1,5 +1,7 @@
+import type { BrioEnvironment } from "../../assets/BrioEnvironment";
 import type { BrioMesh, BrioMeshAttribute } from "../../assets/BrioMesh";
 import type { BrioTexture, TextureWrap } from "../../assets/BrioTexture";
+import { ENVIRONMENT_HEIGHT, ENVIRONMENT_WIDTH } from "../../assets/environment/prefilter";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import {
     isRenderTarget,
@@ -75,6 +77,12 @@ export interface GpuInstances {
     version: number;
 }
 
+/** GPU copies of a `BrioEnvironment`: its light texture and, when the device can hold it, its panorama. @internal */
+export interface GpuEnvironment {
+    readonly light: GpuImage;
+    readonly sky: GpuImage | undefined;
+}
+
 /** GPU copy of a `BrioRenderTarget`. @internal */
 export interface GpuTarget {
     readonly version: number;
@@ -108,6 +116,7 @@ export class WebGPUResources {
     readonly #linearTextures = new WeakMap<BrioTexture, GpuImage>();
     readonly #instances = new WeakMap<SubmittedInstances, GpuInstances>();
     readonly #targets = new WeakMap<BrioRenderTarget, GpuTarget>();
+    readonly #environments = new WeakMap<BrioEnvironment, GpuEnvironment>();
     /** Textures and render target versions that the device cannot hold, reported once. */
     readonly #failedTextures = new WeakSet<BrioTexture>();
     readonly #failedTargets = new WeakMap<BrioRenderTarget, number>();
@@ -497,10 +506,58 @@ export class WebGPUResources {
         return copy;
     }
 
+    /** The textures of `environment`, uploaded on first use; `undefined` while its picture is not loaded. */
+    public environment(environment: BrioEnvironment): GpuEnvironment | undefined {
+        const cached = this.#environments.get(environment);
+        const { data } = environment;
+        if (cached || !data) return cached;
+        const device = this.#device;
+        const sampler = this.#samplerOf({
+            magLinear: true,
+            minLinear: true,
+            mipmaps: false,
+            anisotropic: false,
+            wrapU: "repeat",
+            wrapV: "clamp",
+        });
+        const upload = (pixels: Uint16Array, width: number, height: number): GpuImage => {
+            const size = [width, height];
+            const texture = device.createTexture({
+                size,
+                format: "rgba16float",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 8 }, size);
+            this.memory.set("textures", texture, textureBytes(width, height, false, 8));
+            return this.#imageOf(texture, sampler);
+        };
+        const limit = device.limits.maxTextureDimension2D;
+        const fits = data.skyWidth <= limit;
+        if (!fits) {
+            BrioConsole.report(
+                "warn",
+                `BrioJS WebGPUBackend: environment '${environment.name}' is ${data.skyWidth} pixels wide, and the device allows ${limit}: its sky is not drawn.`,
+            );
+        }
+        const copy: GpuEnvironment = {
+            light: upload(data.light, ENVIRONMENT_WIDTH, ENVIRONMENT_HEIGHT),
+            sky: fits ? upload(data.sky, data.skyWidth, data.skyHeight) : undefined,
+        };
+        this.#environments.set(environment, copy);
+        return copy;
+    }
+
     /** Frees the GPU copy of `resource`. */
-    public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
+    public release(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void {
         // Duck-typed, so resources from another copy of the module are still recognized: only meshes have indices
-        if (isRenderTarget(resource)) {
+        if ("intensity" in resource) {
+            const copy = this.#environments.get(resource);
+            if (copy) this.#destroy(copy.light.texture);
+            if (copy?.sky) this.#destroy(copy.sky.texture);
+            this.#environments.delete(resource);
+        } else if (isRenderTarget(resource)) {
             const target = this.#targets.get(resource);
             for (const image of target?.colors ?? []) this.#destroy(image.texture);
             if (target?.depth) this.#destroy(target.depth);

@@ -2,6 +2,7 @@ import type { BrioLight2D } from "./BrioLight2D";
 import type { SelfDrawn2D } from "./SelfDrawn2D";
 import { parseTint } from "../rendering/color";
 import type { BrioPalette } from "../assets/BrioPalette";
+import { MAX_SPRITE_GRID } from "../rendering/gpu/SpritePacking";
 import { NO_TINT } from "../rendering/tintedImages";
 import { CollisionListener, CollisionListeners } from "../physics/BrioCollisionEvents";
 import { BrioSprite } from "../assets/BrioSprite";
@@ -53,6 +54,14 @@ export interface CollisionType {
     oneWay?: boolean;
 }
 
+/** Cells that a sprite is drawn with (`BrioObject2D.meshSprite`). */
+export interface BrioMeshSprite {
+    /** Cells across, from 1 to 64. */
+    readonly columns: number;
+    /** Cells down, from 1 to 64. */
+    readonly rows: number;
+}
+
 /** How a 2D object is mixed with what is under it (`BrioObject2D.blendMode`). */
 export type BlendMode2D = "normal" | "additive";
 
@@ -66,6 +75,8 @@ export interface BrioObject2DState {
     readonly sprite: string;
     /** Name of the `BrioMaterial` with the shader of the object, `""` for none. */
     readonly material?: string;
+    /** Cells the sprite is drawn with, or `undefined` for none. */
+    readonly meshSprite?: BrioMeshSprite | undefined;
     /** Color the sprite is multiplied with, `""` for none. */
     readonly tint?: string;
     /** How the object is mixed with what is under it. */
@@ -149,6 +160,7 @@ export class BrioObject2D implements VisualSlotOwner {
     /** Name of the `BrioMaterial` that shades this object, and its id in `BrioAssetIdTable.shared`. */
     #material: string = "";
     #materialId: number = 0;
+    #meshSprite: BrioMeshSprite | undefined;
     #tint: string = "";
     #tintValue: number = NO_TINT;
     #blendMode: BlendMode2D = "normal";
@@ -371,6 +383,39 @@ export class BrioObject2D implements VisualSlotOwner {
         const visual = this.#transform.visualBuffer;
         if (visual)
             visual[this.#transform.visualOffset + VISUAL_MATERIAL_OFFSET] = this.#materialId;
+        this.#transform.markDirty();
+    }
+
+    /**
+     * Cells the sprite is drawn with, or `undefined` (the default) for one. The shader of its `material` moves the corners
+     * of every cell in `vertex()`, so the sprite can bend and not only lean: grass needs some rows, a flag some columns.
+     * It changes nothing without such a shader. Objects with other cells are drawn in another call.
+     *
+     * @throws {RangeError} When a count is not a whole number from 1 to 64
+     *
+     * @example
+     * ```ts
+     * grass.material = "mat_grass";
+     * grass.meshSprite = { columns: 1, rows: 8 };
+     * ```
+     */
+    public get meshSprite(): BrioMeshSprite | undefined {
+        return this.#meshSprite;
+    }
+    public set meshSprite(cells: BrioMeshSprite | undefined) {
+        const old = this.#meshSprite;
+        if (cells === old || (cells?.columns === old?.columns && cells?.rows === old?.rows)) return;
+        if (cells) {
+            const { columns, rows } = cells;
+            for (const count of [columns, rows]) {
+                if (!Number.isInteger(count) || count < 1 || count > MAX_SPRITE_GRID) {
+                    throw new RangeError(
+                        `The cells of the sprite '${this.name}' must be whole numbers from 1 to ${MAX_SPRITE_GRID}, got ${columns} x ${rows}.`,
+                    );
+                }
+            }
+            this.#meshSprite = Object.freeze({ columns, rows });
+        } else this.#meshSprite = undefined;
         this.#transform.markDirty();
     }
 
@@ -601,6 +646,7 @@ export class BrioObject2D implements VisualSlotOwner {
         BrioObject2D.copyTransform(gameObject, object);
         object.tag = gameObject.tag;
         object.material = gameObject.#material;
+        object.meshSprite = gameObject.#meshSprite;
         object.tint = gameObject.#tint;
         object.palette = gameObject.palette;
         object.blendMode = gameObject.#blendMode;
@@ -665,6 +711,7 @@ export class BrioObject2D implements VisualSlotOwner {
         return {
             sprite: this.#sprite,
             material: this.#material,
+            meshSprite: this.#meshSprite,
             tint: this.#tint,
             blendMode: this.#blendMode,
             ySortOffset: this.#ySortOffset,
@@ -686,6 +733,7 @@ export class BrioObject2D implements VisualSlotOwner {
     public restoreState(state: BrioObject2DState): void {
         if (this.#sprite !== state.sprite) this.sprite = state.sprite;
         this.material = state.material ?? "";
+        this.meshSprite = state.meshSprite;
         this.tint = state.tint ?? "";
         this.blendMode = state.blendMode ?? "normal";
         this.ySortOffset = state.ySortOffset ?? 0;

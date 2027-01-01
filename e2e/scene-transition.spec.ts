@@ -1,3 +1,4 @@
+import { expectDissolves } from "./dissolveScene";
 import { expect, test } from "./fixtures";
 
 // Scene transitions on a real canvas (C-03): the wipe crosses the canvas, and the new scene shows behind it.
@@ -66,4 +67,8 @@ test("a wipe covers the old scene and uncovers the new one", async ({ page }) =>
         ],
         shown: true,
     });
+});
+
+test("shaders draw the cover of a transition", async ({ page }) => {
+    await expectDissolves(page, "webgl2");
 });

@@ -44,7 +44,7 @@ export interface CanvasPipeline {
  * @internal
  */
 export class WebGPUCanvasShaders {
-    /** Parameters of the fragment hook and of the vertex hook, at dynamic offsets. */
+    /** Parameters of the fragment hook and of the vertex hook, and the view, at dynamic offsets. */
     public readonly parametersLayout: GPUBindGroupLayout;
     readonly #device: GPUDevice;
     readonly #compiler: CompilerWatch;
@@ -80,6 +80,7 @@ export class WebGPUCanvasShaders {
             entries: [
                 { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer },
                 { binding: 1, visibility: GPUShaderStage.VERTEX, buffer },
+                { binding: 2, visibility: GPUShaderStage.VERTEX, buffer },
             ],
         });
         this.#layout = device.createPipelineLayout({

@@ -44,7 +44,7 @@ export interface BrioMaterialOptions {
     doubleSided?: boolean;
     /**
      * Alpha-test threshold in `[0, 1]`: fragments whose alpha falls below it are discarded
-     * (glTF `alphaMode: "MASK"`). `0` disables the test (defaults to `0`).
+     * (glTF `alphaMode: "MASK"`), and the shadow has the same holes. `0` disables the test (defaults to `0`).
      */
     alphaCutoff?: number;
     /** Microsurface roughness of `"standard"` shading in `[0, 1]`: `0` mirror-like, `1` matte (defaults to `0.5`). */

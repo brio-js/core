@@ -1,9 +1,11 @@
 import { BrioConsole } from "../debugging/BrioConsole";
-import { BrioMaterial } from "../assets/BrioMaterial";
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
+import { BrioMaterial, type ShaderParameterValue } from "../assets/BrioMaterial";
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
 import { definesFunction, glslHook } from "../assets/ShaderIncludes";
+import { ENVIRONMENT_HEIGHT, ENVIRONMENT_WIDTH } from "../assets/environment/prefilter";
 import { ViewportRect } from "../core/BrioViewport";
 import type { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
@@ -22,11 +24,22 @@ import {
     type RenderMemory,
     type SpriteImage,
     type RenderBackendOptions,
+    type SpriteView,
 } from "./contracts/RenderBackend";
+import { INFLUENCE_BLOCK_FLOATS, INFLUENCE_BINDING_GL, SURFACE_INFLUENCES } from "./gpu/Influences";
+import type { ShaderGlobalValues } from "./gpu/ShaderGlobalValues";
+import { bindInfluences } from "./WebGL2CanvasShaders";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
+import {
+    ENVIRONMENT_GLSL,
+    packSkyDirections,
+    SKY_FLOATS,
+    SKY_FRAGMENT_GLSL,
+    SKY_VERTEX_GLSL,
+} from "./gpu/EnvironmentShaders";
 import {
     LIGHTS_FLOATS,
     packBaseColor,
@@ -49,6 +62,7 @@ import {
 } from "./gpu/InstancePacking";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
     FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_KEY_SPAN,
@@ -57,6 +71,7 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_ENVIRONMENT,
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
@@ -129,8 +144,9 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
 const DETAIL_UNIT = 3;
 /** Uniforms of the detail maps, by unit. */
 const DETAIL_SAMPLERS = ["uNormalMap", "uSurfaceMap", "uOcclusionMap", "uEmissiveMap"] as const;
-/** Texture units that the backend uses. */
-const TEXTURE_UNITS = DETAIL_UNIT + DETAIL_SAMPLERS.length;
+/** Unit of the light of the environment, and number of units that the backend uses. */
+const ENVIRONMENT_UNIT = DETAIL_UNIT + DETAIL_SAMPLERS.length;
+const TEXTURE_UNITS = ENVIRONMENT_UNIT + 1;
 const ZERO_COLOR = new Float32Array(4);
 
 /** Internal formats of `RenderTargetColorFormat`. */
@@ -209,11 +225,13 @@ export function buildShaderSources(
     if (features & FEATURE_VERTEX_LIGHT) defines.push("#define VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_SHADOW_ATLAS) defines.push("#define SHADOW_ATLAS");
+    if (features & FEATURE_ENVIRONMENT) defines.push("#define USE_ENVIRONMENT");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
-    let fragment = FRAGMENT_SHADER;
+    let fragment = features & FEATURE_CAST ? CAST_FRAGMENT_SHADER : FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
+    if (features & FEATURE_CAST) vertexDefines.push("#define SHADOW_PASS");
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
     if (features & FEATURE_VERTEX_LIGHT) {
         vertexDefines.push("#define VERTEX_LIGHT");
@@ -241,12 +259,16 @@ export function buildShaderSources(
         if (!clips || definesFunction(hooks.vertex, "vertex")) {
             vertexDefines.push("#define CALL_VERTEX");
         }
-        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => glslHook(hooks.vertex));
+        vertex = vertex.replace(VERTEX_HOOK_MARKER, () =>
+            glslHook(hooks.vertex, SURFACE_INFLUENCES),
+        );
     }
-    if (hooks?.fragment) {
+    if (hooks?.fragment && !(features & FEATURE_CAST)) {
         defines.push("#define USE_SURFACE_HOOK");
         // Source string 1 holds the hook, so driver errors report lines of the user's code
-        fragment = fragment.replace(SURFACE_HOOK_MARKER, () => glslHook(hooks.fragment));
+        fragment = fragment.replace(SURFACE_HOOK_MARKER, () =>
+            glslHook(hooks.fragment, SURFACE_INFLUENCES),
+        );
     }
     return {
         vertex: `#version 300 es\n${vertexDefines.join("\n")}\n${vertex}`,
@@ -351,6 +373,7 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 uniform mat4 uWorld;
 void main() {
@@ -440,6 +463,9 @@ uniform mat3 uNormalMatrix;
 layout(location = ${ATTR_COLOR}) in vec4 aColor;
 out vec4 vColor;
 #endif
+#ifdef SHADOW_PASS
+uniform mat4 uLightViewProj;
+#endif
 out vec3 vNormal;
 out vec3 vWorldPosition;
 out vec2 vUv;
@@ -449,6 +475,7 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 #ifdef USE_SKINNING
 ${SKINNING_GLSL}
@@ -457,6 +484,7 @@ ${SKINNING_GLSL}
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
 #define RESOLUTION uTimeParams.zw
+#define WORLD_MATRIX uWorld
 #define UV aUv
 #define varying out
 ${VERTEX_HOOK_MARKER}
@@ -552,13 +580,45 @@ void main() {
 #ifdef VERTEX_LIGHT
     lightVertex(normalize(vNormal));
 #endif
+#ifdef SHADOW_PASS
+    // clip() works in the space of the camera
+    gl_Position = uLightViewProj * worldPosition;
+#else
     vec4 clipPosition = uViewProj * worldPosition;
 #ifdef CALL_CLIP
     clip(clipPosition);
 #endif
     gl_Position = clipPosition;
+#endif
 }
 #endif`;
+
+/** Fragment stage of a caster with a shape of its own (`FEATURE_CAST`): only what is cut out of it matters. */
+const CAST_FRAGMENT_SHADER = `
+precision mediump float;
+#ifdef USE_ALPHA_TEST
+in vec2 vUv;
+uniform vec4 uColor;
+uniform float uAlphaCutoff;
+#ifdef USE_MAP
+uniform sampler2D uMap;
+#endif
+#ifdef USE_VERTEX_COLORS
+in vec4 vColor;
+#endif
+#endif
+void main() {
+#ifdef USE_ALPHA_TEST
+    float alpha = uColor.a;
+#ifdef USE_MAP
+    alpha *= texture(uMap, vUv).a;
+#endif
+#ifdef USE_VERTEX_COLORS
+    alpha *= vColor.a;
+#endif
+    if (alpha < uAlphaCutoff) discard;
+#endif
+}`;
 
 const FRAGMENT_SHADER = `
 precision highp float;
@@ -609,9 +669,13 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 #ifdef USE_LIGHTING
 ${LIGHTS_GLSL}
+#endif
+#ifdef USE_ENVIRONMENT
+${ENVIRONMENT_GLSL}
 #endif
 out vec4 fragColor;
 
@@ -873,7 +937,11 @@ void main() {
     vec3 color = base.rgb;
 #ifdef USE_LIGHTING
     float hemisphere = normal.y * 0.5 + 0.5;
-    vec3 ambient = (uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere)) * occlusion;
+    vec3 ambient = uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere);
+#ifdef USE_ENVIRONMENT
+    ambient += environmentDiffuse(normal);
+#endif
+    ambient *= occlusion;
     int directionalCount = int(uLightCount.x);
     int punctualCount = int(uLightCount.y);
 #ifdef USE_SHADOW
@@ -902,6 +970,9 @@ void main() {
     float NoV = max(dot(normal, V), 1e-4);
     vec3 reflected = reflect(-V, normal);
     vec3 skyReflection = mix(uGroundColor.rgb, uSkyColor.rgb, reflected.y * 0.5 + 0.5) + uAmbient.rgb;
+#ifdef USE_ENVIRONMENT
+    skyReflection += environmentReflection(reflected, roughness);
+#endif
     vec3 lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
@@ -997,6 +1068,19 @@ const MUTABLE_ATTRIBUTES: Readonly<Record<number, BrioMeshAttribute | undefined>
     [ATTR_COLOR]: "colors",
 };
 
+/** GPU copies of a `BrioEnvironment`: its light texture and its panorama. */
+interface GpuEnvironment {
+    light: WebGLTexture | undefined;
+    sky: WebGLTexture | undefined;
+}
+
+/** The program that draws the sky, and its vertex array, which has no attributes. */
+interface SkyProgram {
+    readonly program: WebGLProgram;
+    readonly directions: WebGLUniformLocation | null;
+    readonly vao: WebGLVertexArrayObject;
+}
+
 /** GPU-resident buffers of one `BrioMesh`, uploaded once and reused every frame. */
 interface GpuGeometry {
     /** `mesh.version` and `mesh.layoutVersion` the buffers hold. */
@@ -1031,6 +1115,8 @@ interface ProgramInfo {
     uDetail: WebGLUniformLocation | null;
     uLightSet: WebGLUniformLocation | null;
     uShadowMap: WebGLUniformLocation | null;
+    /** Matrix of the shadow map, of the programs with `FEATURE_CAST`. */
+    uLightViewProj: WebGLUniformLocation | null;
     uShadowMatrix: WebGLUniformLocation | null;
     uShadowParams: WebGLUniformLocation | null;
     uShadowStrength: WebGLUniformLocation | null;
@@ -1295,6 +1381,12 @@ export class WebGL2Backend implements RenderBackend {
      * texture already holds are uploaded.
      */
     #boneTexture: WebGLTexture | null = null;
+    /** Environment that lights the pass, and the one drawn behind it. */
+    #environment: BrioEnvironment | undefined;
+    #skyOfPass: BrioEnvironment | undefined;
+    #environments = new WeakMap<BrioEnvironment, GpuEnvironment>();
+    #skyProgram: SkyProgram | undefined;
+    readonly #skyDirections = new Float32Array(SKY_FLOATS);
     #boneRows = 0;
 
     /** Draws queued in the current pass, with the order and merging shared by the GPU backends. */
@@ -1304,6 +1396,7 @@ export class WebGL2Backend implements RenderBackend {
             const shader = loadedShaderOf(material, "surface");
             return shader && (shader.fragment || shader.vertex) ? shader : undefined;
         },
+        vertexHook: (shader) => shader.vertex,
         onSkinsFull: (joints) =>
             BrioConsole.report(
                 "warn",
@@ -1345,6 +1438,11 @@ export class WebGL2Backend implements RenderBackend {
 
     /** `BrioLights` uniform buffer and its CPU copy (std140). */
     #lightsUbo: WebGLBuffer | null = null;
+    /** Influences of `game.interaction`, and the buffer that holds them. */
+    readonly #influences = new Float32Array(INFLUENCE_BLOCK_FLOATS);
+    #influencesUbo: WebGLBuffer | null = null;
+    /** Parameters of custom shaders that their materials do not set. */
+    readonly #globals: ShaderGlobalValues = { values: {} };
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
     readonly #lightSet = new Float32Array(MAX_LIGHTS_PER_DRAW);
     /** `BrioPass` uniform buffer and its CPU copy (std140), rewritten by `setPassParameters()`. */
@@ -1358,6 +1456,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
+    /** Version of each custom shader, by its id, whose failure was reported. */
+    readonly #reportedFailures = new Map<number, number>();
     /**
      * Programs of the last source of each custom shader that compiled, by program key, while a newer source is not known to
      * be good.
@@ -1400,7 +1500,11 @@ export class WebGL2Backend implements RenderBackend {
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
     readonly #memory = new GpuMemory();
-    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
+    readonly #sprites = new WebGL2SpriteBatcher(
+        (color) => this.#colors.srgb(color),
+        this.#memory,
+        this.#globals,
+    );
     readonly #planes = new WebGL2PlaneRenderer();
     /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
     readonly #effects: WebGL2Effects;
@@ -1430,6 +1534,7 @@ export class WebGL2Backend implements RenderBackend {
             srgb: (color) => this.#colors.srgb(color),
             always: antialias === "fxaa" ? new BrioFXAA() : undefined,
             memory: this.#memory,
+            globals: this.#globals,
         });
         // Exposure 1 until a pass sets its parameters
         this.#passData[3] = 1;
@@ -1469,6 +1574,9 @@ export class WebGL2Backend implements RenderBackend {
         center.y = parameters.targetY;
         center.z = parameters.targetZ;
         this.#reuseShadowMap = parameters.reuseShadowMap === true;
+        this.#environment = parameters.environment?.data && parameters.environment;
+        this.#skyOfPass = parameters.sky?.data && parameters.sky;
+        this.#queue.litFeatures = this.#environment ? FEATURE_ENVIRONMENT : 0;
     }
 
     /** Values currently uploaded (or pending upload) to the `BrioPass` block (std140 layout). */
@@ -1818,6 +1926,30 @@ export class WebGL2Backend implements RenderBackend {
         if (this.#gl && !this.#contextLost) this.#sprites.setLights(this.#gl, lights);
     }
 
+    /** Sets where the 2D world is on the canvas, for the shaders of the sprites drawn from now on. */
+    public setSpriteView(view: Readonly<SpriteView>): void {
+        if (this.#gl && !this.#contextLost) this.#sprites.setView(this.#gl, view);
+    }
+
+    /**
+     * Sets the influences that custom shaders read.
+     *
+     * @param block Block described in `gpu/Influences.ts`, copied
+     */
+    public setInfluences(block: Float32Array): void {
+        this.#influences.set(block);
+        const gl = this.#gl;
+        // A new context gets them with its buffer
+        if (!gl || this.#contextLost || !this.#influencesUbo) return;
+        gl.bindBuffer(gl.UNIFORM_BUFFER, this.#influencesUbo);
+        gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.#influences);
+    }
+
+    /** Sets the parameters of custom shaders that their materials and effects do not set. */
+    public setShaderGlobals(values: Readonly<Record<string, ShaderParameterValue>>): void {
+        this.#globals.values = values;
+    }
+
     /**
      * Draws a raster plane in the open run, after the sprites queued before it.
      *
@@ -1888,11 +2020,14 @@ export class WebGL2Backend implements RenderBackend {
     /**
      * Frees the GPU copy of `resource` (it is uploaded again if drawn later).
      *
-     * @param resource Mesh, texture, render target or instance data whose GPU buffers are released
+     * @param resource Mesh, texture, environment, render target or instance data whose GPU copy is released
      */
-    public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
+    public release(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void {
         // Duck-typed, so resources from another copy of the module are still recognized: only meshes have indices
         if (isRenderTarget(resource)) this.#releaseRenderTarget(resource);
+        else if ("intensity" in resource) this.#releaseEnvironment(resource);
         else if ("mirroredStart" in resource) this.#releaseInstanceSet(resource);
         else if ("indices" in resource) this.releaseMesh(resource);
         else this.releaseTexture(resource);
@@ -2439,6 +2574,9 @@ export class WebGL2Backend implements RenderBackend {
             i = end;
         }
 
+        // Behind the opaque surfaces, which hide most of it, and under the translucent ones
+        if (this.#skyOfPass) this.#drawSky(gl, this.#skyOfPass);
+
         if (list.transparentCount > 0) {
             this.#setBlend(true);
             this.#setDepthMask(false);
@@ -2527,11 +2665,13 @@ export class WebGL2Backend implements RenderBackend {
             for (const info of this.#programs.values()) gl.deleteProgram(info.program);
             for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
+            if (this.#influencesUbo) gl.deleteBuffer(this.#influencesUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
             if (this.#shadowUbo) gl.deleteBuffer(this.#shadowUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
             if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
             if (this.#depthProgram) gl.deleteProgram(this.#depthProgram.program);
+            if (this.#skyProgram) gl.deleteProgram(this.#skyProgram.program);
             for (const variant of this.#depthVariants) {
                 if (variant) gl.deleteProgram(variant.program);
             }
@@ -2581,6 +2721,10 @@ export class WebGL2Backend implements RenderBackend {
         gl.bufferData(gl.UNIFORM_BUFFER, this.#lightData, gl.DYNAMIC_DRAW);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, LIGHTS_BINDING, this.#lightsUbo);
         this.#lightsDirty = false;
+        this.#influencesUbo = gl.createBuffer();
+        gl.bindBuffer(gl.UNIFORM_BUFFER, this.#influencesUbo);
+        gl.bufferData(gl.UNIFORM_BUFFER, this.#influences, gl.DYNAMIC_DRAW);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, INFLUENCE_BINDING_GL, this.#influencesUbo);
         this.#passUbo = gl.createBuffer();
         gl.bindBuffer(gl.UNIFORM_BUFFER, this.#passUbo);
         gl.bufferData(gl.UNIFORM_BUFFER, this.#passData, gl.DYNAMIC_DRAW);
@@ -2631,16 +2775,20 @@ export class WebGL2Backend implements RenderBackend {
         this.#programs.clear();
         this.#lastPrograms.clear();
         this.#lightsUbo = null;
+        this.#influencesUbo = null;
         this.#lightsDirty = true;
         this.#passUbo = null;
         this.#passDirty = true;
         this.#failedPrograms.clear();
+        this.#reportedFailures.clear();
         this.#shaderVersions.clear();
         this.#shadowUbo = null;
         this.#shadowTexture = null;
         this.#shadowFramebuffer = null;
         this.#shadowResolution = 0;
         this.#depthProgram = null;
+        this.#skyProgram = undefined;
+        this.#environments = new WeakMap();
         this.#depthVariants.fill(null);
         this.#instanceBuffer = null;
         this.#instanceSets = new WeakMap();
@@ -3120,12 +3268,17 @@ export class WebGL2Backend implements RenderBackend {
                 info.shadowVersion = this.#shadowVersion;
             }
         }
+        if ((features & FEATURE_ENVIRONMENT) !== 0) {
+            const light = this.#environment && this.#environmentFor(gl, this.#environment)?.light;
+            this.#bindTexture(gl, ENVIRONMENT_UNIT, light ?? this.#whiteTexture(gl));
+        }
         if (info.custom) {
             uploadShaderParameters(
                 gl,
                 info.program,
                 info.parameters,
                 material.parameters,
+                this.#globals.values,
                 this.#linearColor,
             );
         }
@@ -3160,6 +3313,89 @@ export class WebGL2Backend implements RenderBackend {
         const attachment = renderTargetAttachment(texture);
         if (attachment && attachment.target === this.#passTarget) return undefined;
         return this.#textureFor(texture, linear);
+    }
+
+    /** GPU copies of `environment`, uploaded on first use. */
+    #environmentFor(gl: WebGL2RenderingContext, environment: BrioEnvironment): GpuEnvironment {
+        const cached = this.#environments.get(environment);
+        if (cached) return cached;
+        const copy: GpuEnvironment = { light: undefined, sky: undefined };
+        this.#environments.set(environment, copy);
+        const { data } = environment;
+        if (!data) return copy;
+        const limit: unknown = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        const upload = (pixels: Uint16Array, width: number, height: number): WebGLTexture => {
+            const handle = gl.createTexture();
+            this.#ownedTextures.push(handle);
+            this.#bindTexture(gl, ENVIRONMENT_UNIT, handle);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, width, height);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.HALF_FLOAT, pixels);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            this.#memory.set("textures", handle, textureBytes(width, height, false, 8));
+            return handle;
+        };
+        copy.light = upload(data.light, ENVIRONMENT_WIDTH, ENVIRONMENT_HEIGHT);
+        if (typeof limit === "number" && data.skyWidth > limit) {
+            BrioConsole.report(
+                "warn",
+                `BrioJS WebGL2Backend: environment '${environment.name}' is ${data.skyWidth} pixels wide, and the device allows ${limit}: its sky is not drawn.`,
+            );
+        } else copy.sky = upload(data.sky, data.skyWidth, data.skyHeight);
+        return copy;
+    }
+
+    #releaseEnvironment(environment: BrioEnvironment): void {
+        const copy = this.#environments.get(environment);
+        if (!copy) return;
+        this.#environments.delete(environment);
+        for (const handle of [copy.light, copy.sky]) {
+            if (!handle) continue;
+            removeItem(this.#ownedTextures, handle);
+            this.#memory.remove("textures", handle);
+            if (this.#gl && !this.#contextLost) this.#gl.deleteTexture(handle);
+            this.#forgetBinding(handle);
+        }
+    }
+
+    /** Draws `environment` where the pass has drawn nothing. */
+    #drawSky(gl: WebGL2RenderingContext, environment: BrioEnvironment): void {
+        const texture = this.#environmentFor(gl, environment).sky;
+        if (!texture) return;
+        this.#skyProgram ??= this.#createSkyProgram(gl);
+        const { program, directions, vao } = this.#skyProgram;
+        if (this.#currentProgram !== program) {
+            gl.useProgram(program);
+            this.#currentProgram = program;
+        }
+        packSkyDirections(this.#skyDirections, this.#passData, PASS_VIEW_PROJ);
+        gl.uniform4fv(directions, this.#skyDirections);
+        this.#bindTexture(gl, 0, texture);
+        this.#bindVao(gl, vao);
+        this.#setCull(false);
+        this.#setDepthMask(false);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.#setDepthMask(true);
+        this.#drawCalls++;
+        this.#trianglesRendered++;
+    }
+
+    #createSkyProgram(gl: WebGL2RenderingContext): SkyProgram {
+        const vertex = this.#compile(gl, gl.VERTEX_SHADER, SKY_VERTEX_GLSL);
+        const fragment = this.#compile(gl, gl.FRAGMENT_SHADER, SKY_FRAGMENT_GLSL);
+        const program = gl.createProgram();
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
+        gl.linkProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+        gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "BrioPass"), PASS_BINDING);
+        const vao = gl.createVertexArray();
+        this.#ownedVaos.push(vao);
+        return { program, directions: gl.getUniformLocation(program, "uDirections"), vao };
     }
 
     #whiteTexture(gl: WebGL2RenderingContext): WebGLTexture {
@@ -3454,6 +3690,10 @@ export class WebGL2Backend implements RenderBackend {
             program = this.#linkProgram(gl, features, shader);
         } catch (err) {
             this.#failedPrograms.add(key);
+            // The program of its shadow fails with that of its surface: one report is enough
+            if (shader && this.#reportedFailures.get(shader.id) === shader.version)
+                return this.#substituteFor(gl, key, features, shader);
+            if (shader) this.#reportedFailures.set(shader.id, shader.version);
             BrioConsole.report(
                 "error",
                 shader
@@ -3469,7 +3709,8 @@ export class WebGL2Backend implements RenderBackend {
             });
             return this.#substituteFor(gl, key, features, shader);
         }
-        if (shader) {
+        // A shadow alone does not say that the surface compiles
+        if (shader && (features & FEATURE_CAST) === 0) {
             this.#dropLastPrograms(gl, shader);
             shader.reportCompile({
                 backend: "webgl2",
@@ -3532,6 +3773,7 @@ export class WebGL2Backend implements RenderBackend {
             uDetail: gl.getUniformLocation(program, "uDetail"),
             uLightSet: gl.getUniformLocation(program, "uLightSet"),
             uShadowMap: gl.getUniformLocation(program, "uShadowMap"),
+            uLightViewProj: gl.getUniformLocation(program, "uLightViewProj"),
             uShadowMatrix: gl.getUniformLocation(program, "uShadowMatrix"),
             uShadowParams: gl.getUniformLocation(program, "uShadowParams"),
             uShadowStrength: gl.getUniformLocation(program, "uShadowStrength"),
@@ -3558,6 +3800,7 @@ export class WebGL2Backend implements RenderBackend {
         if (typeof lightsIndex === "number" && lightsIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, lightsIndex, LIGHTS_BINDING);
         }
+        bindInfluences(gl, program);
         const passIndex = gl.getUniformBlockIndex(program, "BrioPass");
         if (typeof passIndex === "number" && passIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, passIndex, PASS_BINDING);
@@ -3573,6 +3816,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#currentProgram = program;
         gl.uniform1i(info.uMap, 0);
         gl.uniform1i(info.uShadowMap, 1);
+        gl.uniform1i(gl.getUniformLocation(program, "uEnvironmentMap"), ENVIRONMENT_UNIT);
         const bones = gl.getUniformLocation(program, "uBones");
         if (bones) gl.uniform1i(bones, 2);
         if (info.uDetail) {
@@ -3593,6 +3837,8 @@ export class WebGL2Backend implements RenderBackend {
         features: number,
         shader: BrioShader | undefined,
     ): ProgramInfo | undefined {
+        // In a shadow map the error material would only hide light: the mesh casts as it is
+        if (!shader && (features & FEATURE_CAST) !== 0) return undefined;
         if (!shader) return this.#errorProgramFor(gl);
         return this.#lastPrograms.get(key) ?? this.#programFor(gl, features);
     }
@@ -3702,13 +3948,17 @@ export class WebGL2Backend implements RenderBackend {
         for (let i = 0; i < count; ) {
             const item = casters[i];
             const doubleSided = item.material.doubleSided;
+            const end = this.#queue.casterRunEnd(casters, i, count);
+            if (item.castFeatures !== 0 && this.#castShape(gl, casters, i, end)) {
+                i = end;
+                continue;
+            }
             if (item.instances) {
                 this.#setCull(!doubleSided);
                 this.#castInstanceSet(gl, item, item.instances, depth);
-                i++;
+                i = end;
                 continue;
             }
-            const end = this.#queue.casterRunEnd(casters, i, count);
             const geometry = this.#geometryFor(gl, item.mesh);
             this.#setCull(!doubleSided);
             const skinned = item.skinBase >= 0 ? DEPTH_SKINNED : 0;
@@ -3738,6 +3988,95 @@ export class WebGL2Backend implements RenderBackend {
             }
             i = end;
         }
+    }
+
+    /**
+     * Casts `casters[start..end)`, which share mesh and material, with the program of their shape: bent by a custom shader,
+     * cut out by their texture, or both.
+     *
+     * @returns Whether there is such a program; without it they cast as their mesh is
+     */
+    #castShape(
+        gl: WebGL2RenderingContext,
+        casters: readonly DrawItem[],
+        start: number,
+        end: number,
+    ): boolean {
+        const item = casters[start];
+        const geometry = this.#geometryFor(gl, item.mesh);
+        const { instances } = item;
+        if (instances) {
+            if (!this.#prepareCast(gl, item, FEATURE_INSTANCED)) return false;
+            this.#drawSetRanges(gl, item, instances);
+            return true;
+        }
+        if (end - start >= MIN_AUTO_INSTANCES && this.#prepareCast(gl, item, FEATURE_INSTANCED)) {
+            this.#bindVao(gl, this.#instanceVaoFor(gl, geometry));
+            this.#drawInstances(gl, casters, start, end, geometry);
+            return true;
+        }
+        const info = this.#prepareCast(gl, item, 0);
+        if (!info) return false;
+        this.#bindVao(gl, geometry.vao);
+        for (let i = start; i < end; i++) {
+            const { world, skinBase } = casters[i];
+            this.#setFrontFaceCW(computeNormalMatrix(this.#normalMatrix, world));
+            gl.uniformMatrix4fv(info.uWorld, false, world);
+            if (info.uNormalMatrix)
+                gl.uniformMatrix3fv(info.uNormalMatrix, false, this.#normalMatrix);
+            if (skinBase >= 0) this.#setSkinBase(gl, skinBase);
+            gl.drawElements(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0);
+            this.#drawCalls++;
+            this.#trianglesRendered += item.mesh.triangleCount;
+        }
+        return true;
+    }
+
+    /**
+     * Binds the program of a caster with a shape of its own, with the matrix of the shadow map and what bends and cuts it.
+     *
+     * @returns The bound program, `undefined` when it failed
+     */
+    #prepareCast(
+        gl: WebGL2RenderingContext,
+        item: DrawItem,
+        extraFeatures: number,
+    ): ProgramInfo | undefined {
+        const { material, castFeatures } = item;
+        const info = this.#programFor(gl, castFeatures | extraFeatures, item.castShader);
+        if (!info) return undefined;
+        if (this.#currentProgram !== info.program) {
+            gl.useProgram(info.program);
+            this.#currentProgram = info.program;
+        }
+        if (info.shadowVersion !== this.#shadowVersion) {
+            const matrix = this.#shadow.matrices[this.#shadowView];
+            gl.uniformMatrix4fv(info.uLightViewProj, false, matrix);
+            info.shadowVersion = this.#shadowVersion;
+        }
+        if ((castFeatures & FEATURE_ALPHA_TEST) !== 0) {
+            if (info.colorSource !== material.color || info.materialOpacity !== material.opacity)
+                this.#uploadColor(gl, info, material, 1);
+            if (info.alphaCutoff !== material.alphaCutoff) {
+                gl.uniform1f(info.uAlphaCutoff, material.alphaCutoff);
+                info.alphaCutoff = material.alphaCutoff;
+            }
+            const map = (castFeatures & FEATURE_MAP) !== 0 && material.texture;
+            const handle = map ? this.#textureFor(map) : undefined;
+            if (handle) this.#bindTexture(gl, 0, handle);
+        }
+        if (info.custom) {
+            uploadShaderParameters(
+                gl,
+                info.program,
+                info.parameters,
+                material.parameters,
+                this.#globals.values,
+                this.#linearColor,
+            );
+        }
+        this.#setCull(!material.doubleSided);
+        return info;
     }
 
     /**

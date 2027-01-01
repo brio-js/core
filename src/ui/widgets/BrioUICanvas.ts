@@ -2,6 +2,7 @@ import { BrioLayer } from "../../core/BrioLayer";
 import type { BrioScene } from "../../core/BrioScene";
 import type { BrioGame } from "../../game/BrioGame";
 import type { BrioInputEvent } from "../../input/BrioInputEvents";
+import type { BrioVirtualInput } from "../../input/BrioVirtualInput";
 import type { BrioObject2D } from "../../objects/BrioObject2D";
 import type { Vec2 } from "../../math/vec2";
 import type { BrioUISurface } from "../BrioUI";
@@ -44,6 +45,8 @@ export interface BrioUICanvasOptions {
 /** A finger or the mouse button that went down on a widget. */
 interface Hold {
     readonly widget: BrioUIWidget;
+    /** Whether it was the first on the widget: others on it only keep it held. */
+    readonly leads: boolean;
     x: number;
     y: number;
 }
@@ -240,7 +243,7 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
      * @param widget Widget to focus, or `undefined` for none
      */
     public focus(widget: BrioUIWidget | undefined): void {
-        if (widget && !widget.isInteractive) return;
+        if (widget && !widget.isFocusable) return;
         this.#setFocus(widget, widget !== undefined);
     }
 
@@ -344,10 +347,24 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
 
     readonly #dropLost = (hold: Hold, id: number): void => {
         const { mouse, touch } = this.#game.input;
-        if (id === MOUSE ? mouse?.isHeld(0) : touch?.isHeld(id)) return;
-        this.#holds.delete(id);
-        hold.widget.setPressed(false);
+        const isHeld = id === MOUSE ? mouse?.isHeld(0) : touch?.isHeld(id);
+        // A control that was hidden or disabled under the finger would stay down
+        if (isHeld && canReact(hold.widget)) return;
+        this.#end(id, hold.widget);
     };
+
+    #isHeld(widget: BrioUIWidget): boolean {
+        for (const hold of this.#holds.values()) if (hold.widget === widget) return true;
+        return false;
+    }
+
+    /** Takes a pointer from the widget it held. */
+    #end(id: number, widget: BrioUIWidget): void {
+        this.#holds.delete(id);
+        if (this.#isHeld(widget)) return;
+        widget.setPressed(false);
+        widget.letGo();
+    }
 
     /** Reads one event; `true` when it stays in this canvas. */
     #handle(event: BrioInputEvent, open: boolean): boolean {
@@ -411,10 +428,14 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
         if (!widget) return this.isModal;
         // A panel or a disabled button only keeps the press from the game
         if (widget.isInteractive && widget.isActive) {
-            this.#holds.set(id, { widget, x, y });
-            this.#setFocus(widget, false);
+            const leads = !this.#isHeld(widget);
+            this.#holds.set(id, { widget, leads, x, y });
+            if (widget.isFocusable) this.#setFocus(widget, false);
             widget.setPressed(true);
-            widget.drag(x, y);
+            if (leads) {
+                widget.grab(x, y);
+                widget.drag(x, y);
+            }
         }
         return true;
     }
@@ -422,21 +443,20 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
     #move(hold: Hold, x: number, y: number): void {
         hold.x = x;
         hold.y = y;
+        if (!hold.leads) return;
         hold.widget.setPressed(hold.widget.contains(x, y));
         hold.widget.drag(x, y);
     }
 
     #release(id: number, hold: Hold): void {
         const { widget, x, y } = hold;
-        this.#holds.delete(id);
-        widget.setPressed(false);
-        if (canFocus(widget) && widget.contains(x, y)) widget.activate();
+        this.#end(id, widget);
+        if (canReact(widget) && widget.contains(x, y)) widget.activate();
     }
 
     /** Ends what the pointers do, without a click. */
     #letGo(): void {
-        this.#holds.forEach((hold) => hold.widget.setPressed(false));
-        this.#holds.clear();
+        this.#holds.forEach((hold, id) => this.#end(id, hold.widget));
         this.#hovered?.setHovered(false);
         this.#hovered = undefined;
     }
@@ -516,11 +536,16 @@ export class BrioUICanvas implements BrioUISurface, BrioUIWidgetHost {
     }
 
     /** @internal */
+    public get virtualInput(): BrioVirtualInput {
+        return this.#game.input.virtual;
+    }
+
+    /** @internal */
     public forget(widget: BrioUIWidget): void {
         if (this.#focused === widget) this.#setFocus(undefined, false);
         if (this.#hovered === widget) this.#hovered = undefined;
         this.#holds.forEach((hold, id) => {
-            if (hold.widget === widget) this.#holds.delete(id);
+            if (hold.widget === widget) this.#end(id, widget);
         });
     }
 
@@ -534,8 +559,12 @@ function stack(widget: BrioUIWidget, depth: number): number {
     return depth;
 }
 
-function canFocus(widget: BrioUIWidget): boolean {
+function canReact(widget: BrioUIWidget): boolean {
     return widget.isInteractive && widget.isShown && widget.isActive;
+}
+
+function canFocus(widget: BrioUIWidget): boolean {
+    return widget.isFocusable && canReact(widget);
 }
 
 function hasFocusable(widget: BrioUIWidget): boolean {

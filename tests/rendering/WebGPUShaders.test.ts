@@ -95,7 +95,7 @@ describe("buildCanvasWgsl()", () => {
         const sources = buildCanvasWgsl({ fragment, vertex });
         expect(sources.vertex + sources.fragment).not.toMatch(/^\s*#/m);
         expect(sources.fragment).toContain("@group(2) @binding(0)");
-        expect(sources.vertex).not.toContain("@group(2)");
+        expect(sources.vertex).not.toContain("@group(2) @binding(1)");
         expect(sources.vertex.split("\n")[sources.vertexHookOffset]).toBe(vertex);
         expect(sources.fragment.split("\n")[sources.fragmentHookOffset]).toBe(
             fragment.split("\n")[0],

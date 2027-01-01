@@ -765,6 +765,251 @@ const lights2d = {
     },
 };
 
+/** A sway in both languages: `<brio/sway>` with the wind of the game, and a color by the distance to the influences. */
+function grassShader(domain) {
+    const flat = domain === "canvas";
+    const at = flat ? "vec3(spriteToWorld(UV), 0.0)" : "s.worldPosition";
+    const glow = `BRIO_INFLUENCES[i].radius - distance(${at}, BRIO_INFLUENCES[i].position)`;
+    return new B.BrioShader(`shd_grass_${domain}`, {
+        domain,
+        vertex: `#include <brio/sway>
+uniform float uWind;
+${
+    flat
+        ? "void vertex(inout vec2 corner) { corner = brio_sway(corner, uWind); }"
+        : "void vertex(inout vec3 position, inout vec3 normal) { position = brio_sway(position, 1.0, uWind); }"
+}`,
+        fragment: `void ${flat ? "fragment(inout vec4 color)" : "surface(inout BrioSurface s)"} {
+    for (int i = 0; i < BRIO_INFLUENCE_COUNT; i++) {
+        if (${glow} > 0.0) ${flat ? "color.rgb" : "s.baseColor"} = vec3(0.9, 0.8, 0.2);
+    }
+}`,
+        wgsl: {
+            vertex: `#include <brio/sway>
+struct BrioParameters { uWind: f32 };
+${
+    flat
+        ? "fn vertex(corner: ptr<function, vec2f>) { *corner = brio_sway(*corner, parameters.uWind); }"
+        : "fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) { *position = brio_sway(*position, 1.0, parameters.uWind); }"
+}`,
+            fragment: `fn ${flat ? "fragment(color: ptr<function, vec4f>)" : "surface(s: ptr<function, BrioSurface>)"} {
+    for (var i = 0; i < BRIO_INFLUENCE_COUNT; i++) {
+        if (${glow.replaceAll("vec3(", "vec3f(")} > 0.0) { ${flat ? "*color = vec4f(0.9, 0.8, 0.2, (*color).a)" : "(*s).baseColor = vec3f(0.9, 0.8, 0.2)"}; }
+    }
+}`,
+        },
+    });
+}
+
+/**
+ * Blades that bend away from two balls and with the wind, drawn with a grid, under a camera that is zoomed and turned. One
+ * is turned, one leans from its parent, and one has no grid.
+ */
+const sway = {
+    dimension: "hybrid",
+    preload: () => {
+        const svg = (body, height) =>
+            `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="${height}">${body}</svg>`)}`;
+        const bands = [0, 32, 64, 96]
+            .map(
+                (y, i) =>
+                    `<rect y="${y}" width="32" height="32" fill="${i % 2 ? "#2f7d32" : "#7cc15a"}"/>`,
+            )
+            .join("");
+        return [
+            new B.BrioSprite("spr_blade", svg(bands, 128)),
+            new B.BrioSprite("spr_ball", svg('<rect width="32" height="32" fill="#c04040"/>', 32)),
+            grassShader("canvas"),
+            new B.BrioMaterial("mat_grass", { shader: "shd_grass_canvas" }),
+        ];
+    },
+    load: (game) => {
+        const camera = new B.BrioCamera2D("cam_2d");
+        camera.position = { x: 12, y: 8 };
+        camera.zoom = 1.1;
+        camera.rotation = 0.1;
+        game.shaderGlobals.set("uWind", 14);
+        const add = (name, sprite, x, y, w, h) => {
+            const object = new B.BrioObject2D(name, sprite);
+            object.transform.position = { x, y };
+            object.transform.size = { x: w, y: h };
+            game.addObject(object);
+            return object;
+        };
+        const balls = [
+            add("ball0", "spr_ball", 60, 95, 12, 12),
+            add("ball1", "spr_ball", 165, 60, 12, 12),
+        ];
+        for (const ball of balls) game.interaction.add(ball, { radius: 45 });
+        for (let i = 0; i < 8; i++) {
+            const blade = add(`blade${i}`, "spr_blade", 24 + i * 26, 60 + (i % 2) * 20, 16, 80);
+            blade.material = "mat_grass";
+            if (i !== 2) blade.meshSprite = { columns: 1 + (i % 3), rows: 12 };
+            if (i === 5) blade.transform.rotation = 0.5;
+        }
+        const child = add("child", "spr_blade", 2, -40, 12, 40);
+        child.material = "mat_grass";
+        child.meshSprite = { columns: 1, rows: 8 };
+        child.transform.parent = balls[1].transform;
+        return [camera];
+    },
+};
+
+/** Blades of a mesh that bend like those of `sway`, on a floor: some turned and scaled, drawn as instances. */
+const sway3d = {
+    preload: () => [
+        bladeMesh("mesh_blade", 8),
+        B.BrioMesh.createPlane("mesh_plane", 9, 9, 2),
+        B.BrioMesh.createSphere("mesh_sphere", 0.25, 16, 12),
+        grassShader("surface"),
+        new B.BrioMaterial("mat_grass", {
+            color: "#4a9a40",
+            shading: "unlit",
+            doubleSided: true,
+            shader: "shd_grass_surface",
+        }),
+        new B.BrioMaterial("mat_floor", { color: "#a8b8a8" }),
+    ],
+    load: (game) => {
+        game.shaderGlobals.set("uWind", 0.25);
+        const ball = place(
+            new B.BrioObject3D("ball", "mesh_sphere", "mat_floor"),
+            0.3,
+            0.25,
+            0.4,
+            0,
+        );
+        game.interaction.add(ball, { radius: 1.1, strength: 0.9 });
+        const blades = [];
+        for (let i = 0; i < 48; i++) {
+            const x = (i % 8) * 0.5 - 1.75;
+            const z = Math.floor(i / 8) * 0.5 - 1;
+            const size = 0.8 + (i % 3) * 0.2;
+            const blade = new B.BrioObject3D(`blade${i}`, "mesh_blade", "mat_grass");
+            blade.transform.position = { x, y: 0, z };
+            blade.transform.rotation = { x: 0, y: i, z: 0 };
+            blade.transform.scale = { x: size, y: size, z: size };
+            blades.push(blade);
+        }
+        return [
+            camera({}),
+            ...sunAndFill(false),
+            ball,
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            ...blades,
+        ];
+    },
+};
+
+/** A strip of `rows` cells from the ground to a height of 1. */
+function bladeMesh(name, rows) {
+    const positions = [];
+    const indices = [];
+    for (let row = 0; row <= rows; row++) {
+        const half = 0.08 * (1 - (row / rows) * 0.7);
+        positions.push(-half, row / rows, 0, half, row / rows, 0);
+        if (row === rows) break;
+        const at = row * 2;
+        indices.push(at, at + 1, at + 2, at + 1, at + 3, at + 2);
+    }
+    return new B.BrioMesh(
+        name,
+        new Float32Array(positions),
+        new Float32Array(positions.length).map((_, i) => (i % 3 === 2 ? 1 : 0)),
+        new Float32Array((positions.length / 3) * 2),
+        new Uint16Array(indices),
+    );
+}
+
+/** A net of bars, with nothing between them. */
+const net = await (async () => {
+    const image = new ImageData(32, 32);
+    for (let i = 0; i < 32 * 32; i++) {
+        const solid = i % 8 < 3 || (i >> 5) % 8 < 3;
+        image.data.set([255, 210, 120, solid ? 255 : 0], i * 4);
+    }
+    return createImageBitmap(image);
+})();
+
+/** Leans what stands on the ground, more at the top, and twists it a little. */
+const leaning = () =>
+    new B.BrioShader("shd_leaning", {
+        glsl: {
+            vertex: `
+                uniform float uLean;
+                void vertex(inout vec3 position, inout vec3 normal) {
+                    float bend = position.y * position.y * uLean;
+                    position.x += bend * cos(TIME);
+                    position.z += bend * 0.4;
+                }
+            `,
+        },
+        wgsl: {
+            vertex: `
+                struct BrioParameters { uLean: f32 };
+                fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) {
+                    let bend = (*position).y * (*position).y * parameters.uLean;
+                    (*position).x += bend * cos(TIME);
+                    (*position).z += bend * 0.4;
+                }
+            `,
+        },
+    });
+
+/**
+ * Casters whose shadow is not that of their mesh (R-07): tubes that a shader leans, alone, in a row, as instances, mirrored
+ * and with bones, and a net with holes.
+ */
+function shadowShapes(lights = () => []) {
+    return {
+        preload: () => {
+            const shader = leaning();
+            const look = { shader, parameters: { uLean: 0.12 } };
+            return [
+                tubeMesh("mesh_tube"),
+                B.BrioMesh.createPlane("mesh_plane", 10, 10, 2),
+                B.BrioMesh.createPlane("mesh_net", 2, 2, 1),
+                shader,
+                new B.BrioMaterial("mat_lean", { color: "#d08040", ...look }),
+                new B.BrioMaterial("mat_set", { color: "#50a0d0", ...look }),
+                new B.BrioMaterial("mat_net", {
+                    texture: Object.assign(new B.BrioTexture("net", net), {
+                        filter: "nearest",
+                        wrap: "clamp",
+                    }),
+                    alphaCutoff: 0.5,
+                    doubleSided: true,
+                }),
+                new B.BrioMaterial("mat_floor", { color: "#a8b8a8" }),
+            ];
+        },
+        load: () => {
+            const tube = (name, x, z, scale = { x: 0.4, y: 0.6, z: 0.4 }) =>
+                place(new B.BrioObject3D(name, "mesh_tube", "mat_lean"), x, 0, z, 0, scale);
+            const set = new B.BrioInstancedMesh("set", "mesh_tube", "mat_set", 3);
+            for (let i = 0; i < 3; i++) {
+                const matrix = new Float32Array(16);
+                matrix.set([0.3, 0, 0, 0, 0, 0.45, 0, 0, 0, 0, 0.3, 0, 2 + i * 0.5, 0, 1.2, 1]);
+                set.setMatrixAt(i, matrix);
+            }
+            set.castShadow = true;
+            const net = new B.BrioObject3D("net", "mesh_net", "mat_net");
+            net.transform.position = { x: -1.2, y: 1.05, z: 1.4 };
+            net.transform.rotation = { x: Math.PI / 2, y: 0, z: 0.3 };
+            return [
+                camera({ position: { x: 2, y: 3.6, z: 5.4 } }),
+                ...sunAndFill(true),
+                ...lights(),
+                new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+                ...Array.from({ length: 5 }, (_, i) => tube(`t${i}`, i * 0.8 - 2.4, -1.4)),
+                tube("mirrored", 0.9, 0.3, { x: -0.5, y: 0.5, z: 0.5 }),
+                set,
+                net,
+            ];
+        },
+    };
+}
+
 /** Light over smoke over a dark picture, both stopped at one moment of the lives of their particles. */
 const particles = {
     dimension: "hybrid",
@@ -1195,12 +1440,119 @@ function retro(parameters, { textured = true, ...options } = {}) {
     };
 }
 
+/**
+ * A panorama that looks different on every side: red ahead (-Z), green to the right (+X), blue behind and yellow to the
+ * left, lighter above and dark below, with a small lamp far brighter than white up on the right.
+ */
+function panorama() {
+    const width = 512;
+    const height = 256;
+    const sides = [
+        [0.1, 0.15, 0.9],
+        [0.9, 0.7, 0.1],
+        [0.9, 0.12, 0.1],
+        [0.1, 0.7, 0.2],
+    ];
+    const data = new Float32Array(width * height * 3);
+    for (let y = 0; y < height; y++) {
+        const up = Math.cos(((y + 0.5) / height) * Math.PI);
+        for (let x = 0; x < width; x++) {
+            const turn = (x + 0.5) / width;
+            const side = sides[Math.round(turn * 4) % 4];
+            const lamp = Math.hypot((turn - 0.68) * 2, (y + 0.5) / height - 0.25) < 0.03;
+            for (let c = 0; c < 3; c++) {
+                const color = up > 0 ? side[c] + (1 - side[c]) * up : side[c] * (1 + up);
+                data[(y * width + x) * 3 + c] = lamp ? 60 : color;
+            }
+        }
+    }
+    return B.BrioEnvironment.fromData("env_sides", data, width, height);
+}
+
+/**
+ * Balls from mirror to rough, of metal and of plastic, with no light but the one of an environment. `surroundings` makes it
+ * and the sky, when the scene starts: each takes a while, and every test imports this page.
+ */
+function balls(surroundings, view = {}, { lit = false, effects = [] } = {}) {
+    const materials = [0, 0.2, 0.45, 0.7, 1].flatMap((roughness) =>
+        [1, 0].map(
+            (metalness) =>
+                new B.BrioMaterial(`mat_${roughness}_${metalness}`, {
+                    color: metalness ? "#e8d8b0" : "#c04848",
+                    shading: "standard",
+                    roughness,
+                    metalness,
+                }),
+        ),
+    );
+    return {
+        preload: () => [
+            B.BrioMesh.createSphere("mesh_ball", 0.5, 32),
+            B.BrioMesh.createBox("mesh_box", 0.7),
+            ...materials,
+            new B.BrioMaterial("mat_plain", { color: "#ffffff" }),
+            new B.BrioMaterial("mat_glass", { color: "#80c0ff", opacity: 0.4, shading: "unlit" }),
+        ],
+        load: () => [
+            camera({
+                position: { x: 0, y: 0.6, z: 5 },
+                target: { x: 0, y: 0, z: 0 },
+                ...surroundings(),
+                ...view,
+            }),
+            ...(lit ? sunAndFill(false) : [new B.BrioLight("none", "ambient", { intensity: 0 })]),
+            ...materials.map((material, i) =>
+                place(
+                    new B.BrioObject3D(`ball_${i}`, "mesh_ball", material.name),
+                    (i >> 1) * 1.1 - 2.2,
+                    i % 2 ? -0.6 : 0.6,
+                    0,
+                ),
+            ),
+            place(new B.BrioObject3D("plain", "mesh_box", "mat_plain"), 0, 1.75, 0, 0.6),
+            place(new B.BrioObject3D("glass", "mesh_box", "mat_glass"), 1.6, 1.75, 0, 0.3),
+        ],
+        then: (game) => {
+            game.cameras3D.get("cam").effects.push(...effects);
+        },
+    };
+}
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
     smooth: still({ material: { shading: "smooth" } }),
     flat: still({ material: { shading: "flat" } }),
     standard: still({ material: { shading: "standard", roughness: 0.35, metalness: 0.4 } }),
+    environment: balls(() => ({ environment: panorama(), sky: panorama() })),
+    "environment-studio": balls(() => ({ environment: B.BrioEnvironment.studio("env_studio") }), {
+        clearColor: "#30343c",
+        toneMapping: "aces",
+    }),
+    "environment-effects": balls(
+        () => ({
+            environment: B.BrioEnvironment.gradient("env_dusk", {
+                top: "#20304f",
+                horizon: "#f0a070",
+                bottom: "#2a2420",
+            }),
+            sky: panorama(),
+        }),
+        { environmentIntensity: 2, toneMapping: "neutral", exposure: 1.2 },
+        { lit: true, effects: [new B.BrioBloom()] },
+    ),
+    "environment-ortho": balls(
+        () => ({
+            environment: panorama(),
+            // Not the picture that the balls mirror, which would hide their outline
+            sky: B.BrioEnvironment.gradient("env_deep", {
+                top: "#102040",
+                horizon: "#3060a0",
+                bottom: "#081018",
+            }),
+        }),
+        { projection: "orthographic", orthoSize: 2.4 },
+    ),
     toon: still({ material: { shading: "toon" }, shadow: true, more: lamps }),
     "vertex-light": still({ material: { shading: "vertex" }, shadow: true, more: lamps }),
     "vertex-light-texture": still({
@@ -1330,11 +1682,42 @@ export const scenes = {
     particles,
     tints,
     lights2d,
+    sway,
+    "sway-3d": sway3d,
+    "shadow-shapes": shadowShapes(),
+    "shadow-shapes-spot": shadowShapes(() => [
+        new B.BrioLight("spot", "spot", {
+            position: { x: -2, y: 4, z: 4 },
+            direction: { x: 0.45, y: -0.8, z: -0.75 },
+            angle: 0.6,
+            intensity: 40,
+            range: 14,
+            castShadow: true,
+        }),
+    ]),
+    "shadow-shapes-skinned": bentRow([
+        boundTube("leaning", {}, { shader: leaning(), parameters: { uLean: 0.1 } }),
+    ]),
     split: split(240),
     "split-odd": split(241),
     scaled: scaled("linear"),
     "scaled-nearest": scaled("nearest"),
     "scaled-layers": scaledLayers,
+    // Fewer pixels, smaller shadow maps and no glow, but the vignette stays (X-03)
+    "quality-low": (() => {
+        const scene = still({
+            shadow: true,
+            view: { effects: [new B.BrioBloom({ threshold: 0.2 }), new B.BrioVignette()] },
+            more: lamps,
+        });
+        return {
+            ...scene,
+            load: (game) => {
+                game.rendering.quality = "low";
+                return scene.load(game);
+            },
+        };
+    })(),
     "effect-bloom": effects(() => [new B.BrioBloom()]),
     "effect-vignette": effects(() => [new B.BrioVignette({ strength: 0.9, color: "#300010" })]),
     "effect-grading": effects(() => [
@@ -1521,8 +1904,8 @@ export async function compareScene(name) {
         triangles: [webgl2.renderStats.triangles3D, webgpu.renderStats.triangles3D],
         images: [webgl2.canvas.toDataURL(), webgpu.canvas.toDataURL()],
     };
-    webgl2.destroy();
-    webgpu.destroy();
+    webgl2.end();
+    webgpu.end();
     return result;
 }
 
