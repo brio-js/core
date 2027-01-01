@@ -325,7 +325,7 @@ must, L. Depends on WP-13, WP-15, WP-16. Stones: `assets`, `rendering`.
 
 Accept: golden tests with Khronos sample assets in a local fixture folder, license checked per asset.
 
-#### WP-18 Tone mapping and color pipeline `[ ]`
+#### WP-18 Tone mapping and color pipeline `[x]` (R-06 of the current plan)
 
 must, S. Depends on WP-11. Stone: `rendering`.
 
@@ -747,7 +747,7 @@ Accept: pause menu and HUD built in the demos; keyboard-only navigation works.
 
 ### M8 Systems
 
-#### WP-42 Post-processing `[ ]`
+#### WP-42 Post-processing `[~]` (R-06 of the current plan; FXAA is Q-03)
 
 must, M. Depends on WP-11, WP-18. Stones: `rendering`, `shaders`.
 

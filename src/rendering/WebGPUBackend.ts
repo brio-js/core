@@ -33,6 +33,7 @@ import {
     packPassParameters,
     PASS_ENCODE,
     PASS_FLOATS,
+    PASS_TONE_MAPPING,
     PASS_VIEW_PROJ,
 } from "./gpu/FrameBlocks";
 import { MIN_AUTO_INSTANCES, packInstances, SKINNED_INSTANCE_FLOATS } from "./gpu/InstancePacking";
@@ -50,6 +51,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
+import { EffectChain } from "./gpu/EffectChain";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { ShadowBox } from "./gpu/ShadowBox";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
@@ -61,6 +63,7 @@ import {
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
+import { SCENE_FORMAT, WebGPUEffects } from "./webgpu/WebGPUEffects";
 import { WebGPUScaledTarget } from "./webgpu/WebGPUScaledTarget";
 import { GpuArena } from "./webgpu/GpuArena";
 import { pushShaderParameters } from "./webgpu/ShaderParameters";
@@ -116,6 +119,7 @@ const WEBGPU_CAPABILITIES: RenderCapabilities = Object.freeze({
     gpuTimer: false,
     maxColorAttachments: 4,
     renderScale: true,
+    effects: true,
     floatRenderTargets: true,
     sprites2D: true,
 });
@@ -242,6 +246,10 @@ interface DeviceState {
     colorGroup: GPUBindGroup | undefined;
     /** Smaller image of the passes with a `renderScale` below 1. */
     scaled: WebGPUScaledTarget | undefined;
+    /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
+    readonly effects: WebGPUEffects;
+    /** Samples per pixel of the scene that the effects start from. */
+    readonly sceneSamples: number;
 }
 
 /**
@@ -267,6 +275,8 @@ export class WebGPUBackend implements RenderBackend {
 
     readonly #sampleCount: number;
     readonly #featureLevel: "core" | "compatibility";
+    /** Feature level of the last adapter that was asked for. */
+    #adapterLevel: string = "core";
     #capabilities: RenderCapabilities = WEBGPU_CAPABILITIES;
     #surface: HTMLCanvasElement | OffscreenCanvas | undefined;
     #ctx2d: Context2D | null = null;
@@ -306,6 +316,18 @@ export class WebGPUBackend implements RenderBackend {
     #reducedWidth: number = 0;
     #reducedHeight: number = 0;
     #upscale: UpscaleFilter = "linear";
+    readonly #chain = new EffectChain();
+    /** Whether the pass draws into the image that its effects start from, `#reducedWidth x #reducedHeight` as well. */
+    #effected: boolean = false;
+    /** Where the effects draw, rewritten by every pass that has some. */
+    readonly #effectOutput = {
+        width: 0,
+        height: 0,
+        over: false,
+        upscale: "linear" as UpscaleFilter,
+        toneMapping: 0,
+        time: 0,
+    };
     #targetWidth: number = 0;
     #targetHeight: number = 0;
     /** Pixel rectangle of the pass, clipped to its target. */
@@ -412,6 +434,7 @@ export class WebGPUBackend implements RenderBackend {
     }
 
     async #requestAdapter(featureLevel: string): Promise<GPUAdapter | null> {
+        this.#adapterLevel = featureLevel;
         return navigator.gpu.requestAdapter({ powerPreference: "high-performance", featureLevel });
     }
 
@@ -447,6 +470,9 @@ export class WebGPUBackend implements RenderBackend {
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
         });
         const compiler = new CompilerWatch();
+        // A compatibility device has no multisampled float images
+        const compatible = this.#adapterLevel === "compatibility" && !isCoreDevice(device);
+        const sceneSamples = compatible ? 1 : this.#sampleCount;
         const state: DeviceState = {
             device,
             report,
@@ -460,6 +486,17 @@ export class WebGPUBackend implements RenderBackend {
                 compiler,
                 shaderOf: (material) => this.#shaderOf(material, "canvas"),
                 colorOf: (color) => this.#colors.srgb(color),
+            }),
+            sceneSamples,
+            effects: new WebGPUEffects(device, resources, {
+                format,
+                depthFormat: DEPTH_FORMAT,
+                samples: this.#sampleCount,
+                sceneSamples,
+                compiler,
+                usable: (shader) => this.#hasWgsl(shader),
+                linear: this.#linearColor,
+                srgb: (color) => this.#colors.srgb(color),
             }),
             timer: timer ? new WebGPUTimer(device) : undefined,
             uniforms: new GpuArena(device, GPUBufferUsage.UNIFORM, 1 << 14),
@@ -605,23 +642,35 @@ export class WebGPUBackend implements RenderBackend {
         this.#height = Math.min(height, y + h) - this.#y;
         if (this.#width <= 0 || this.#height <= 0) return;
         this.#open = true;
-        this.#opaqueClear = this.#colors.clearValue(
-            this.#clearValue,
-            pass.clearColor,
-            target !== undefined,
-        );
+        this.#chain.collect(target ? undefined : pass.effects);
+        const effected = this.#chain.active;
+        this.#effected = effected;
+        // Render targets and effects take linear light; the canvas takes sRGB values
+        const linear = target !== undefined || effected;
+        this.#opaqueClear = this.#colors.clearValue(this.#clearValue, pass.clearColor, linear);
         this.#keepColor = pass.keepColor === true && !target;
         const scale = pass.renderScale;
         this.#reduced = !target && isReduced(scale);
         this.#upscale = pass.upscale ?? "linear";
-        if (isReduced(scale)) {
-            this.#reducedWidth = scaledSize(this.#width, scale, width);
-            this.#reducedHeight = scaledSize(this.#height, scale, height);
+        if (effected || isReduced(scale)) {
+            this.#reducedWidth = scaledSize(this.#width, scale ?? 1, width);
+            this.#reducedHeight = scaledSize(this.#height, scale ?? 1, height);
         }
 
         const data = this.#passData;
         packPassParameters(data, parameters, this.#colors);
-        data[PASS_ENCODE] = target ? 0 : 1;
+        data[PASS_ENCODE] = linear ? 0 : 1;
+        if (effected) {
+            const out = this.#effectOutput;
+            out.width = this.#width;
+            out.height = this.#height;
+            out.over = this.#keepColor;
+            out.upscale = this.#upscale;
+            out.toneMapping = data[PASS_TONE_MAPPING];
+            out.time = parameters.time;
+            // The materials write the light as it is, and the chain maps it
+            data[PASS_TONE_MAPPING] = 0;
+        }
         data.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#toClipSpace(data, x, y, w, h);
         const center = this.#shadow.center;
@@ -679,7 +728,7 @@ export class WebGPUBackend implements RenderBackend {
         }
         this.#open = false;
         const target = this.#target ? state.resources.target(this.#target) : undefined;
-        const passTarget = this.#passTarget();
+        const passTarget = this.#passTarget(state);
         const { uniforms, instances, device } = state;
         uniforms.reset();
         instances.reset();
@@ -702,12 +751,21 @@ export class WebGPUBackend implements RenderBackend {
         instances.upload();
         if (this.#queue.skins.used) this.#uploadBones(state);
         this.#refreshGroups(state);
+        if (this.#effected) {
+            state.effects.plan(
+                this.#chain,
+                this.#reducedWidth,
+                this.#reducedHeight,
+                this.#effectOutput,
+            );
+        }
         // Commands that use a shader the compiler has not accepted yet may turn out invalid
         const unsure = state.compiler.compiling;
         if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
         if (shadowPass) this.#encodeShadowPass(state, encoder, matrixOffset);
-        if (this.#reduced) this.#encodeReduced(state, encoder);
+        if (this.#effected) this.#encodeEffects(state, encoder);
+        else if (this.#reduced) this.#encodeReduced(state, encoder);
         else this.#encodePass(state, encoder, passTarget, target, clearOffset);
         device.queue.submit([encoder.finish()]);
         if (unsure) state.compiler.explain(device.popErrorScope(), state.report);
@@ -764,8 +822,19 @@ export class WebGPUBackend implements RenderBackend {
     }
 
     /** What the pipelines of the current pass draw into. */
-    #passTarget(): PassTarget {
+    #passTarget(state: DeviceState): PassTarget {
         const target = this.#target;
+        if (this.#effected) {
+            const samples = state.sceneSamples;
+            const key = samples > 1 ? "effects" : "effects/aliased";
+            let entry = this.#targets.get(key);
+            if (!entry) {
+                const { size } = this.#targets;
+                entry = { id: size, format: SCENE_FORMAT, depth: DEPTH_FORMAT, samples };
+                this.#targets.set(key, entry);
+            }
+            return entry;
+        }
         const color: RenderTargetColorFormat | "canvas" = target ? target.colors[0] : "canvas";
         const depth = !target || target.depth;
         const key = depth ? color : `${color}/no-depth`;
@@ -1103,18 +1172,23 @@ export class WebGPUBackend implements RenderBackend {
     #shaderOf(material: BrioMaterial, domain: BrioShaderDomain): BrioShader | undefined {
         const shader = loadedShaderOf(material, domain);
         if (!shader) return undefined;
-        if (shader.wgsl?.fragment || shader.wgsl?.vertex) return shader;
-        if (!shader.hasGlsl || this.#reportedShaders.has(shader)) return undefined;
+        return this.#hasWgsl(shader) ? shader : undefined;
+    }
+
+    /** Whether the loaded `shader` can run here; one with GLSL only is reported, or ends the use of this backend. */
+    #hasWgsl(shader: BrioShader): boolean {
+        if (shader.wgsl?.fragment || shader.wgsl?.vertex) return true;
+        if (!shader.hasGlsl || this.#reportedShaders.has(shader)) return false;
         if (this.onUnsupportedShader) {
             this.onUnsupportedShader(shader);
-            return undefined;
+            return false;
         }
         this.#reportedShaders.add(shader);
         BrioConsole.report(
             "warn",
-            `BrioJS WebGPUBackend: BrioShader '${shader.name}' has no WGSL variant; its materials use the built-in shader.`,
+            `BrioJS WebGPUBackend: BrioShader '${shader.name}' has no WGSL variant; ${shader.domain === "screen" ? "its effects are left out" : "its materials use the built-in shader"}.`,
         );
-        return undefined;
+        return false;
     }
 
     /** Makes the bind groups over the uniform buffer again after it grew or the shadow map changed. */
@@ -1234,15 +1308,51 @@ export class WebGPUBackend implements RenderBackend {
         scaled.reserve(width, height);
         const { colorView, depthView, resolveView } = scaled;
         if (!colorView || !depthView) return;
-        const keep = this.#keepColor;
+        this.#encodeScene(state, encoder, colorView, resolveView, depthView);
+        const descriptor = this.#canvasPass(state);
+        descriptor.timestampWrites = state.timer?.next();
+        const canvas = encoder.beginRenderPass(descriptor);
+        canvas.setViewport(this.#x, this.#y, this.#width, this.#height, 0, 1);
+        canvas.setScissorRect(this.#x, this.#y, this.#width, this.#height);
+        scaled.draw(canvas, width, height, this.#upscale, this.#keepColor);
+        canvas.end();
+    }
+
+    /** Encodes the color pass into the image of the effects, and their passes, the last one into the viewport. */
+    #encodeEffects(state: DeviceState, encoder: GPUCommandEncoder): void {
+        const { effects } = state;
+        const { colorView, resolveView, depthView } = effects;
+        if (!colorView || !depthView) return;
+        this.#encodeScene(state, encoder, colorView, resolveView, depthView);
+        effects.encode(
+            encoder,
+            this.#canvasPass(state),
+            this.#x,
+            this.#y,
+            this.#width,
+            this.#height,
+            state.timer,
+        );
+    }
+
+    /** Encodes the color pass over the whole of a smaller image or of the image of the effects. */
+    #encodeScene(
+        state: DeviceState,
+        encoder: GPUCommandEncoder,
+        view: GPUTextureView,
+        resolveTarget: GPUTextureView | undefined,
+        depthView: GPUTextureView,
+    ): void {
+        const width = this.#reducedWidth;
+        const height = this.#reducedHeight;
         const scene = encoder.beginRenderPass({
             colorAttachments: [
                 {
-                    view: colorView,
-                    resolveTarget: resolveView,
-                    clearValue: keep ? [0, 0, 0, 0] : this.#clearValue,
+                    view,
+                    resolveTarget,
+                    clearValue: this.#keepColor ? [0, 0, 0, 0] : this.#clearValue,
                     loadOp: "clear",
-                    storeOp: resolveView ? "discard" : "store",
+                    storeOp: resolveTarget ? "discard" : "store",
                 },
             ],
             depthStencilAttachment: {
@@ -1260,10 +1370,13 @@ export class WebGPUBackend implements RenderBackend {
             this.#encodeDraws(state, scene, this.#draws, true);
         }
         scene.end();
+    }
 
+    /** A pass that draws a picture into the canvas, over what the frame has drawn so far. */
+    #canvasPass(state: DeviceState): GPURenderPassDescriptor {
         const view = this.#canvasView(state);
         const multisampled = this.#sampleCount > 1 ? state.colorView : undefined;
-        const canvas = encoder.beginRenderPass({
+        return {
             colorAttachments: [
                 {
                     view: multisampled ?? view,
@@ -1273,12 +1386,7 @@ export class WebGPUBackend implements RenderBackend {
                     storeOp: "store",
                 },
             ],
-            timestampWrites: state.timer?.next(),
-        });
-        canvas.setViewport(this.#x, this.#y, this.#width, this.#height, 0, 1);
-        canvas.setScissorRect(this.#x, this.#y, this.#width, this.#height);
-        scaled.draw(canvas, width, height, this.#upscale, keep);
-        canvas.end();
+        };
     }
 
     /** Encodes recorded draws, setting only what changed since the previous one. */
@@ -1435,6 +1543,7 @@ export class WebGPUBackend implements RenderBackend {
 
     /** Copies the passes drawn since the last `present()` onto the 2D canvas, in one draw. */
     public present(): void {
+        this.#state?.effects.sweep();
         if (!this.#passes.present(this.#ctx2d, this.#canvas)) return;
         this.#canvasStale = true;
         if (++this.#healthyFrames >= HEALTHY_FRAMES) {
@@ -1615,6 +1724,12 @@ export class WebGPUBackend implements RenderBackend {
         this.#surface = undefined;
         this.#finishContext = null;
     }
+}
+
+/** Whether `device` has everything of WebGPU, and not only the compatibility level. */
+function isCoreDevice(device: GPUDevice): boolean {
+    const features: ReadonlySet<string> = device.features;
+    return features.has("core-features-and-limits");
 }
 
 function createCanvas(

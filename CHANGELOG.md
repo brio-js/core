@@ -6,6 +6,22 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+Code written for 0.9 needs no change.
+
+### Added
+
+- **Camera effects** (R-06): `camera.effects = [new BrioBloom(), new BrioVignette()]` on a `BrioCamera3D`. Ready-made ones
+  are `BrioBloom` (light spreads around lamps and highlights), `BrioVignette`, `BrioColorGrading` (a lookup table image) and
+  `BrioPixelate`. A camera with effects draws into an image that keeps light brighter than white, so what glows is what
+  shines. WebGPU and WebGL2; `Canvas2DBackend` draws without them and says so once. A camera without enabled effects draws
+  as before and allocates nothing.
+- **Your own effects** (R-06): `new BrioScreenEffect({ shader })` with a `BrioShader` of `domain: "screen"`, which reads
+  the picture with `sampleScreen()` and an image with `sampleImage()`. `stage: "scene"` runs it on the light of the scene,
+  before tone mapping; `"display"`, the default, on the finished picture.
+- `antialias: false` in the game configuration draws hard edges, which also saves memory and time on weak devices.
+- The factory of `BrioRenderer.registerBackend()` receives the options of the game (`RenderBackendOptions`), and
+  `RenderCapabilities.effects` and `RenderPassDescriptor.effects` are part of the render contract.
+
 ## [0.9.0] - 2026-12-31
 
 Code written for 0.8 needs no change. `@brio-js/xr` needs 0.1.0-beta.6 or later with this version.

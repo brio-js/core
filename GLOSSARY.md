@@ -222,6 +222,14 @@ _Avoid_: Framebuffer, Offscreen Canvas (for the engine object)
 The resolution of a 3D pass relative to its viewport. A pass below `1` is drawn into a smaller image and enlarged (**Upscale Filter**); 2D content is not affected.
 _Avoid_: Resolution Scale, Pixel Ratio (canvas pixels per logical pixel, which affects 2D too), Supersampling
 
+**Camera Effect (`camera.effects`)**:
+A change to the finished picture of a 3D camera, such as `BrioBloom` or a `BrioScreenEffect` with a shader of the `"screen"` domain. The effects of a pass form its effect chain.
+_Avoid_: Post-Process, Filter (for the engine object)
+
+**Effect Stage (`"scene"`, `"display"`)**:
+When a Camera Effect runs: on the linear light of the scene, before tone mapping and enlarging, or on the sRGB picture after both.
+_Avoid_: Slot, Before/After Upscale
+
 **Dynamic Resolution (`game.rendering.dynamicResolution`)**:
 A Render Scale the engine chooses from the time between frames, between two limits.
 _Avoid_: Adaptive Quality

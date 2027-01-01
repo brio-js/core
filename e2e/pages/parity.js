@@ -11,16 +11,9 @@ export { B, WebGPUBackend };
  * drivers resolve edges differently, so only aliased images can be compared pixel by pixel.
  */
 export function disableAntialiasing() {
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (type, options) {
-        return getContext.call(
-            this,
-            type,
-            type === "webgl2" ? { ...options, antialias: false } : options,
-        );
-    };
-    B.BrioRenderer.registerBackend("webgpu", () => new WebGPUBackend({ sampleCount: 1 }));
+    antialias = false;
 }
+let antialias = true;
 
 /** Creates the WebGPU device at the compatibility feature level (OpenGL ES 3.1 class devices). */
 export function useCompatibilityDevice() {
@@ -852,6 +845,123 @@ const scaledLayers = {
     },
 };
 
+/** A 256 x 16 lookup table that turns light warm and shadows blue. */
+const warmTable = await (() => {
+    const size = 16;
+    const image = new ImageData(size * size, size);
+    for (let i = 0; i < size * size * size; i++) {
+        const [blue, red, green] = [(i >> 4) % size, i % size, i >> 8].map((v) => v / (size - 1));
+        const light = (red + green + blue) / 3;
+        const color = [red * 0.6 + light * 0.5, green * 0.8 + light * 0.1, blue * 0.5 + 0.25];
+        image.data.set([...color.map((value) => Math.round(value * 255)), 255], i * 4);
+    }
+    return createImageBitmap(image);
+})();
+
+/** A `"screen"` shader with every built-in: it shifts the red of a picture, and draws a grid and an image over it. */
+function shift() {
+    return new B.BrioShader("shd_shift", {
+        domain: "screen",
+        glsl: {
+            fragment: `
+                uniform vec2 uShift;
+                uniform vec3 uGrid;
+                void fragment(inout vec4 color) {
+                    color.r = sampleScreen(UV + uShift * cos(TIME)).r;
+                    vec2 cell = floor(UV * RESOLUTION / 20.0);
+                    if (mod(cell.x + cell.y, 2.0) > 0.5) color.rgb += uGrid;
+                    vec2 pixel = UV * RESOLUTION / IMAGE_SIZE;
+                    if (pixel.x < 1.0 && pixel.y < 1.0) color.rgb = sampleImage(pixel).rgb;
+                }`,
+        },
+        wgsl: {
+            fragment: `
+                struct BrioParameters { uShift: vec2f, uGrid: vec3f };
+                fn fragment(color: ptr<function, vec4f>) {
+                    (*color).r = sampleScreen(UV + parameters.uShift * cos(TIME)).r;
+                    let cell = floor(UV * RESOLUTION / 20.0);
+                    if ((cell.x + cell.y) % 2.0 > 0.5) { *color = vec4f((*color).rgb + parameters.uGrid, (*color).a); }
+                    let pixel = UV * RESOLUTION / IMAGE_SIZE;
+                    if (pixel.x < 1.0 && pixel.y < 1.0) { *color = vec4f(sampleImage(pixel).rgb, (*color).a); }
+                }`,
+        },
+    });
+}
+
+/** The still scene with two lamps brighter than white and a translucent wall, seen through the effects of `create()`. */
+function effects(create, view = {}) {
+    const lamps = { warm: "#ffb347", cool: "#47a3ff" };
+    const small = { x: 0.25, y: 0.25, z: 0.25 };
+    const base = still({
+        material: { shading: "standard", roughness: 0.5 },
+        more: () => [
+            place(new B.BrioObject3D("warm", "mesh_sphere", "mat_warm"), -0.4, 0.3, 2.2, 0, small),
+            place(new B.BrioObject3D("cool", "mesh_sphere", "mat_cool"), 2.4, 0.3, 2, 0, small),
+            place(new B.BrioObject3D("wall", "mesh_box", "mat_wall"), -2, 0.6, 2, 0.2),
+        ],
+    });
+    return {
+        ...base,
+        preload: () => [
+            ...base.preload(),
+            ...Object.entries(lamps).map(
+                ([name, emissive]) =>
+                    new B.BrioMaterial(`mat_${name}`, {
+                        color: "#000000",
+                        emissive,
+                        emissiveIntensity: 6,
+                    }),
+            ),
+            new B.BrioMaterial("mat_wall", { color: "#60d0a0", opacity: 0.5 }),
+        ],
+        load: () => [
+            camera({ effects: create(), ...view }),
+            ...base.load().filter((object) => !(object instanceof B.BrioCamera3D)),
+        ],
+    };
+}
+
+/** Two cameras of different sizes, one of them with effects and at half resolution. */
+function splitEffects() {
+    const base = effects(() => []);
+    return {
+        ...base,
+        size: [241, 180],
+        reach: 2,
+        load: () => [
+            camera({
+                name: "cam_left",
+                viewport: new B.BrioViewport(0, 0, 0.6, 1),
+                renderScale: 0.5,
+                toneMapping: "aces",
+                effects: [new B.BrioBloom(), new B.BrioVignette({ color: "#200040" })],
+            }),
+            camera({ name: "cam_right", viewport: new B.BrioViewport(0.6, 0, 0.4, 0.5) }),
+            camera({
+                name: "cam_low",
+                viewport: new B.BrioViewport(0.6, 0.5, 0.4, 0.5),
+                effects: [new B.BrioBloom({ radius: 1, intensity: 1.5 })],
+            }),
+            ...base.load().filter((object) => !(object instanceof B.BrioCamera3D)),
+        ],
+    };
+}
+
+/**
+ * The scene `layers`, whose 3D pass keeps the picture under it, with effects on that pass. Without `BrioPixelate`: the
+ * canvas is transparent around the picture, and reading back a block of almost transparent pixels turns one level of
+ * rounding into a large difference of color.
+ */
+const layersEffects = {
+    ...layers,
+    load: (game) => {
+        const objects = layers.load(game);
+        const props = objects.find((object) => object instanceof B.BrioCamera3D);
+        props.effects = [new B.BrioBloom({ threshold: 0.2 }), new B.BrioVignette()];
+        return objects;
+    },
+};
+
 /** The color of a rainbow at `turn`, as linear RGBA. */
 function rainbow(turn, alpha = 1) {
     return [0, 1, 2].map((c) => 0.5 + 0.5 * Math.cos((turn + c / 3) * Math.PI * 2)).concat(alpha);
@@ -1072,6 +1182,39 @@ export const scenes = {
     scaled: scaled("linear"),
     "scaled-nearest": scaled("nearest"),
     "scaled-layers": scaledLayers,
+    "effect-bloom": effects(() => [new B.BrioBloom()]),
+    "effect-vignette": effects(() => [new B.BrioVignette({ strength: 0.9, color: "#300010" })]),
+    "effect-grading": effects(() => [
+        new B.BrioColorGrading({ image: new B.BrioTexture("table", warmTable), strength: 0.9 }),
+    ]),
+    "effect-pixelate": effects(() => [new B.BrioPixelate({ size: 7 })]),
+    "effect-custom": effects(() => [
+        new B.BrioScreenEffect({
+            shader: shift(),
+            parameters: { uShift: [0.03, 0.02], uGrid: "#202020" },
+            image: texture({ filter: "nearest", wrap: "clamp" }),
+        }),
+    ]),
+    "effect-scene-stage": {
+        ...effects(
+            () => [
+                new B.BrioBloom({ radius: 0.3 }),
+                new B.BrioScreenEffect({
+                    shader: shift(),
+                    parameters: { uShift: [0.02, 0], uGrid: "#404040" },
+                    stage: "scene",
+                }),
+                new B.BrioVignette(),
+                new B.BrioPixelate({ size: 3 }),
+            ],
+            { toneMapping: "neutral" },
+        ),
+        reach: 3,
+    },
+    "effect-none": effects(() => [new B.BrioVignette({ strength: 0 })]),
+    "effect-clear": effects(() => [new B.BrioBloom()], { clearColor: undefined }),
+    "effect-split": splitEffects(),
+    "effect-layers": layersEffects,
 };
 for (const mode of ["linear", "exponential", "exponential2"]) {
     scenes[`fog-${mode}`] = still({
@@ -1082,6 +1225,10 @@ for (const toneMapping of ["reinhard", "aces", "agx", "neutral"]) {
     scenes[`tone-${toneMapping}`] = still({
         material: { shading: "standard", emissive: "#ffffff", emissiveIntensity: 0.4 },
         view: { toneMapping, exposure: 1.4 },
+    });
+    scenes[`effect-${toneMapping}`] = effects(() => [new B.BrioBloom({ intensity: 0.3 })], {
+        toneMapping,
+        exposure: 1.4,
     });
 }
 
@@ -1101,6 +1248,7 @@ export async function startShader(options, backend) {
         renderBackend: backend,
         pixelRatio: 1,
         pauseWhenHidden: false,
+        antialias,
     });
     game.preload(() => [
         ...scenes.standard.preload().filter((asset) => asset.name !== "mat"),
@@ -1130,6 +1278,7 @@ export async function start(scene, backend) {
         renderBackend: backend,
         pixelRatio: 1,
         pauseWhenHidden: false,
+        antialias,
     });
     game.preload(scene.preload);
     game.load(() => scene.load(game));

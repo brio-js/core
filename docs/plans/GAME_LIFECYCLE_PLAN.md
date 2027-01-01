@@ -69,7 +69,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
-| WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
+| WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
 | WP-21, WP-22 shader API | `surface()` and `vertex()` hooks, `TIME`, parameters, hot reload | R-04 |
@@ -77,13 +77,13 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes wait for R-06 | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes are open | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
 | WP-39, WP-40 2D lights, particles | Done (T-03, T-04) | T-04, T-03 |
 | WP-41 UI | Done (U-02) | U-02 |
-| WP-42 post-processing | Open | R-06 |
+| WP-42 post-processing | Done (R-06), except FXAA | R-06, Q-03 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
 | WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
@@ -363,7 +363,7 @@ P2, L. Depends on R-03, R-06. Design: WP-19.
 
 Accept: as in WP-19.
 
-#### R-06 HDR target, MSAA and effect chain `[ ]`
+#### R-06 HDR target, MSAA and effect chain `[x]`
 
 P1, L. Depends on R-01, R-04 (for the `screen` domain). Design: WP-18, WP-42. Stones: `rendering`, `shaders`.
 
@@ -374,6 +374,23 @@ P1, L. Depends on R-01, R-04 (for the `screen` domain). Design: WP-18, WP-42. St
 - `invalidateFramebuffer` on discarded attachments.
 
 Accept: one golden per effect and per tone mapping operator; a disabled chain allocates no target.
+
+Done on 2027-01-01: `camera.effects`, `BrioBloom`, `BrioVignette`, `BrioColorGrading`, `BrioPixelate`, `BrioScreenEffect`,
+the `"screen"` shader domain and `BrioGameConfig.antialias`, on `EffectChain`, `WebGL2Effects` and `WebGPUEffects`. Tests:
+`tests/rendering/CameraEffects.test.ts`, `e2e/effects.spec.ts` (golden frames, allocation, broken shaders, hard edges,
+contexts without float images) with its WebGPU twin, 14 parity scenes and the heap scenario `effects3d`. Decisions:
+- The chain exists only for a pass whose camera has an enabled effect. Every other pass keeps the tone mapping of its
+  materials and the samples of the canvas, which costs nothing and suits tiled GPUs (XR study).
+- Order: scene, `"scene"` effects and bloom, tone mapping with the sRGB encoding, enlarging (Q-01), `"display"` effects.
+  The list orders the effects of one stage only. Q-02 replaces the enlarging step.
+- With effects, translucent objects blend in linear light and `clearColor` takes the tone mapping of the picture, so a
+  camera with them is not identical to one without where those apply. Exposure stays in the materials: a bloom threshold
+  is compared with the exposed light.
+- Images are exactly as large as their pass, come from a pool, and are freed 60 frames after their last use.
+- Without float color buffers (WebGL2 on old phones) the materials map the tones, `"display"` effects run, and the others
+  are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
+- Cameras with a `renderTarget` and the passes of an XR session ignore effects.
+- FXAA, which WP-42 lists, is left for Q-03.
 
 #### R-07 Shadows completion `[ ]`
 

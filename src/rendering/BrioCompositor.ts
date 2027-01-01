@@ -37,6 +37,8 @@ import {
     type UpscaleFilter,
 } from "./contracts/RenderBackend";
 import { Affine2D, type Transform2DSink } from "./gpu/Affine2D";
+import type { BrioEffect } from "./effects/index";
+import { hasActiveEffects } from "./gpu/EffectChain";
 import { RenderSubmission, type SubmittedSkin } from "./gpu/RenderSubmission";
 import { clampRenderScale } from "./gpu/SceneSize";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
@@ -473,6 +475,8 @@ export class BrioCompositor {
     public upscale: UpscaleFilter = "linear";
     /** Whether `#renderScaleOf()` has reported a backend without render scale. */
     #warnedScale: boolean = false;
+    /** Whether `#effectsOf()` has reported a backend without effects. */
+    #warnedEffects = false;
     #warnedTarget: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
@@ -1280,6 +1284,21 @@ export class BrioCompositor {
         return 1;
     }
 
+    /** Effects of the passes of `camera`; `undefined` without an enabled one, or where the backend draws none. */
+    #effectsOf(backend: RenderBackend, camera: BrioCamera3D): readonly BrioEffect[] | undefined {
+        const { effects } = camera;
+        if (camera.renderTarget || !hasActiveEffects(effects)) return undefined;
+        if (backend.capabilities.effects) return effects;
+        if (!this.#warnedEffects) {
+            this.#warnedEffects = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: the '${backend.backendType}' backend draws no camera effects; they need WebGPU or WebGL2.`,
+            );
+        }
+        return undefined;
+    }
+
     /** Maps the world pixels of a layer (times `gameScale`, which objects apply themselves) to viewport pixels. */
     #applyLayerView(
         sink: Transform2DSink,
@@ -1967,6 +1986,7 @@ export class BrioCompositor {
         const scale = camera.renderTarget ? 1 : this.#renderScaleOf(backend, camera);
         pass.renderScale = scale;
         pass.upscale = camera.upscale ?? this.upscale;
+        pass.effects = this.#effectsOf(backend, camera);
         if (scale < this.#stats.renderScale3D) this.#stats.renderScale3D = scale;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;

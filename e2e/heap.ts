@@ -22,6 +22,7 @@ export type Scenario =
     | "tilemap"
     | "boxes3d"
     | "scaled3d"
+    | "effects3d"
     | "shadows3d"
     | "instances3d"
     | "skinned3d"
@@ -75,11 +76,14 @@ export async function engineBytesPerFrame(
             const ground = scenario === "ground3d";
             // Emitters on moving objects, seen by a panning camera (T-03)
             const sparks = scenario === "particles3d";
+            // Every effect on the camera, at half resolution (R-06)
+            const glow = scenario === "effects3d";
             const is3D =
                 props ||
                 sparks ||
                 scenario === "boxes3d" ||
                 scenario === "scaled3d" ||
+                glow ||
                 shadows ||
                 instanced ||
                 skinned ||
@@ -94,7 +98,8 @@ export async function engineBytesPerFrame(
             // sprites: a small canvas keeps SwiftShader fast
             // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: the scenes with
             // the most fragments use a small canvas
-            const tiny = instanced || mixed || skinned || sparks || scenario === "particles";
+            const tiny =
+                instanced || mixed || skinned || sparks || glow || scenario === "particles";
             const game = new B.BrioGame({
                 width: tiny ? 160 : 640,
                 height: tiny ? 90 : 360,
@@ -107,7 +112,7 @@ export async function engineBytesPerFrame(
                 pauseWhenHidden: false,
             });
             // Passes drawn into a smaller image and enlarged (Q-01)
-            if (scenario === "scaled3d") game.rendering.renderScale = 0.5;
+            if (scenario === "scaled3d" || glow) game.rendering.renderScale = 0.5;
             const box = B.BrioMesh.createBox("box");
             const bent = new B.BrioMesh(
                 "box",
@@ -277,6 +282,16 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
+                            if (glow) {
+                                const table = new B.BrioTexture(svg(256, 16));
+                                cam.toneMapping = "aces";
+                                cam.effects = [
+                                    new B.BrioBloom({ threshold: 0.5 }),
+                                    new B.BrioColorGrading({ image: table, strength: 0.3 }),
+                                    new B.BrioVignette({ color: "#102030" }),
+                                    new B.BrioPixelate(),
+                                ];
+                            }
                             if (props) {
                                 view2D = new B.BrioCamera2D("cam2d");
                                 cam.pixelCamera = view2D;
@@ -607,7 +622,14 @@ export async function engineBytesPerFrame(
                 window.__run,
                 "window.__run",
             )(
-                scenario === "physics" || ground || shadows || skinned || levels || props || mixed
+                scenario === "physics" ||
+                    ground ||
+                    shadows ||
+                    skinned ||
+                    levels ||
+                    props ||
+                    mixed ||
+                    glow
                     ? 2400
                     : 1200,
             );

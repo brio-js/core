@@ -58,6 +58,20 @@ const SCENES = [
     "tone-aces",
     "tone-agx",
     "tone-neutral",
+    "effect-bloom",
+    "effect-vignette",
+    "effect-grading",
+    "effect-pixelate",
+    "effect-custom",
+    "effect-scene-stage",
+    "effect-none",
+    "effect-clear",
+    "effect-split",
+    "effect-layers",
+    "effect-reinhard",
+    "effect-aces",
+    "effect-agx",
+    "effect-neutral",
 ];
 
 type Mode = "aliased" | "antialiased" | "compatibility";
@@ -124,7 +138,15 @@ for (const scene of SCENES) {
     });
 }
 
-for (const scene of ["standard", "texture", "shadow", "instances", "skinning", "custom-shader"]) {
+for (const scene of [
+    "standard",
+    "texture",
+    "shadow",
+    "instances",
+    "skinning",
+    "custom-shader",
+    "effect-bloom",
+]) {
     test(`${scene}: a compatibility-level device draws the same`, async ({ page }, info) => {
         const result = await compareScene(page, info, scene, "compatibility");
         expect(result.off8 / result.pixels).toBeLessThan(0.025);

@@ -16,6 +16,7 @@ import {
     FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
+import { SRGB_WGSL, TONE_MAP_WGSL } from "../gpu/ToneMapping";
 import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
@@ -218,9 +219,7 @@ ${SURFACE_HOOK_MARKER}
 @group(1) @binding(3) var<uniform> parameters: BrioParameters;
 #endif
 #endif
-fn linearToSrgb(c: vec3f) -> vec3f {
-    return select(pow(c, vec3f(0.41666)) * 1.055 - vec3f(0.055), c * 12.92, c <= vec3f(0.0031308));
-}
+${SRGB_WGSL}
 #ifdef USE_LIGHTING
 // Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
 fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
@@ -302,40 +301,7 @@ fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
     return mix(1.0, sum / 9.0, frame.shadowStrength.x * fade);
 }
 #endif
-fn toneMap(input: vec3f, mode: f32) -> vec3f {
-    var color = input;
-    if (mode < 0.5) { return color; }
-    if (mode < 1.5) { return color / (1.0 + color); }
-    if (mode < 2.5) {
-        // ACES filmic fitted curve (Narkowicz)
-        color *= 0.6;
-        return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
-    }
-    if (mode < 3.5) {
-        // AgX base contrast approximation (sigmoid fit of the AgX transform)
-        const agxIn = mat3x3f(0.842479, 0.0423304, 0.0423738, 0.0784336, 0.878468, 0.0784336, 0.0792237, 0.0791661, 0.879142);
-        const agxOut = mat3x3f(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.15190, -0.0980435, -0.0990297, -0.0989612, 1.15107);
-        var x = agxIn * max(color, vec3f(1e-10));
-        x = clamp((log2(x) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
-        let x2 = x * x;
-        let x4 = x2 * x2;
-        x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-        return clamp(pow(max(agxOut * x, vec3f(0.0)), vec3f(2.2)), vec3f(0.0), vec3f(1.0));
-    }
-    // Khronos PBR Neutral
-    const startCompression = 0.8 - 0.04;
-    const desaturation = 0.15;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color -= offset;
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) { return color; }
-    let d = 1.0 - startCompression;
-    let newPeak = 1.0 - d * d / (peak + d - startCompression);
-    color *= newPeak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return mix(color, vec3f(newPeak), g);
-}
+${TONE_MAP_WGSL}
 struct FragmentIn {
     @builtin(front_facing) frontFacing: bool,
     @location(0) normal: vec3f,

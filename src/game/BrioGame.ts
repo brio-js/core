@@ -145,6 +145,12 @@ export interface BrioGameConfig {
      */
     renderBackend?: RenderBackendType | "auto";
     /**
+     * Whether the edges of 3D objects are smoothed, with four samples per pixel on WebGPU and up to four on WebGL2 (on by
+     * default). Turn it off for a blocky look, or to save memory and time on weak devices. It is read when the game
+     * starts; `Canvas2DBackend` always smooths.
+     */
+    antialias?: boolean;
+    /**
      * Who draws 2D sprites (T-01, defaults to `"auto"`):
      * - `"auto"`: the GPU 2D renderer when WebGPU or WebGL2 is available, otherwise the 2D canvas.
      * - `"gpu"`: the GPU 2D renderer; when neither is available sprites stay on the 2D canvas and a warning is logged.
@@ -630,6 +636,8 @@ export class BrioGame {
     #backend3D?: RenderBackend;
     /** `BrioGameConfig.renderBackend`. */
     #preferredBackend: RenderBackendType | "auto" = "auto";
+    /** `BrioGameConfig.antialias`. */
+    #antialias: boolean = true;
     /** `BrioGameConfig.renderer2D`. */
     #renderer2D: "auto" | "gpu" | "canvas2d" = DEFAULT_RENDERER_2D;
     /** Backend being replaced, so two reasons to leave it start one replacement. */
@@ -880,6 +888,7 @@ export class BrioGame {
             maxEntities = widthOrConfig.maxEntities ?? 4096;
             this.#ctxSettings = widthOrConfig.contextSettings ?? {};
             this.#preferredBackend = widthOrConfig.renderBackend ?? "auto";
+            this.#antialias = widthOrConfig.antialias ?? true;
             this.#renderer2D = widthOrConfig.renderer2D ?? DEFAULT_RENDERER_2D;
             this.maxDeltaTime = widthOrConfig.maxDeltaTime ?? 0.1;
             this.fixedTimestep = widthOrConfig.fixedTimestep ?? 0;
@@ -990,12 +999,13 @@ export class BrioGame {
 
     /** Initializes the first backend of the cascade that works, starting with `preferred`. */
     #initBackend(preferred: RenderBackendType | "auto"): Promise<RenderBackend | undefined> {
-        return BrioRenderer.initBackend(this.#canvas, preferred, (type, error) => {
+        const onFailure = (type: RenderBackendType, error?: unknown): void =>
             this.#console.out(
                 "warn",
                 `Graphics backend '${type}' failed to initialize${error ? ` (${error})` : ""}; trying the next one.`,
             );
-        });
+        const antialias = this.#antialias;
+        return BrioRenderer.initBackend(this.#canvas, preferred, onFailure, { antialias });
     }
 
     /** Draws with `backend` from now on: 3D passes, and 2D sprites when `renderer2D` allows it. */

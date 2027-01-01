@@ -2,6 +2,7 @@ import type { BrioMaterial } from "../../assets/BrioMaterial";
 import type { RenderPassParameters } from "../contracts/RenderBackend";
 import { MAX_DIRECTIONAL_LIGHTS, MAX_PUNCTUAL_LIGHTS, type LightingEnvironment } from "../lighting";
 import type { ColorCache } from "./ColorCache";
+import { TONE_MAPPING_CODES } from "./ToneMapping";
 
 /** Offset of the punctual light arrays in `BrioLights` (after ambient, sky, ground, counts and directional lights). */
 const PUNCTUAL_OFFSET = 16 + MAX_DIRECTIONAL_LIGHTS * 8;
@@ -22,19 +23,12 @@ export const LIGHTS_FLOATS = PUNCTUAL_OFFSET + MAX_PUNCTUAL_LIGHTS * 16;
  * @internal
  */
 export const PASS_FLOATS = 32;
+/** Index of the tone mapping code in `BrioPass`; 0 leaves the operator to a later pass. @internal */
+export const PASS_TONE_MAPPING = 11;
 /** Index of the output encoding flag in `BrioPass`: 1 for the sRGB canvas, 0 for a linear render target. @internal */
 export const PASS_ENCODE = 13;
 /** Offset of the view-projection matrix in `BrioPass`. @internal */
 export const PASS_VIEW_PROJ = 16;
-
-/** Fog and tone mapping codes of the shaders. */
-const TONE_MAPPING_CODES: Readonly<Record<RenderPassParameters["toneMapping"], number>> = {
-    none: 0,
-    reinhard: 1,
-    aces: 2,
-    agx: 3,
-    neutral: 4,
-};
 
 /**
  * Writes `environment` into a `BrioLights` block.
@@ -93,7 +87,7 @@ export function packPassParameters(
     data[8] = parameters.fogNear;
     data[9] = parameters.fogFar;
     data[10] = parameters.fogDensity;
-    data[11] = TONE_MAPPING_CODES[parameters.toneMapping] ?? 0;
+    data[PASS_TONE_MAPPING] = TONE_MAPPING_CODES[parameters.toneMapping] ?? 0;
     data[12] = parameters.time;
 }
 

@@ -65,6 +65,11 @@ Last updated: 2026-12-31 (v0.9.0).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
+## Done on `develop`
+
+- Camera effects (R-06): bloom, vignette, color grading, pixelation and custom screen shaders over a float image with
+  tone mapping in one pass, and `antialias` in the game configuration.
+
 ## Done in v0.9.0
 
 The details are under `[0.9.0]` in [`CHANGELOG.md`](../CHANGELOG.md).

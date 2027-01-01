@@ -4,19 +4,20 @@ import { BROWSER_FILES, type AssetFetch, type AssetFiles } from "./assetFetch";
  * What a `BrioShader` changes:
  * - `"surface"`: the materials of 3D objects.
  * - `"canvas"`: the sprites and texts of 2D objects (`BrioObject2D.material`).
+ * - `"screen"`: the finished picture of a 3D camera (`BrioScreenEffect`).
  */
-export type BrioShaderDomain = "surface" | "canvas";
+export type BrioShaderDomain = "surface" | "canvas" | "screen";
 
 /** One language variant of a `BrioShader`: its two hooks, inline or in a file. */
 export interface BrioShaderVariant {
     /**
      * Fragment hook: `surface` runs per pixel after the base color and texture and before lighting; `fragment` of a
-     * `"canvas"` shader runs per pixel after the image is read.
+     * `"canvas"` shader runs per pixel after the image is read, and that of a `"screen"` shader per pixel of the picture.
      */
     fragment?: string;
     /**
      * Vertex hook (`vertex`): runs per vertex, in object space, before the world transform; in a `"canvas"` shader,
-     * per corner of the sprite.
+     * per corner of the sprite. `"screen"` shaders have none.
      */
     vertex?: string;
     /**
@@ -32,8 +33,8 @@ export interface BrioShaderVariant {
  */
 export interface BrioShaderOptions {
     /**
-     * What the shader changes: 3D materials (`"surface"`) or 2D objects (`"canvas"`). The hooks differ, see
-     * `BrioShader`.
+     * What the shader changes: 3D materials (`"surface"`), 2D objects (`"canvas"`) or the picture of a camera
+     * (`"screen"`). The hooks differ, see `BrioShader`.
      *
      * @default "surface"
      */
@@ -151,6 +152,13 @@ let nextShaderId = 1;
  * `shader` and `parameters` apply to 2D objects. Sprites drawn on the 2D canvas (`renderer2D: "canvas2d"`, or no GPU)
  * are drawn without the shader.
  *
+ * A shader with `domain: "screen"` changes the picture of a 3D camera, as part of a `BrioScreenEffect`. Its one hook,
+ * `void fragment(inout vec4 color)`, edits the color of a pixel, not multiplied by alpha: sRGB values in the `"display"`
+ * stage, linear light that may exceed 1 in the `"scene"` stage. Built-ins: `TIME`, `RESOLUTION` (size of the picture in
+ * pixels), `UV` (position in the picture, from the top-left corner), `vec4 sampleScreen(vec2 uv)`, which reads the
+ * picture at another position, and `vec4 sampleImage(vec2 uv)` with `IMAGE_SIZE`, for the image of the effect (white
+ * without one).
+ *
  * @example
  * ```ts
  * const water = new BrioShader("shd_water", {
@@ -258,7 +266,7 @@ export class BrioShader {
         return this.#name;
     }
 
-    /** Whether the shader changes 3D materials (`"surface"`) or 2D objects (`"canvas"`). */
+    /** What the shader changes: 3D materials, 2D objects or the picture of a camera. */
     public get domain(): BrioShaderDomain {
         return this.#domain;
     }

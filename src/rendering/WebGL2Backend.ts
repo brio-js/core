@@ -33,6 +33,7 @@ import {
     packPassParameters,
     PASS_ENCODE,
     PASS_FLOATS,
+    PASS_TONE_MAPPING,
     PASS_VIEW_PROJ,
 } from "./gpu/FrameBlocks";
 import {
@@ -71,6 +72,8 @@ import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { GlslCompileError } from "./gpu/ShaderReport";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
+import { SRGB_GLSL, TONE_MAP_GLSL } from "./gpu/ToneMapping";
+import { WebGL2Effects } from "./WebGL2Effects";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
@@ -104,6 +107,7 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     floatRenderTargets: false,
     sprites2D: true,
     renderScale: true,
+    effects: true,
 });
 
 /** Clear value of the extra color attachments of a render target. */
@@ -514,9 +518,7 @@ struct BrioSurface {
 ${SURFACE_HOOK_MARKER}
 #endif
 
-vec3 linearToSrgb(vec3 c) {
-    return mix(pow(c, vec3(0.41666)) * 1.055 - vec3(0.055), c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
-}
+${SRGB_GLSL}
 
 #ifdef USE_LIGHTING
 // Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
@@ -613,39 +615,7 @@ float shadowFactor(vec3 normal) {
 }
 #endif
 
-vec3 toneMap(vec3 color, float mode) {
-    if (mode < 0.5) return color;
-    if (mode < 1.5) return color / (1.0 + color);
-    if (mode < 2.5) {
-        // ACES filmic fitted curve (Narkowicz)
-        color *= 0.6;
-        return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
-    }
-    if (mode < 3.5) {
-        // AgX base contrast approximation (sigmoid fit of the AgX transform)
-        const mat3 agxIn = mat3(0.842479, 0.0423304, 0.0423738, 0.0784336, 0.878468, 0.0784336, 0.0792237, 0.0791661, 0.879142);
-        const mat3 agxOut = mat3(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.15190, -0.0980435, -0.0990297, -0.0989612, 1.15107);
-        vec3 x = agxIn * max(color, vec3(1e-10));
-        x = clamp((log2(x) + 12.47393) / 16.5, 0.0, 1.0);
-        vec3 x2 = x * x;
-        vec3 x4 = x2 * x2;
-        x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-        return clamp(pow(max(agxOut * x, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
-    }
-    // Khronos PBR Neutral
-    const float startCompression = 0.8 - 0.04;
-    const float desaturation = 0.15;
-    float x = min(color.r, min(color.g, color.b));
-    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
-    color -= offset;
-    float peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) return color;
-    float d = 1.0 - startCompression;
-    float newPeak = 1.0 - d * d / (peak + d - startCompression);
-    color *= newPeak / peak;
-    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return mix(color, vec3(newPeak), g);
-}
+${TONE_MAP_GLSL}
 
 #ifdef USE_DETAIL_MAPS
 // Adapted from three.js src/renderers/shaders/ShaderChunk/normalmap_pars_fragment.glsl.js @ r170 (MIT), after
@@ -1030,6 +1000,7 @@ export interface WebGL2PresentationTarget {
 export class WebGL2Backend implements RenderBackend {
     public readonly backendType: RenderBackendType = "webgl2";
     #surface?: HTMLCanvasElement | OffscreenCanvas;
+    readonly #antialias: boolean;
     #ctx2d: Context2D | null = null;
     #glCanvas?: HTMLCanvasElement | OffscreenCanvas;
     #gl: WebGL2RenderingContext | null = null;
@@ -1077,6 +1048,19 @@ export class WebGL2Backend implements RenderBackend {
     readonly #scaled = new WebGL2ScaledTarget();
     /** Whether the current pass draws into `#scaled`; its rectangle on the canvas is `#viewX` to `#viewH`. */
     #reduced: boolean = false;
+    /** Whether that smaller image (or one of the same size) belongs to `#effects`, which draws it into the canvas. */
+    #effected: boolean = false;
+    /** Where `#effects` draws, rewritten by every pass that has some. */
+    readonly #effectOutput = {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        over: false,
+        upscale: "linear" as UpscaleFilter,
+        toneMapping: 0,
+        time: 0,
+    };
     #upscale: UpscaleFilter = "linear";
     /** Whether the current pass draws over what is under its viewport. */
     #keep: boolean = false;
@@ -1223,6 +1207,14 @@ export class WebGL2Backend implements RenderBackend {
     readonly #memory = new GpuMemory();
     readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
     readonly #planes = new WebGL2PlaneRenderer();
+    /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
+    readonly #effects = new WebGL2Effects({
+        imageOf: (image) => this.#textureFor(image, true),
+        white: (gl) => this.#whiteTexture(gl),
+        linear: this.#linearColor,
+        srgb: (color) => this.#colors.srgb(color),
+        memory: this.#memory,
+    });
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
     /** Canvas rectangle of the open sprite run and what was drawn in it. */
@@ -1238,7 +1230,9 @@ export class WebGL2Backend implements RenderBackend {
         instancedDraws: 0,
     };
 
-    constructor() {
+    /** @param options Whether the picture is antialiased (`antialias`, on by default) */
+    constructor(options: { antialias?: boolean | undefined } = {}) {
+        this.#antialias = options.antialias ?? true;
         // Exposure 1 until a pass sets its parameters
         this.#passData[3] = 1;
         // Output encoding flag (uTimeParams.y): the canvas takes sRGB-encoded values
@@ -1313,7 +1307,7 @@ export class WebGL2Backend implements RenderBackend {
 
         const gl = glCanvas.getContext("webgl2", {
             alpha: true,
-            antialias: true,
+            antialias: this.#antialias,
             depth: true,
             premultipliedAlpha: true,
             preserveDrawingBuffer: false,
@@ -1476,6 +1470,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
         this.#upscale = pass.upscale ?? "linear";
+        this.#effects.chain.collect(pass.effects);
         this.#beginPassCore(
             pass.viewport,
             pass.clearColor,
@@ -1484,6 +1479,12 @@ export class WebGL2Backend implements RenderBackend {
             pass.renderScale,
         );
         this.setPassParameters(pass.parameters);
+        if (this.#effected) {
+            this.#effectOutput.toneMapping = this.#passData[PASS_TONE_MAPPING];
+            this.#effectOutput.time = pass.parameters.time;
+            // The materials write the light as it is, and the chain maps it
+            if (this.#effects.linear) this.#passData[PASS_TONE_MAPPING] = 0;
+        }
         this.#passData.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#viewProjPending = false;
         this.#passDirty = true;
@@ -1519,7 +1520,8 @@ export class WebGL2Backend implements RenderBackend {
             return;
         }
         this.#drawPass(gl);
-        if (this.#reduced) this.#presentReduced(gl);
+        if (this.#effected) this.#presentEffects(gl);
+        else if (this.#reduced) this.#presentReduced(gl);
         if (!this.#target && !this.#passTarget)
             this.#passes.add(this.#px, this.#py, this.#pw, this.#ph, this.#clearOn2D);
     }
@@ -1681,6 +1683,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public present(): void {
         if (this.#passes.present(this.#ctx2d, this.#glCanvas)) this.#canvasStale = true;
+        if (this.#gl && !this.#contextLost) this.#effects.sweep(this.#gl);
     }
 
     /**
@@ -1922,6 +1925,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#queue.reset();
         this.#skipPass = false;
         this.#reduced = false;
+        this.#effected = false;
         this.#passTarget = renderTarget;
         const gl = this.#gl;
         if (!gl || !this.#surface || !this.#glCanvas || this.#contextLost) return;
@@ -1949,12 +1953,6 @@ export class WebGL2Backend implements RenderBackend {
             this.#passFramebuffer = target ? target.framebuffer : null;
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
-        // Shaders encode sRGB for the canvas and write linear values into render targets
-        const encode = renderTarget ? 0 : 1;
-        if (this.#passData[PASS_ENCODE] !== encode) {
-            this.#passData[PASS_ENCODE] = encode;
-            this.#passDirty = true;
-        }
 
         this.#px = Math.round(viewport.x * w);
         this.#py = Math.round(viewport.y * h);
@@ -1976,8 +1974,18 @@ export class WebGL2Backend implements RenderBackend {
                 gl.clear(gl.COLOR_BUFFER_BIT);
             }
         }
-        if (!target && !renderTarget && isReduced(renderScale)) {
+        if (!target && !renderTarget && this.#effects.chain.active) {
+            this.#beginEffects(gl, renderScale ?? 1, w, h);
+        }
+        if (!target && !renderTarget && !this.#effected && isReduced(renderScale)) {
             this.#beginReduced(gl, renderScale, w, h);
+        }
+        // Shaders encode sRGB for the canvas, and write linear values into render targets and for the effects
+        const linear = renderTarget !== undefined || (this.#effected && this.#effects.linear);
+        const encode = linear ? 0 : 1;
+        if (this.#passData[PASS_ENCODE] !== encode) {
+            this.#passData[PASS_ENCODE] = encode;
+            this.#passDirty = true;
         }
         gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
         gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
@@ -1988,7 +1996,6 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#reduced) gl.clearColor(0, 0, 0, 0);
         } else if (clearColor) {
             const clear = this.#clearValue;
-            const linear = renderTarget !== undefined;
             this.#clearOn2D = !this.#colors.clearValue(clear, clearColor, linear);
             gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
         } else {
@@ -2023,6 +2030,31 @@ export class WebGL2Backend implements RenderBackend {
         const width = scaledSize(this.#pw, scale, canvasWidth);
         const height = scaledSize(this.#ph, scale, canvasHeight);
         const framebuffer = this.#scaled.framebuffer(gl, width, height);
+        this.#enterImage(gl, framebuffer, width, height);
+    }
+
+    /** Moves the pass into the image that its effects start from, unless the context cannot provide one. */
+    #beginEffects(
+        gl: WebGL2RenderingContext,
+        scale: number,
+        canvasWidth: number,
+        canvasHeight: number,
+    ): void {
+        if (this.#pw <= 0 || this.#ph <= 0) return;
+        const width = scaledSize(this.#pw, scale, canvasWidth);
+        const height = scaledSize(this.#ph, scale, canvasHeight);
+        const framebuffer = this.#effects.begin(gl, width, height);
+        this.#effected = framebuffer !== undefined;
+        this.#enterImage(gl, framebuffer, width, height);
+    }
+
+    /** Makes `framebuffer` the target of the pass, which covers it, or stays on the canvas without one. */
+    #enterImage(
+        gl: WebGL2RenderingContext,
+        framebuffer: WebGLFramebuffer | undefined,
+        width: number,
+        height: number,
+    ): void {
         this.#forgetBindings();
         this.#reduced = framebuffer !== undefined;
         if (framebuffer) {
@@ -2056,6 +2088,31 @@ export class WebGL2Backend implements RenderBackend {
             this.#viewW,
             this.#viewH,
         );
+        this.#leaveImage(gl, y);
+    }
+
+    /** Runs the effects of the pass that ended, the last of them into its viewport on the canvas. */
+    #presentEffects(gl: WebGL2RenderingContext): void {
+        const canvas = this.#glCanvas;
+        if (!canvas) return;
+        const out = this.#effectOutput;
+        out.x = this.#viewX;
+        out.y = canvas.height - this.#viewY - this.#viewH;
+        out.width = this.#viewW;
+        out.height = this.#viewH;
+        out.over = this.#keep;
+        out.upscale = this.#upscale;
+        // The chain binds its textures itself, and asks for images that may be uploaded now
+        this.#forgetBindings();
+        this.#effects.end(gl, out);
+        this.#effected = false;
+        gl.enable(gl.SCISSOR_TEST);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this.#leaveImage(gl, out.y);
+    }
+
+    /** Goes back to the canvas after a pass into an image; `y` is the lower edge of its viewport. */
+    #leaveImage(gl: WebGL2RenderingContext, y: number): void {
         gl.enable(gl.DEPTH_TEST);
         this.#forgetBindings();
         this.#cullEnabled = null;
@@ -2268,6 +2325,7 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
             this.#sprites.dispose(gl);
             this.#scaled.release(gl);
+            this.#effects.release(gl);
             this.#planes.dispose(gl);
         }
         this.#resetResources();
@@ -2349,7 +2407,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#failedTargets = new WeakMap();
         this.#passFramebuffer = null;
         this.#scaled.forget();
+        this.#effects.forget();
         this.#reduced = false;
+        this.#effected = false;
         this.#sprites.reset();
         this.#planes.reset();
         this.#spriteRunOpen = false;
