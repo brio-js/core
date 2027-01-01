@@ -90,7 +90,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
 | WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
-| WP-49 to WP-51 demos | Lantern Courtyard and the showcase games exist; the three target demos do not | X-04 |
+| WP-49 to WP-51 demos | Done by the four reference examples of X-04, each played by a test and replayed | X-04 |
 | WP-52 benchmark, WP-53 release | Benchmark done; release open | F-03, X-03 |
 
 ## 4. Order of work
@@ -1876,7 +1876,7 @@ Done (2027-01-01):
 Open: the public API surface review of "Before 1.0", which is a decision of the maintainers, and with it a smaller start for 2D
 games (`@brio-js/core/3d` or an injected 3D module).
 
-#### X-04 Reference examples `[~]` (`claude/elegant-mendel-olod79`)
+#### X-04 Reference examples `[x]` (`claude/elegant-mendel-olod79`)
 
 P1, L. Depends on the shortest paths of section 4. Replaces WP-49 to WP-51.
 
@@ -1894,6 +1894,10 @@ Done on 2027-01-01, `3d-platformer` (Lamp Isles): seven islands that each ask fo
 Done on 2027-01-01, `2d-action` (Ember Marsh): lamps to light with thrown embers, wisps that follow the keeper, two gaps, one-way logs and a 3D crystal between the layers that wakes with the last lamp. `e2e/action.spec.ts` plays it with the keyboard and replays it in the same way; what a replay shares between the examples is in `e2e/replay.ts`. Found on the way and repaired: `game.renderFrame()` on its own did not clear the canvas.
 
 Done on 2027-01-01, `3d-dense-level` (Night Post): a street of three districts of four rooms, each district a scene that loads while the visitor walks through the one before. About 3,000 instances in 40 draws are in view, with up to 37 lights and 32 sounds of which 8 play. `e2e/market.spec.ts` walks the street with a gamepad and replays it. A load takes as long as the machine needs, so a run that loads scenes awaits `__loads()` after each step, and so does its replay (`e2e/replay.ts`); without that a district would open in another frame.
+
+Done on 2027-01-01, `2d-visual-novel` (Lighthouse Night), which came with U-05: scaled to the screen, larger controls for fingers, and its buttons as requests, so a recording has them. `e2e/visual-novel.spec.ts` also reads it with taps on a phone-sized page, with a save and a load, and replays a run with a save in the middle of a line. Found on the way and repaired: a replay did the requests that the game itself sends twice.
+
+Not measured: the frame rate on a phone or a school computer that WP-50 asked for. Only a software GPU is at hand here.
 
 #### X-05 Input injection and replay `[x]`
 

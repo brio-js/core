@@ -118,6 +118,7 @@ describe("game.ui.mount", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            isReplaying: () => false,
             listenToPointers: () => {},
         });
         expect(() => ui.mount("hud")).toThrow(/need a document/);
@@ -185,5 +186,37 @@ describe("input arbitration", () => {
         game.step(1 / 60);
         expect(clicked).toHaveBeenCalledTimes(1);
         game.end();
+    });
+
+    it("records what focus navigation pressed, and a replay does it once, whatever has the focus", async () => {
+        const play = async (drive: (game: BrioGame, button: HTMLElement) => void) => {
+            const game = await makeGame();
+            game.useKeyboard();
+            game.input.bind("ui_accept", "Enter");
+            game.ui.focusNavigation = { accept: "ui_accept" };
+            const button = document.createElement("button");
+            button.addEventListener("click", () => game.ui.send("go"));
+            game.ui.mount("menu").element.append(button);
+            let count = 0;
+            game.ui.onRequest("go", () => count++);
+            drive(game, button);
+            game.end();
+            return count;
+        };
+        let saved = "";
+        const live = await play((game, button) => {
+            game.input.record();
+            button.focus();
+            key(window, "keydown", "Enter");
+            for (let i = 0; i < 3; i++) game.step(1 / 60);
+            saved = JSON.stringify(game.input.stopRecording());
+        });
+        const replay = (focused: boolean) =>
+            play((game, button) => {
+                if (focused) button.focus();
+                game.input.replay(JSON.parse(saved) as unknown);
+                for (let i = 0; i < 3; i++) game.step(1 / 60);
+            });
+        expect([live, await replay(true), await replay(false)]).toEqual([1, 1, 1]);
     });
 });

@@ -22,6 +22,7 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Textures of a shader** (R-04): the hooks of a `"surface"` shader can declare up to 4 textures, and `material.parameters` or
   `game.shaderGlobals` give them a `BrioTexture`. `// @linear` reads heights, masks and noise without color conversion.
 - Built-ins of `"surface"` shaders: `UV2` in both hooks and `TANGENT` in the vertex hook.
+- Example `2d-visual-novel` fits the screen of a phone and is read with taps, and a recording of its input has the clicks (X-04).
 - Example `3d-dense-level` (X-04): a walk through a night market of three districts that load on the way, with thousands of
   instanced parts, a light and a sound for every stall, and only the rooms in sight drawn.
 - Example `2d-action` (X-04): a side-scrolling action game by night, with lamps to light, reeds that bend, and a 3D crystal
@@ -31,6 +32,9 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Fixed
 
+- A replay (`game.input.replay()`) handles the requests that the game itself sends, in `update()`, a handler or a listener, once.
+  They were recorded and also sent again, so a dialogue that advanced from a handler skipped lines. What focus navigation
+  presses is also done once.
 - The examples in the documentation of `BrioFirstPersonControls` and `game.physics.pick()` called `game.mouse.onClick()`, which
   does not exist.
 - `game.renderFrame()` clears the canvas first when it is called on its own, for a paused game. Things that had moved were left

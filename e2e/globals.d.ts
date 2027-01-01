@@ -1,4 +1,4 @@
-import type { BrioStorage, BrioObject3D, BrioTextReveal } from "../src/index";
+import type { BrioDialogue, BrioObject3D, BrioStorage, BrioTextReveal } from "../src/index";
 import type { MarshProbe } from "./action";
 import type { MarketProbe } from "./market";
 import type { IslesProbe } from "./platformer";
@@ -11,6 +11,9 @@ declare global {
     interface Window {
         /** The text reveal of the visual novel example. */
         brioReveal?: BrioTextReveal;
+        /** Its dialogue, and the lines read so far. */
+        brioDialogue?: BrioDialogue;
+        brioBacklog?: { speaker: string; text: string }[];
         /** State of the meadow example. */
         meadow?: {
             walk: { x: number };
@@ -36,7 +39,7 @@ declare global {
         isles?: IslesProbe;
         /** The 2D action example. */
         marsh?: MarshProbe;
-        /** `examples/3d-dense-level`. */
+        /** The dense level example. */
         market?: MarketProbe;
         /** Runs `n` frames of the heap scenario. */
         __run?: (n: number) => void;

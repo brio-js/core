@@ -2,7 +2,8 @@
 // Shows: BrioDialogue (nodes, a choice, a condition over a state store, effects), its published state store and
 // requests (the interface below never touches the runner), BrioTextReveal with inline markup driven by game time,
 // a DOM root over the canvas (game.ui.mount), backgrounds and portraits as layers, a backlog, auto-advance, and
-// save and load in the middle of a line.
+// save and load in the middle of a line. It is played with the keyboard, a mouse, a gamepad or by touch.
+// CONTENT.md says where the content comes from.
 import {
     BrioGame,
     BrioLayer,
@@ -76,6 +77,8 @@ const english = {
 // -> GAME
 const container = document.getElementById("game");
 const game = new BrioGame({ width: WIDTH, height: HEIGHT, container, dimension: "2d" });
+// The interface is scaled with the picture, so the same layout serves a phone and a large screen
+game.useFullScreen("fit");
 game.useKeyboard();
 game.useGamepad();
 game.input
@@ -97,7 +100,7 @@ const portrait = (coat, scarf) =>
         `<ellipse cx="90" cy="230" rx="80" ry="70" fill="${coat}"/>` +
             `<rect x="70" y="120" width="40" height="40" rx="10" fill="#f1c9a5"/>` +
             `<circle cx="90" cy="95" r="45" fill="#f1c9a5"/>` +
-            `<path d="M45 90 Q90 20 135 90 Q120 55 90 55 Q60 55 45 90 Z" fill="${scarf}"/>` +
+            `<path d="M44 98 Q36 42 90 40 Q144 42 136 98 Q124 70 90 68 Q56 70 44 98 Z" fill="${scarf}"/>` +
             `<rect x="40" y="150" width="100" height="18" rx="9" fill="${scarf}"/>` +
             `<circle cx="74" cy="98" r="5" fill="#1e293b"/><circle cx="106" cy="98" r="5" fill="#1e293b"/>`,
     );
@@ -148,10 +151,10 @@ const talk = new BrioDialogue(script, { texts: english, flags, publish: { game }
 const root = game.ui.mount("dialogue");
 root.element.innerHTML = `
     <div class="vn-tools">
-        <button type="button" data-tool="auto" aria-pressed="false">Auto</button>
-        <button type="button" data-tool="log">Log</button>
-        <button type="button" data-tool="save">Save</button>
-        <button type="button" data-tool="load">Load</button>
+        <button type="button" data-tool="auto" aria-pressed="false">Auto <kbd>A</kbd></button>
+        <button type="button" data-tool="log">Log <kbd>L</kbd></button>
+        <button type="button" data-tool="save">Save <kbd>S</kbd></button>
+        <button type="button" data-tool="load">Load <kbd>O</kbd></button>
     </div>
     <div class="vn-choices" role="group" aria-label="Choices"></div>
     <div class="vn-box" data-brio-interactive aria-live="polite">
@@ -205,7 +208,7 @@ store.subscribe(() => {
     if (state.choices.length > 0) choicesView.querySelector("button")?.focus();
     if (state.status === "ended") {
         speakerView.textContent = "";
-        reveal.start("[i]The end.[/i] Press O to load your save.");
+        reveal.start("[i]The end.[/i] Load brings back your save.");
     }
 });
 
@@ -252,16 +255,20 @@ function toggleAuto() {
     autoButton.setAttribute("aria-pressed", String(auto));
 }
 
-box.addEventListener("click", next);
+// Clicks and taps come from the page at any time. As requests they reach the story at the start of a frame, like the keys
+// do, and a recording of the input (`game.input.record()`) has them too. The log only shows what was read, so it needs none
+game.ui.onRequest("story.next", next);
+game.ui.onRequest("story.auto", toggleAuto);
+game.ui.onRequest("story.save", save);
+game.ui.onRequest("story.load", load);
+box.addEventListener("click", () => game.ui.send("story.next"));
 root.element.querySelector(".vn-tools").addEventListener("click", (event) => {
     const button = event.target.closest("button");
     const tool = button?.dataset.tool;
     // Give the keys back to the story: Space on a focused button would press it again
     button?.blur();
-    if (tool === "auto") toggleAuto();
     if (tool === "log") toggleLog();
-    if (tool === "save") save();
-    if (tool === "load") load();
+    else if (tool) game.ui.send(`story.${tool}`);
 });
 
 // The reveal and auto-advance run on game time, so game.step() and replays reproduce them
@@ -289,3 +296,4 @@ game.ready().then(() => talk.start());
 window.brioGame = game;
 window.brioDialogue = talk;
 window.brioReveal = reveal;
+window.brioBacklog = backlog;

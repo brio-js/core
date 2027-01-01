@@ -890,6 +890,7 @@ export class BrioGame {
         activeScene: () => this.#scenes.active,
         openScenes: () => this.#scenes.open,
         recordRequest: (name, payload) => this.#input.recordRequest(name, payload),
+        isReplaying: () => this.#input.isReplaying,
         listenToPointers: (sink) => (this.#input.pointerSink = sink),
     });
     // #endregion - INPUT-LOGIC

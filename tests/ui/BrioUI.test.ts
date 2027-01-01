@@ -76,6 +76,7 @@ describe("game.ui requests", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            isReplaying: () => false,
             listenToPointers: () => {},
         });
         const done = vi.fn();
@@ -153,6 +154,7 @@ describe("game.ui notices and stores", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            isReplaying: () => false,
             listenToPointers: () => {},
         });
         const store = ui.state.define("menu", { defaults: { open: false } });
@@ -250,5 +252,47 @@ describe("requests in input recordings", () => {
         const json = JSON.parse(JSON.stringify(live.recording)) as BrioInputRecording;
         const replayed = await run(json);
         expect(replayed.hits).toEqual(live.hits);
+    });
+
+    it("leaves out the requests of the game itself, which a replay sends again", async () => {
+        const play = async (drive: (game: BrioGame) => void): Promise<string[]> => {
+            const game = await makeGame();
+            const order: string[] = [];
+            const store = game.state.define("run", { defaults: { score: 0 } });
+            game.ui.onRequest("press", () => {
+                order.push("press");
+                game.ui.send("fromHandler");
+            });
+            game.ui.onRequest("fromHandler", () => {
+                order.push("handler");
+                store.set("score", 1);
+            });
+            store.subscribe(() => game.ui.send("fromListener"));
+            game.ui.onRequest("fromListener", () => order.push("listener"));
+            game.ui.onRequest("fromUpdate", () => order.push("update"));
+            let frame = 0;
+            game.update(() => {
+                if (++frame === 2) game.ui.send("fromUpdate");
+            });
+            drive(game);
+            game.end();
+            return order;
+        };
+        let saved = "";
+        const live = await play((game) => {
+            game.input.record();
+            game.ui.send("press");
+            for (let i = 0; i < 5; i++) game.step(1 / 60);
+            saved = JSON.stringify(game.input.stopRecording());
+        });
+        expect([...live].sort()).toEqual(["handler", "listener", "press", "update"]);
+        expect((JSON.parse(saved) as BrioInputRecording).events).toEqual([
+            { frame: 0, event: { device: "request", name: "press" } },
+        ]);
+        const replayed = await play((game) => {
+            game.input.replay(JSON.parse(saved) as unknown);
+            for (let i = 0; i < 5; i++) game.step(1 / 60);
+        });
+        expect(replayed).toEqual(live);
     });
 });

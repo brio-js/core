@@ -829,7 +829,7 @@ Accept: overhead when off is zero, by branch only.
 
 ### M9 Delivery
 
-#### WP-49 2D platformer demo `[ ]`
+#### WP-49 2D platformer demo `[x]` (X-04 of the current plan; tried in Chromium only)
 
 must, M. Depends on the M7 must items, WP-27, WP-29, WP-31, WP-34, WP-46 or a game-side collision fallback.
 
@@ -837,13 +837,13 @@ Build per section 2. Keep game code short and readable, because it is teaching m
 
 Accept: runs on Chromium, Firefox and Safari; `?backend=canvas2d` runs with documented degradation.
 
-#### WP-50 3D third-person demo `[ ]`
+#### WP-50 3D third-person demo `[x]` (X-04; the frame rate on real devices is not measured)
 
 must, L. Depends on WP-17, WP-20, WP-27, WP-31, WP-34, WP-42, WP-44.
 
 Accept: same as WP-49, and the frame target recorded on the reference machine, including one low-end device such as school lab hardware.
 
-#### WP-51 Hybrid and shader lab demo `[ ]`
+#### WP-51 Hybrid and shader lab demo `[x]` (X-04 and G-04)
 
 must, M. Depends on WP-23, WP-41, WP-44.
 

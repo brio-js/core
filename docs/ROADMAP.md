@@ -69,6 +69,8 @@ Last updated: 2027-01-01 (v0.11.0).
 - Second texture coordinates and tangents of meshes, from glTF or from code (R-02, R-03).
 - Shaders compiled before a scene is seen, with progress; shaders that shade each light in their own way, and that read
   textures of their own (most of R-04).
+- Four reference examples, each played by a test from start to end and replayed: a 3D platform game, a dense 3D level, a 2D
+  action game and a visual novel (X-04).
 
 ## Done in v0.11.0
 

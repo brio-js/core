@@ -43,6 +43,8 @@ export interface BrioUIHost {
     openScenes(): readonly BrioUIOwner[];
     /** Records a handled request while `game.input.record()` runs. */
     recordRequest(name: string, payload: unknown): void;
+    /** Whether `game.input.replay()` runs. */
+    isReplaying(): boolean;
     /** Receives every mouse and touch event from now on, or none with `undefined`. */
     listenToPointers(sink: BrioInputListener | undefined): void;
 }
@@ -113,7 +115,7 @@ const FOCUSABLE =
 interface QueuedMessage {
     readonly name: string;
     readonly payload: unknown;
-    /** Sent by a canvas widget: a replay sends it again on its own, from the recorded pointer and keys. */
+    /** Sent by the game or a canvas widget, in reaction to what is recorded: a replay sends it again on its own. */
     readonly isDerived: boolean;
 }
 
@@ -153,7 +155,9 @@ function report(error: unknown, where: string): void {
  *
  * While the game is paused there are no frames, so requests, store changes and notices are handled at the end of
  * the current task (a microtask) instead; a pause menu keeps working. Payloads are plain data and are copied.
- * Handled requests are part of `game.input.record()` and `replay()`.
+ *
+ * Requests of the interface are part of `game.input.record()` and `replay()`. Those that the game sends while a frame runs
+ * (in `update()`, a handler, or a listener of a store or a notice) are not: in a replay the game sends them again.
  *
  * @example
  * ```ts
@@ -187,6 +191,10 @@ export class BrioUI {
     };
     /** Whether the code of canvas widgets runs now. */
     #inSurface = false;
+    /** Whether listeners of stores and notices run now. */
+    #inDelivery = false;
+    /** Whether focus navigation presses an element of the page now. */
+    #inPress = false;
     /** Focus navigation actions, or `undefined` (the default) to leave focus to the browser. */
     public focusNavigation: BrioFocusNavigation | undefined = undefined;
     #inFrame = false;
@@ -263,10 +271,12 @@ export class BrioUI {
      * ```
      */
     public send<P = unknown>(name: string, payload?: P): void {
+        // What has the focus depends on the page, so its requests are recorded, and a replay does not press it again
+        if (this.#inPress && this.#host.isReplaying()) return;
         this.#requests.push({
             name,
             payload: copyPayload(payload),
-            isDerived: this.#inSurface,
+            isDerived: this.#inSurface || this.#inDelivery || (this.#inFrame && !this.#inPress),
         });
         this.#schedule();
     }
@@ -537,7 +547,14 @@ export class BrioUI {
         // Runs every frame while navigation is on: a helper function instead of a closure created per frame
         if (pressed(view, nav.accept)) {
             const focused = this.#focusedInRoots();
-            if (focused !== undefined) focused.click();
+            if (focused !== undefined) {
+                this.#inPress = true;
+                try {
+                    focused.click();
+                } finally {
+                    this.#inPress = false;
+                }
+            }
         }
         const dx = (pressed(view, nav.right) ? 1 : 0) - (pressed(view, nav.left) ? 1 : 0);
         const dy = (pressed(view, nav.down) ? 1 : 0) - (pressed(view, nav.up) ? 1 : 0);
@@ -689,6 +706,15 @@ export class BrioUI {
     }
 
     #deliver(): void {
+        this.#inDelivery = true;
+        try {
+            this.#deliverAll();
+        } finally {
+            this.#inDelivery = false;
+        }
+    }
+
+    #deliverAll(): void {
         this.#state.deliver();
         const notices = this.#notices;
         if (notices.length === 0) return;

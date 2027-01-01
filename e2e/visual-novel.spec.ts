@@ -1,5 +1,7 @@
-import { expect, test } from "./fixtures";
 import { must } from "../tests/helpers/fake";
+import { expect, openExample, test } from "./fixtures";
+import { novelResult, readNovel } from "./novel";
+import { replayOnNewPage, STEP } from "./replay";
 
 // The visual novel example (U-05): lines reveal over game time, a choice sets a flag through the published
 // dialogue requests, and a save made in the middle of a line restores that line, its reveal and the flags after a
@@ -99,4 +101,77 @@ test("plays a branch, saves in the middle of a line and restores it after a relo
     // The backlog lists the lines read since the save
     await page.keyboard.press("l");
     await expect(page.locator(".vn-log")).toContainText("Traveler: Then let me carry it.");
+});
+
+test("a replay of the recorded clicks reads the same story", async ({ page }) => {
+    // The pictures show where things are, without the letters, whose shapes depend on the host
+    await page.addInitScript(() => {
+        document.addEventListener("DOMContentLoaded", () => {
+            const style = document.createElement("style");
+            style.textContent = `
+                [data-brio-ui] * { color: transparent !important; outline: none !important; }
+                .vn-box { height: 92px; box-sizing: border-box; overflow: hidden; }
+                .vn-tools { display: none !important; }
+                .vn-choices button { height: 38px; width: 300px; overflow: hidden; }`;
+            document.head.append(style);
+        });
+    });
+    await openExample(page, PAGE, { frozen: true });
+    const { recording, sights } = await page.evaluate(readNovel, STEP);
+    const read = await page.evaluate(novelResult);
+    expect(read).toMatchObject({
+        dialogue: { status: "ended" },
+        flags: { helped: false },
+        shown: "The end. Load brings back your save.",
+    });
+    // The line that the save brought back was read twice, and the log has it once
+    expect(read.backlog).toHaveLength(7);
+    expect(read.backlog[3]).toBe("Traveler: I could not climb another step tonight.");
+    await page.evaluate(() => localStorage.clear());
+    await replayOnNewPage(page, recording, sights);
+    expect(await page.evaluate(novelResult)).toEqual(read);
+});
+
+test.describe("on a phone", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
+
+    test("is read, saved and answered with taps", async ({ page }) => {
+        await page.goto(PAGE);
+        await page.waitForFunction(() => window.brioGame !== undefined);
+        const box = page.locator(".vn-box");
+        const text = page.locator(".vn-text");
+        /** Shows the line whole with a tap, whatever it has shown so far, and goes on with another. */
+        const read = async (line: string | RegExp) => {
+            await page.waitForFunction(() => (window.brioReveal?.visibleCount ?? 0) > 0);
+            await box.tap();
+            await expect(text).toHaveText(line);
+            await box.tap();
+        };
+        await read(/^The storm came early/);
+        await read(/^Is there room by the fire/);
+        await read(/^There is always room/);
+
+        // Every control is large enough for a finger, as it is on the screen
+        for (const button of await page.locator("[data-brio-ui] button").all()) {
+            const { width, height } = must(await button.boundingBox());
+            expect(Math.min(width, height)).toBeGreaterThanOrEqual(44);
+        }
+        await page.locator(".vn-choices button").first().tap();
+        await expect(text).toHaveText("Then let me carry it. I owe the sea a favour.");
+        await page.locator('[data-tool="save"]').tap();
+        await box.tap();
+        await expect(text).toHaveText(/ninth step/);
+        await page.locator('[data-tool="load"]').tap();
+        await expect(text).toHaveText("Then let me carry it. I owe the sea a favour.");
+        // The whole game fits the screen, and quick taps did not zoom the page
+        const fit = await page.evaluate(() => {
+            const { width, height } = window
+                .__must(document.querySelector("#game canvas"), "canvas")
+                .getBoundingClientRect();
+            return { width, height, zoom: window.visualViewport?.scale };
+        });
+        expect(fit.height).toBeCloseTo(390, 0);
+        expect(fit.width).toBeLessThanOrEqual(844);
+        expect(fit.zoom).toBe(1);
+    });
 });

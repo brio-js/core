@@ -189,7 +189,7 @@ game.preload(() => [BrioMesh.createBox("mesh_box"), new BrioMaterial("mat_orange
 
 ## Examples
 
-The [`examples/`](./examples/README.md) folder has five complete, runnable projects with no binary assets:
+The [`examples/`](./examples/README.md) folder has complete, runnable projects with no binary assets. Some of them:
 
 | Example | Dimension | What it shows |
 | --- | --- | --- |
@@ -200,6 +200,9 @@ The [`examples/`](./examples/README.md) folder has five complete, runnable proje
 | **Lantern Courtyard** | 3D | Physically based materials, point and spot lights, shadows, fog, tone mapping, and a water pool written as a custom shader in GLSL and WGSL. |
 | **Shader Lab** | 3D | A shader editor: change the GLSL or the WGSL of a `BrioShader` and see it while you type, with the lines of the errors. |
 | **Retro Room** | 3D | The look of old consoles with a switch for each technique: snapped vertices, textures without perspective, light per vertex, three-point filtering, low resolution, and dithering. |
+| **Lamp Isles** | 3D | A platform game: a skinned robot with a state machine, a character controller with coyote time, wall jumps and a dash, moving floors, and a camera that stays out of walls. On `develop`. |
+| **Ember Marsh** | 2D | An action game by night: lights over stones with normal maps, particles, reeds that bend, and a 3D crystal between the layers. On `develop`. |
+| **Night Post** | 3D | A crowded market whose districts load on the way, drawn room by room, with instancing, levels of detail, and a light and a sound for every stall. On `develop`. |
 | **Meadow** | 2D | Grass and flowers that bend with the wind and away from a walker: mesh sprites, the interaction field, and one wind for every shader. |
 
 To run them locally:
