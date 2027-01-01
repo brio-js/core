@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.9.0).
+Last updated: 2027-01-01 (v0.10.0).
 
 ## Known issues
 
@@ -65,7 +65,9 @@ Last updated: 2026-12-31 (v0.9.0).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
-## Done on `develop`
+## Done in v0.10.0
+
+The details are under `[0.10.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - Camera effects (R-06): bloom, vignette, color grading, pixelation and custom screen shaders over a float image with
   tone mapping in one pass.

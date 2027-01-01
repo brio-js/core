@@ -111,7 +111,7 @@ Safari) and works with any bundler (Vite, esbuild, webpack, Rollup) or directly 
 
 ```html
 <script type="module">
-    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.9/dist/index.js";
+    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.10/dist/index.js";
 </script>
 ```
 
@@ -266,7 +266,7 @@ API reference with `npm run doc`.
 
 ## Status
 
-BrioJS is at **v0.9**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
+BrioJS is at **v0.10**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
 versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 
 | Area | Status |

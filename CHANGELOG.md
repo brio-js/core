@@ -6,8 +6,11 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
 Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something
 else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap` and `sampleMapLevel` in the fragment hook.
+`@brio-js/xr` needs 0.1.0-beta.7 or later with this version.
 
 ### Added
 
@@ -1004,7 +1007,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/brio-js/core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/brio-js/core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
