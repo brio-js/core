@@ -97,12 +97,10 @@ export async function engineBytesPerFrame(
                 encodeURIComponent(
                     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="red"/></svg>`,
                 );
-            // The instanced scene draws hundreds of boxes near the camera, and the mixed one a plane under many
-            // sprites: a small canvas keeps SwiftShader fast
-            // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: the scenes with
-            // the most fragments use a small canvas
-            const tiny =
-                instanced || mixed || skinned || sparks || glow || scenario === "particles";
+            // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: 3D scenes, which
+            // show the same on a smaller canvas, and the 2D ones with the most fragments use one. The camera of "props3d"
+            // works in pixels, so it keeps its size
+            const tiny = (is3D && !props) || mixed || scenario === "particles";
             const game = new B.BrioGame({
                 width: tiny ? 160 : 640,
                 height: tiny ? 90 : 360,

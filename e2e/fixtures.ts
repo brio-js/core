@@ -93,6 +93,27 @@ export async function advanceFrames(page: Page, count: number) {
 }
 
 /**
+ * Advances a frozen page by `count` display frames and draws only the first one, which tells the cameras the size of
+ * their views, and the last one. The game runs all of them; the software GPU of CI takes most of the time of a long run
+ * to fill frames that no test looks at.
+ *
+ * @param page Page opened with `{ frozen: true }`
+ * @param count Number of `requestAnimationFrame` ticks to run, `2` or more
+ */
+export async function skipFrames(page: Page, count: number) {
+    await advanceFrames(page, 1);
+    await page.evaluate(() => {
+        // Hides the method of the class
+        window.__game().renderFrame = () => {};
+    });
+    await advanceFrames(page, count - 2);
+    await page.evaluate(() => {
+        Reflect.deleteProperty(window.__game(), "renderFrame");
+    });
+    await advanceFrames(page, 1);
+}
+
+/**
  * Records every WebGL2 context the page creates in `window.__brioWebGL2Contexts`. `WebGL2Backend` keeps its
  * GL canvas private (it is never attached to the DOM), so this is the only way to reach it from a test.
  *
