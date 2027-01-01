@@ -36,3 +36,34 @@ for (const [scene, file] of [
         await expect(page.locator("canvas")).toHaveScreenshot(file);
     });
 }
+
+test("the quality of the game changes while it runs, and back", async ({ page }) => {
+    await page.goto("/e2e/pages/blank.html");
+    const result = await page.evaluate(async () => {
+        const parity = (await import("/e2e/pages/parity.js" as string)) as ParityPage;
+        const game = await parity.start(parity.scenes["quality-low"], "webgl2");
+        const context = window.__must(game.canvas.getContext("2d"), "context");
+        const picture = (quality: typeof game.rendering.quality): number[] => {
+            game.rendering.quality = quality;
+            game.renderFrame();
+            return [...context.getImageData(0, 0, game.canvas.width, game.canvas.height).data];
+        };
+        const same = (a: number[], b: number[]) => a.every((value, i) => value === b[i]);
+        const low = picture("low");
+        const high = picture("high");
+        const flat = picture({ shadows: false });
+        return {
+            highDiffers: !same(low, high),
+            shadowsDiffer: !same(high, flat),
+            highAgain: same(high, picture(undefined)),
+            lowAgain: same(low, picture("low")),
+        };
+    });
+    expect(result).toEqual({
+        highDiffers: true,
+        shadowsDiffer: true,
+        highAgain: true,
+        lowAgain: true,
+    });
+    await expect(page.locator("canvas")).toHaveScreenshot("quality-low.png");
+});

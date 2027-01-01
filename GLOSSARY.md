@@ -246,6 +246,10 @@ _Avoid_: Slot, Before/After Upscale
 How a game smooths jagged edges: `"msaa"` takes several samples per pixel, `"fxaa"` smooths the finished picture (`BrioFXAA`), `"none"` leaves them.
 _Avoid_: Smoothing (used by sprites and images)
 
+**Quality (`game.rendering.quality`)**:
+How much detail a game draws on the device it runs on: a level (`"low"`, `"medium"`, `"high"`) or settings of its own, applied on top of what the game, its cameras and its lights ask for. It changes the picture, not the game.
+_Avoid_: Graphics Preset, Performance Mode
+
 **Dynamic Resolution (`game.rendering.dynamicResolution`)**:
 A Render Scale the engine chooses from the time between frames, between two limits.
 _Avoid_: Adaptive Quality

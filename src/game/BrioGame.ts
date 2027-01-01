@@ -1,5 +1,10 @@
 import { BrioTween, type BrioTweenEase } from "../animation/BrioTween";
 import { BrioSystemScheduler, type BrioSystemPhase } from "./BrioSystems";
+import {
+    qualitySettings,
+    type BrioQualityLevel,
+    type BrioQualitySettings,
+} from "../rendering/quality";
 import { DynamicResolution, type BrioDynamicResolutionSettings } from "./DynamicResolution";
 import type { AntialiasMode, UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import { BrioSprite } from "../assets/BrioSprite";
@@ -387,6 +392,26 @@ export interface CanvasRendering {
      * ```
      */
     dynamicResolution?: BrioDynamicResolutionSettings;
+    /**
+     * How much detail the game draws: `"low"`, `"medium"`, `"high"` (everything as the game asks for it, the default), or
+     * settings of your own (`BrioQualitySettings`). It works on top of the other settings, so an options menu changes one value
+     * and not the lights and cameras one by one. It changes only the image, so replays are not affected.
+     *
+     * The value is plain data, which a store of `game.state` can keep for the next visit.
+     *
+     * @example
+     * ```ts
+     * const options = game.state.define("options", {
+     *     defaults: { quality: "high" as BrioQualityLevel },
+     *     tier: "local",
+     * });
+     * game.rendering.quality = options.get("quality");
+     * options.subscribe(() => (game.rendering.quality = options.get("quality")));
+     * // In the menu
+     * options.set("quality", "low");
+     * ```
+     */
+    quality?: BrioQualityLevel | BrioQualitySettings;
 }
 
 /**
@@ -612,6 +637,8 @@ export class BrioGame {
     /** Requested pixel ratio (`"auto"` follows `devicePixelRatio`). */
     #pixelRatioSetting: number | "auto" = "auto";
     #maxPixelRatio: number = 2;
+    /** `maxPixelRatio` of `game.rendering.quality`, as the canvas has it. */
+    #qualityPixelRatio: number = Infinity;
     /** CSS scale applied by `useFullScreen("fit")` (`1` otherwise). */
     #displayScale: number = 1;
     /** Canvas pixels per logical pixel in the `"integer"` full screen mode, `0` in the others. */
@@ -1446,7 +1473,7 @@ export class BrioGame {
     #basePixelRatio(): number {
         if (this.#pixelRatioSetting !== "auto") return this.#pixelRatioSetting;
         const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-        return Math.min(Math.max(1, dpr), this.#maxPixelRatio);
+        return Math.min(Math.max(1, dpr), this.#maxPixelRatio, this.#qualityPixelRatio);
     }
 
     /** Sizes the canvas backing store (logical size x pixel ratio) and its CSS size (logical size x display scale). */
@@ -2780,6 +2807,12 @@ export class BrioGame {
      */
     public renderFrame(): void {
         if (!this.ctx) return;
+        const quality = qualitySettings(this.#rendering.quality);
+        const pixelRatio = Math.max(1, quality.maxPixelRatio ?? Infinity);
+        if (pixelRatio !== this.#qualityPixelRatio) {
+            this.#qualityPixelRatio = pixelRatio;
+            this.#applyCanvasSize();
+        }
         this.#ui.layoutSurfaces();
         this.#applyBaseTransform();
 
@@ -2804,13 +2837,17 @@ export class BrioGame {
         }
         const backend = this.#backend3D;
         if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
+        const shadowResolution = Math.min(1, Math.max(0.125, quality.shadowResolution ?? 1));
+        this.#compositor.shadowScale = quality.shadows === false ? 0 : shadowResolution;
+        this.#compositor.drawnEffects = quality.effects ?? "all";
         const lod = this.#rendering.lod;
         this.#compositor.lodEnabled = lod?.enabled !== false;
-        this.#compositor.lodBias = lod?.bias ?? 1;
+        this.#compositor.lodBias = (lod?.bias ?? 1) * (quality.lodBias ?? 1);
         this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
         this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
         const dynamic = this.#rendering.dynamicResolution ? this.#dynamicResolution.scale : 1;
-        this.#compositor.renderScale = (this.#rendering.renderScale ?? 1) * dynamic;
+        this.#compositor.renderScale =
+            (this.#rendering.renderScale ?? 1) * (quality.renderScale ?? 1) * dynamic;
         this.#compositor.upscale = this.#rendering.upscale ?? "linear";
 
         this.#compositor.renderFrame(

@@ -128,6 +128,7 @@ import { BrioStorageQuotaError as StorageQuotaError } from "./storage/BrioStorag
 import { BrioRenderer as Renderer } from "./rendering/BrioRenderer";
 import { Canvas2DBackend } from "./rendering/Canvas2DBackend";
 import { WebGL2Backend } from "./rendering/WebGL2Backend";
+import { BRIO_QUALITY } from "./rendering/quality";
 import { RenderSubmission } from "./rendering/gpu/RenderSubmission";
 import { BrioRenderTarget } from "./rendering/BrioRenderTarget";
 import {
@@ -517,6 +518,7 @@ export type {
     RenderMemory,
 } from "./rendering/contracts/RenderBackend";
 export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
+export type { BrioQualityLevel, BrioQualitySettings } from "./rendering/quality";
 export type {
     BrioAssetCacheMode,
     BrioAssetErrorPolicy,
@@ -591,6 +593,7 @@ export {
     Game as BrioGame,
     GameState,
     DEFAULT_LAYER_NAME,
+    BRIO_QUALITY,
     Scene as BrioScene,
     Layer as BrioLayer,
     Viewport as BrioViewport,
@@ -882,6 +885,7 @@ const Brio = {
     Matrix4,
     Math,
     DEFAULT_LAYER_NAME,
+    BRIO_QUALITY,
     TILE_MAP_LIMITS,
     GAMEPAD_BUTTON_NAMES,
     MOUSE_BUTTON_NAMES,

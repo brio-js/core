@@ -1703,6 +1703,21 @@ export const scenes = {
     scaled: scaled("linear"),
     "scaled-nearest": scaled("nearest"),
     "scaled-layers": scaledLayers,
+    // Fewer pixels, smaller shadow maps and no glow, but the vignette stays (X-03)
+    "quality-low": (() => {
+        const scene = still({
+            shadow: true,
+            view: { effects: [new B.BrioBloom({ threshold: 0.2 }), new B.BrioVignette()] },
+            more: lamps,
+        });
+        return {
+            ...scene,
+            load: (game) => {
+                game.rendering.quality = "low";
+                return scene.load(game);
+            },
+        };
+    })(),
     "effect-bloom": effects(() => [new B.BrioBloom()]),
     "effect-vignette": effects(() => [new B.BrioVignette({ strength: 0.9, color: "#300010" })]),
     "effect-grading": effects(() => [

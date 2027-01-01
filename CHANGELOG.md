@@ -27,6 +27,11 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Shadows of bent and cut-out surfaces** (R-07): an object that the `vertex()` hook of a `BrioShader` bends casts the shadow
   of its bent shape, and a material with `alphaCutoff` casts the holes of its texture. Shadow maps with a bent object are drawn
   every frame; `shadow: { autoUpdate: false }` holds them. WebGPU and WebGL2.
+- **Quality settings** (X-03): `game.rendering.quality = "low" | "medium" | "high"`, or `BrioQualitySettings` of your own, for an
+  options menu. It lowers the resolution, the shadow maps, the level of detail and the effects on top of what the game asks for,
+  and changes only the picture. `BRIO_QUALITY` holds the settings behind the names.
+- Guide [From an empty folder to an installable game](./docs/guides/SHIP_A_GAME.md) (X-03): a build that installs from the browser
+  and runs without a network, a desktop program with Electron and a mobile project with Capacitor.
 - Example `2d-meadow`: a walk through grass and flowers that bend, with flowers that swing on after a touch.
 
 ### Fixed

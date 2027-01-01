@@ -71,6 +71,7 @@ const SCENES = [
     "scaled",
     "scaled-nearest",
     "scaled-layers",
+    "quality-low",
     "fog-linear",
     "fog-exponential",
     "fog-exponential2",

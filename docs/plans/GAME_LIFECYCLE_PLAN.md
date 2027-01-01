@@ -1803,7 +1803,7 @@ P2, M. Depends on M-01 (package folder pattern). Decision DL-05 (confirmed). A N
 
 Accept: generated levels load through R-09; the tool refuses to overwrite its input without a flag.
 
-#### X-03 Packaging and release `[ ]`
+#### X-03 Packaging and release `[~]` (`claude/elegant-mendel-olod79`; API review open)
 
 P2, M. Design: WP-53, extended.
 
@@ -1812,6 +1812,22 @@ P2, M. Design: WP-53, extended.
 - A quality settings model (`game.rendering.quality = "low" | "medium" | "high" | custom`) that groups render scale, shadows, effects and LOD bias, stored through the state store.
 
 Accept: a new user follows the guide from an empty folder to an installable build.
+
+Done (2027-01-01):
+- **Quality.** `game.rendering.quality` (`src/rendering/quality.ts`) multiplies what the game, its cameras and its lights ask for,
+  and never replaces it, so `"high"` is exactly the game without the setting. It is plain data and needs no storage code of its
+  own: a store of `game.state` with `tier: "local"` keeps it. `"light"` effects leave out only the bloom, the one effect that
+  takes many passes; color grading and the like are the look of a game and stay in `"low"`. Anti-aliasing is not in it, because
+  a backend cannot change it after its start.
+- **Budgets.** `tests/bundle/BundleBudget.test.ts` builds small games with Vite and compares what they load at the start, and each
+  part that loads later, with a number. It runs with the unit tests, so CI needed no new job. Measured: 161 kB gzip at the start
+  for a 2D and for a 3D game, 46 kB for a GPU backend. The roadmap still said 48 kB, which was true of a much smaller engine.
+- **Guide.** `docs/guides/SHIP_A_GAME.md`. Every file of it was run: Chromium reports no installability error, the game starts
+  with its server stopped, and the Electron program draws. The Capacitor project was created but not built, which needs
+  Android Studio or Xcode.
+
+Open: the public API surface review of "Before 1.0", which is a decision of the maintainers, and with it a smaller start for 2D
+games (`@brio-js/core/3d` or an injected 3D module).
 
 #### X-04 Reference examples `[ ]`
 

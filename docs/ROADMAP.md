@@ -32,7 +32,7 @@ Last updated: 2027-01-01 (v0.10.0).
 | Text                 | A web font that comes from the page and not from a `BrioFont` is measured with the fallback font until it loads.                                                                                                                  | Await `document.fonts.load()` before `game.load()`.                                                                                         |
 | Scenes               | `game.setScene()` for a scene with `preload()` / `load()` completes asynchronously.                                                                                                                                                  | `await game.ready()` before touching the scene content.                                                                                     |
 | Packaging            | ESM only: `require("@brio-js/core")` from CommonJS fails.                                                                                                                                                                            | Use `import` (or `await import("@brio-js/core")` from CommonJS).                                                                            |
-| Bundle size          | The 3D backends and model loaders are split out, but `BrioGame` still references the 3D object, camera and math classes, so a 2D-only game bundles about 164 kB minified (48 kB gzip; the backends and loaders add 29 kB on demand). | None yet; see "Before 1.0".                                                                                                                 |
+| Bundle size          | The 3D backends and model loaders are split out, but `BrioGame` still references the 3D objects, physics, animation and spatial audio, so a 2D-only game starts with about 161 kB gzip, as much as a 3D one; the backend adds 45 kB. `tests/bundle/` keeps these numbers from growing unseen. Bundlers that split code by file reachability (esbuild) also put `WebGL2Backend` and the model loaders into the start, because the package root exports them. | None yet; see "Before 1.0". |
 
 ## Before 1.0
 
@@ -69,6 +69,7 @@ Last updated: 2027-01-01 (v0.10.0).
 - Light from the surroundings and a sky, from a panorama or from code (R-05).
 - Sprites that bend, shaders that react to objects, and shader parameters of the whole game (T-05).
 - Shadows that follow the shape a shader gives an object, and the holes of cut-out materials (R-07).
+- One quality setting for the whole game, budgets for the size of the bundle, and a guide to an installable game (X-03).
 
 ## Done in v0.10.0
 

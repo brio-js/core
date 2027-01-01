@@ -474,6 +474,12 @@ export class BrioCompositor {
     public lodBias: number = 1;
     /** Resolution of every 3D pass, multiplied by `BrioCamera3D.renderScale`; set by `BrioGame`. */
     public renderScale: number = 1;
+    /** Factor on the resolution of every shadow map, `0` for no shadows; set by `BrioGame`. */
+    public shadowScale: number = 1;
+    /** Effects of the cameras that are drawn (`BrioQualitySettings.effects`); set by `BrioGame`. */
+    public drawnEffects: "all" | "light" | "none" = "all";
+    /** The effects of a camera without those that `drawnEffects` leaves out, rewritten for each pass. */
+    readonly #keptEffects: BrioEffect[] = [];
     /** How passes at a lower resolution are enlarged, unless the camera says otherwise. */
     public upscale: UpscaleFilter = "linear";
     /** Whether `#renderScaleOf()` has reported a backend without render scale. */
@@ -1337,8 +1343,18 @@ export class BrioCompositor {
 
     /** Effects of the passes of `camera`; `undefined` without an enabled one, or where the backend draws none. */
     #effectsOf(backend: RenderBackend, camera: BrioCamera3D): readonly BrioEffect[] | undefined {
-        const { effects } = camera;
-        if (camera.renderTarget || !hasActiveEffects(effects)) return undefined;
+        if (camera.renderTarget || this.drawnEffects === "none") return undefined;
+        let { effects } = camera;
+        if (this.drawnEffects === "light") {
+            const kept = this.#keptEffects;
+            let count = 0;
+            for (let i = 0; i < effects.length; i++) {
+                if (effects[i].kind !== "bloom") kept[count++] = effects[i];
+            }
+            if (kept.length > count) kept.length = count;
+            effects = kept;
+        }
+        if (!hasActiveEffects(effects)) return undefined;
         if (backend.capabilities.effects) return effects;
         if (!this.#warnedEffects) {
             this.#warnedEffects = true;
@@ -1996,6 +2012,7 @@ export class BrioCompositor {
     }
 
     #setLights(backend: RenderBackend, lights: readonly BrioLight[]): void {
+        this.#lightEnvironment.shadowScale = this.shadowScale;
         const environment = buildLightingEnvironment(lights, this.#lightEnvironment);
         backend.setLights?.(environment);
         this.#lightPicker.begin(environment);
