@@ -1,6 +1,6 @@
 import { BrioConsole } from "../debugging/BrioConsole";
 import type { BrioEnvironment } from "../assets/BrioEnvironment";
-import { BrioMaterial } from "../assets/BrioMaterial";
+import { BrioMaterial, type ShaderParameterValue } from "../assets/BrioMaterial";
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
@@ -24,7 +24,11 @@ import {
     type RenderMemory,
     type SpriteImage,
     type RenderBackendOptions,
+    type SpriteView,
 } from "./contracts/RenderBackend";
+import { INFLUENCE_BLOCK_FLOATS, INFLUENCE_BINDING_GL, SURFACE_INFLUENCES } from "./gpu/Influences";
+import type { ShaderGlobalValues } from "./gpu/ShaderGlobalValues";
+import { bindInfluences } from "./WebGL2CanvasShaders";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
@@ -253,12 +257,16 @@ export function buildShaderSources(
         if (!clips || definesFunction(hooks.vertex, "vertex")) {
             vertexDefines.push("#define CALL_VERTEX");
         }
-        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => glslHook(hooks.vertex));
+        vertex = vertex.replace(VERTEX_HOOK_MARKER, () =>
+            glslHook(hooks.vertex, SURFACE_INFLUENCES),
+        );
     }
     if (hooks?.fragment) {
         defines.push("#define USE_SURFACE_HOOK");
         // Source string 1 holds the hook, so driver errors report lines of the user's code
-        fragment = fragment.replace(SURFACE_HOOK_MARKER, () => glslHook(hooks.fragment));
+        fragment = fragment.replace(SURFACE_HOOK_MARKER, () =>
+            glslHook(hooks.fragment, SURFACE_INFLUENCES),
+        );
     }
     return {
         vertex: `#version 300 es\n${vertexDefines.join("\n")}\n${vertex}`,
@@ -471,6 +479,7 @@ ${SKINNING_GLSL}
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
 #define RESOLUTION uTimeParams.zw
+#define WORLD_MATRIX uWorld
 #define UV aUv
 #define varying out
 ${VERTEX_HOOK_MARKER}
@@ -1389,6 +1398,11 @@ export class WebGL2Backend implements RenderBackend {
 
     /** `BrioLights` uniform buffer and its CPU copy (std140). */
     #lightsUbo: WebGLBuffer | null = null;
+    /** Influences of `game.interaction`, and the buffer that holds them. */
+    readonly #influences = new Float32Array(INFLUENCE_BLOCK_FLOATS);
+    #influencesUbo: WebGLBuffer | null = null;
+    /** Parameters of custom shaders that their materials do not set. */
+    readonly #globals: ShaderGlobalValues = { values: {} };
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
     readonly #lightSet = new Float32Array(MAX_LIGHTS_PER_DRAW);
     /** `BrioPass` uniform buffer and its CPU copy (std140), rewritten by `setPassParameters()`. */
@@ -1444,7 +1458,11 @@ export class WebGL2Backend implements RenderBackend {
     #drawCalls = 0;
     /** GPU 2D renderer (T-01): instanced sprites, drawn between `beginSprites()` and `endSprites()`. */
     readonly #memory = new GpuMemory();
-    readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
+    readonly #sprites = new WebGL2SpriteBatcher(
+        (color) => this.#colors.srgb(color),
+        this.#memory,
+        this.#globals,
+    );
     readonly #planes = new WebGL2PlaneRenderer();
     /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
     readonly #effects: WebGL2Effects;
@@ -1474,6 +1492,7 @@ export class WebGL2Backend implements RenderBackend {
             srgb: (color) => this.#colors.srgb(color),
             always: antialias === "fxaa" ? new BrioFXAA() : undefined,
             memory: this.#memory,
+            globals: this.#globals,
         });
         // Exposure 1 until a pass sets its parameters
         this.#passData[3] = 1;
@@ -1863,6 +1882,30 @@ export class WebGL2Backend implements RenderBackend {
      */
     public setSpriteLights(lights: Float32Array | undefined): void {
         if (this.#gl && !this.#contextLost) this.#sprites.setLights(this.#gl, lights);
+    }
+
+    /** Sets where the 2D world is on the canvas, for the shaders of the sprites drawn from now on. */
+    public setSpriteView(view: Readonly<SpriteView>): void {
+        if (this.#gl && !this.#contextLost) this.#sprites.setView(this.#gl, view);
+    }
+
+    /**
+     * Sets the influences that custom shaders read.
+     *
+     * @param block Block described in `gpu/Influences.ts`, copied
+     */
+    public setInfluences(block: Float32Array): void {
+        this.#influences.set(block);
+        const gl = this.#gl;
+        // A new context gets them with its buffer
+        if (!gl || this.#contextLost || !this.#influencesUbo) return;
+        gl.bindBuffer(gl.UNIFORM_BUFFER, this.#influencesUbo);
+        gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.#influences);
+    }
+
+    /** Sets the parameters of custom shaders that their materials and effects do not set. */
+    public setShaderGlobals(values: Readonly<Record<string, ShaderParameterValue>>): void {
+        this.#globals.values = values;
     }
 
     /**
@@ -2580,6 +2623,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const info of this.#programs.values()) gl.deleteProgram(info.program);
             for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
+            if (this.#influencesUbo) gl.deleteBuffer(this.#influencesUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
             if (this.#shadowUbo) gl.deleteBuffer(this.#shadowUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
@@ -2635,6 +2679,10 @@ export class WebGL2Backend implements RenderBackend {
         gl.bufferData(gl.UNIFORM_BUFFER, this.#lightData, gl.DYNAMIC_DRAW);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, LIGHTS_BINDING, this.#lightsUbo);
         this.#lightsDirty = false;
+        this.#influencesUbo = gl.createBuffer();
+        gl.bindBuffer(gl.UNIFORM_BUFFER, this.#influencesUbo);
+        gl.bufferData(gl.UNIFORM_BUFFER, this.#influences, gl.DYNAMIC_DRAW);
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, INFLUENCE_BINDING_GL, this.#influencesUbo);
         this.#passUbo = gl.createBuffer();
         gl.bindBuffer(gl.UNIFORM_BUFFER, this.#passUbo);
         gl.bufferData(gl.UNIFORM_BUFFER, this.#passData, gl.DYNAMIC_DRAW);
@@ -2685,6 +2733,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#programs.clear();
         this.#lastPrograms.clear();
         this.#lightsUbo = null;
+        this.#influencesUbo = null;
         this.#lightsDirty = true;
         this.#passUbo = null;
         this.#passDirty = true;
@@ -3186,6 +3235,7 @@ export class WebGL2Backend implements RenderBackend {
                 info.program,
                 info.parameters,
                 material.parameters,
+                this.#globals.values,
                 this.#linearColor,
             );
         }
@@ -3701,6 +3751,7 @@ export class WebGL2Backend implements RenderBackend {
         if (typeof lightsIndex === "number" && lightsIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, lightsIndex, LIGHTS_BINDING);
         }
+        bindInfluences(gl, program);
         const passIndex = gl.getUniformBlockIndex(program, "BrioPass");
         if (typeof passIndex === "number" && passIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, passIndex, PASS_BINDING);

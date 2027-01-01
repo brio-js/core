@@ -765,6 +765,162 @@ const lights2d = {
     },
 };
 
+/** A sway in both languages: `<brio/sway>` with the wind of the game, and a color by the distance to the influences. */
+function grassShader(domain) {
+    const flat = domain === "canvas";
+    const at = flat ? "vec3(spriteToWorld(UV), 0.0)" : "s.worldPosition";
+    const glow = `BRIO_INFLUENCES[i].radius - distance(${at}, BRIO_INFLUENCES[i].position)`;
+    return new B.BrioShader(`shd_grass_${domain}`, {
+        domain,
+        vertex: `#include <brio/sway>
+uniform float uWind;
+${
+    flat
+        ? "void vertex(inout vec2 corner) { corner = brio_sway(corner, uWind); }"
+        : "void vertex(inout vec3 position, inout vec3 normal) { position = brio_sway(position, 1.0, uWind); }"
+}`,
+        fragment: `void ${flat ? "fragment(inout vec4 color)" : "surface(inout BrioSurface s)"} {
+    for (int i = 0; i < BRIO_INFLUENCE_COUNT; i++) {
+        if (${glow} > 0.0) ${flat ? "color.rgb" : "s.baseColor"} = vec3(0.9, 0.8, 0.2);
+    }
+}`,
+        wgsl: {
+            vertex: `#include <brio/sway>
+struct BrioParameters { uWind: f32 };
+${
+    flat
+        ? "fn vertex(corner: ptr<function, vec2f>) { *corner = brio_sway(*corner, parameters.uWind); }"
+        : "fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) { *position = brio_sway(*position, 1.0, parameters.uWind); }"
+}`,
+            fragment: `fn ${flat ? "fragment(color: ptr<function, vec4f>)" : "surface(s: ptr<function, BrioSurface>)"} {
+    for (var i = 0; i < BRIO_INFLUENCE_COUNT; i++) {
+        if (${glow.replaceAll("vec3(", "vec3f(")} > 0.0) { ${flat ? "*color = vec4f(0.9, 0.8, 0.2, (*color).a)" : "(*s).baseColor = vec3f(0.9, 0.8, 0.2)"}; }
+    }
+}`,
+        },
+    });
+}
+
+/**
+ * Blades that bend away from two balls and with the wind, drawn with a grid, under a camera that is zoomed and turned. One
+ * is turned, one leans from its parent, and one has no grid.
+ */
+const sway = {
+    dimension: "hybrid",
+    preload: () => {
+        const svg = (body, height) =>
+            `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="${height}">${body}</svg>`)}`;
+        const bands = [0, 32, 64, 96]
+            .map(
+                (y, i) =>
+                    `<rect y="${y}" width="32" height="32" fill="${i % 2 ? "#2f7d32" : "#7cc15a"}"/>`,
+            )
+            .join("");
+        return [
+            new B.BrioSprite("spr_blade", svg(bands, 128)),
+            new B.BrioSprite("spr_ball", svg('<rect width="32" height="32" fill="#c04040"/>', 32)),
+            grassShader("canvas"),
+            new B.BrioMaterial("mat_grass", { shader: "shd_grass_canvas" }),
+        ];
+    },
+    load: (game) => {
+        const camera = new B.BrioCamera2D("cam_2d");
+        camera.position = { x: 12, y: 8 };
+        camera.zoom = 1.1;
+        camera.rotation = 0.1;
+        game.shaderGlobals.set("uWind", 14);
+        const add = (name, sprite, x, y, w, h) => {
+            const object = new B.BrioObject2D(name, sprite);
+            object.transform.position = { x, y };
+            object.transform.size = { x: w, y: h };
+            game.addObject(object);
+            return object;
+        };
+        const balls = [
+            add("ball0", "spr_ball", 60, 95, 12, 12),
+            add("ball1", "spr_ball", 165, 60, 12, 12),
+        ];
+        for (const ball of balls) game.interaction.add(ball, { radius: 45 });
+        for (let i = 0; i < 8; i++) {
+            const blade = add(`blade${i}`, "spr_blade", 24 + i * 26, 60 + (i % 2) * 20, 16, 80);
+            blade.material = "mat_grass";
+            if (i !== 2) blade.meshSprite = { columns: 1 + (i % 3), rows: 12 };
+            if (i === 5) blade.transform.rotation = 0.5;
+        }
+        const child = add("child", "spr_blade", 2, -40, 12, 40);
+        child.material = "mat_grass";
+        child.meshSprite = { columns: 1, rows: 8 };
+        child.transform.parent = balls[1].transform;
+        return [camera];
+    },
+};
+
+/** Blades of a mesh that bend like those of `sway`, on a floor: some turned and scaled, drawn as instances. */
+const sway3d = {
+    preload: () => [
+        bladeMesh("mesh_blade", 8),
+        B.BrioMesh.createPlane("mesh_plane", 9, 9, 2),
+        B.BrioMesh.createSphere("mesh_sphere", 0.25, 16, 12),
+        grassShader("surface"),
+        new B.BrioMaterial("mat_grass", {
+            color: "#4a9a40",
+            shading: "unlit",
+            doubleSided: true,
+            shader: "shd_grass_surface",
+        }),
+        new B.BrioMaterial("mat_floor", { color: "#a8b8a8" }),
+    ],
+    load: (game) => {
+        game.shaderGlobals.set("uWind", 0.25);
+        const ball = place(
+            new B.BrioObject3D("ball", "mesh_sphere", "mat_floor"),
+            0.3,
+            0.25,
+            0.4,
+            0,
+        );
+        game.interaction.add(ball, { radius: 1.1, strength: 0.9 });
+        const blades = [];
+        for (let i = 0; i < 48; i++) {
+            const x = (i % 8) * 0.5 - 1.75;
+            const z = Math.floor(i / 8) * 0.5 - 1;
+            const size = 0.8 + (i % 3) * 0.2;
+            const blade = new B.BrioObject3D(`blade${i}`, "mesh_blade", "mat_grass");
+            blade.transform.position = { x, y: 0, z };
+            blade.transform.rotation = { x: 0, y: i, z: 0 };
+            blade.transform.scale = { x: size, y: size, z: size };
+            blades.push(blade);
+        }
+        return [
+            camera({}),
+            ...sunAndFill(false),
+            ball,
+            new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+            ...blades,
+        ];
+    },
+};
+
+/** A strip of `rows` cells from the ground to a height of 1. */
+function bladeMesh(name, rows) {
+    const positions = [];
+    const indices = [];
+    for (let row = 0; row <= rows; row++) {
+        const half = 0.08 * (1 - (row / rows) * 0.7);
+        positions.push(-half, row / rows, 0, half, row / rows, 0);
+        if (row === rows) break;
+        const at = row * 2;
+        indices.push(at, at + 1, at + 2, at + 1, at + 3, at + 2);
+    }
+    return new B.BrioMesh(
+        name,
+        new Float32Array(positions),
+        new Float32Array(positions.length).map((_, i) => (i % 3 === 2 ? 1 : 0)),
+        new Float32Array((positions.length / 3) * 2),
+        new Uint16Array(indices),
+    );
+}
+
 /** Light over smoke over a dark picture, both stopped at one moment of the lives of their particles. */
 const particles = {
     dimension: "hybrid",
@@ -1437,6 +1593,8 @@ export const scenes = {
     particles,
     tints,
     lights2d,
+    sway,
+    "sway-3d": sway3d,
     split: split(240),
     "split-odd": split(241),
     scaled: scaled("linear"),

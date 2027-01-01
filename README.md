@@ -200,6 +200,7 @@ The [`examples/`](./examples/README.md) folder has five complete, runnable proje
 | **Lantern Courtyard** | 3D | Physically based materials, point and spot lights, shadows, fog, tone mapping, and a water pool written as a custom shader in GLSL and WGSL. |
 | **Shader Lab** | 3D | A shader editor: change the GLSL or the WGSL of a `BrioShader` and see it while you type, with the lines of the errors. |
 | **Retro Room** | 3D | The look of old consoles with a switch for each technique: snapped vertices, textures without perspective, light per vertex, three-point filtering, low resolution, and dithering. |
+| **Meadow** | 2D | Grass and flowers that bend with the wind and away from a walker: mesh sprites, the interaction field, and one wind for every shader. |
 
 To run them locally:
 
@@ -276,7 +277,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | 2D layers, multi-viewport cameras, sprites, animations, 2D collisions and collision events | Stable |
 | WebGL2 3D renderer and Canvas2D fallback | Stable, with per-object frustum culling and context-loss recovery (tested in browsers); render contract v2 and render targets in v0.4 |
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |
-| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes since v0.7; lights (`BrioLight2D`) and normal maps since v0.9 |
+| 2D look | Tint, additive blending and layers sorted by feet (`ySort`), since v0.6; shapes, nine-slices, repeated sprites, font files, bitmap fonts and color palettes since v0.7; lights (`BrioLight2D`) and normal maps since v0.9; sprites that bend and react to the player (`meshSprite`, `game.interaction`) on `develop` |
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
 | Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters (`BrioParticleEmitter3D`) since v0.8 |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |

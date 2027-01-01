@@ -373,6 +373,8 @@ the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and i
   with the prefix `brio_` is accepted only if an include of the hook brings it.
 - Includes come from a registry and not from files: a relative `#include "./file"` would need a second round of loading.
 
+Done (2027-01-01), with T-05: global parameters (`game.shaderGlobals`).
+
 Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
 in the shadow pass: it works in the space of the camera.
 
@@ -1091,7 +1093,7 @@ sprites, the 2D canvas) with its WebGPU twin, the parity scene and the heap scen
 - Texts, shapes, particles, tile maps and planes are lit as flat images.
 - Left out, as in WP-39: shadows through `BrioLightOccluder2D`.
 
-#### T-05 Deformable sprites and the interaction field `[ ]`
+#### T-05 Deformable sprites and the interaction field `[x]`
 
 P1, M. Depends on T-01, R-04. Tier: opt-in module plus recipe. Stones: `rendering`, `objects`.
 
@@ -1112,6 +1114,22 @@ game.shaderGlobals.set("uWind", 0.4);
 - Canvas2D: mesh sprites draw undeformed, with one warning.
 
 Engine: mesh sprites, the field, the include. Developer: which objects react and how. Accept: golden of a bent sprite; the field upload is one buffer write per frame regardless of object count.
+
+Done on 2027-01-01: `BrioObject2D.meshSprite`, `game.interaction` (`BrioInteractionField`), `game.shaderGlobals`
+(`BrioShaderGlobals`), the include `<brio/sway>` and the example `2d-meadow`. Tests: `tests/rendering/Interaction.test.ts`,
+`e2e/sway.spec.ts` (golden frames of bent sprites and of bent 3D blades, one write per frame for any number of objects, the
+2D canvas, the example), the parity scenes `sway` and `sway-3d`, and the heap scenario `shaded2d`. Decisions:
+- The grid is drawn without a vertex buffer: the vertex shader finds its cell from the vertex number, so a batch holds
+  sprites of one grid size, and plain sprites keep the strip of four vertices. At most 64 cells each way.
+- 2D and 3D objects have a list of 16 each, because their worlds have different units. Each list takes the nearest to the
+  first camera of its kind, once per frame and not per pass: two halves of a split screen share it.
+- The velocity is measured from the movement between frames, so it is right for an object that physics, a tween or the
+  game moves. It is zero in the first frame, and stays as it was while the
+  time stands still.
+- A program gets the block only when one of its hooks mentions it, and the block is sent only when it changed.
+- The wind is a parameter of `brio_sway()`, not a global of the engine: a game names its own.
+- A material overrides a global of the same name, so one plant can have its own wind.
+- Influences do not reach the `"screen"` domain.
 
 #### T-06 Sprite animator and tweens `[x]`
 

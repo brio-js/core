@@ -1,5 +1,5 @@
 import type { BrioEnvironment } from "../assets/BrioEnvironment";
-import type { BrioMaterial } from "../assets/BrioMaterial";
+import type { BrioMaterial, ShaderParameterValue } from "../assets/BrioMaterial";
 import type { BrioMesh } from "../assets/BrioMesh";
 import type { BrioShader, BrioShaderDomain } from "../assets/BrioShader";
 import type { BrioTexture } from "../assets/BrioTexture";
@@ -21,7 +21,10 @@ import type {
     UpscaleFilter,
     RenderMemory,
     SpriteImage,
+    SpriteView,
 } from "./contracts/RenderBackend";
+import { INFLUENCE_BLOCK_FLOATS } from "./gpu/Influences";
+import type { ShaderGlobalValues } from "./gpu/ShaderGlobalValues";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
@@ -231,6 +234,8 @@ interface DeviceState {
     readonly uniforms: GpuArena;
     readonly instances: GpuArena;
     readonly compareSampler: GPUSampler;
+    /** Influences of `game.interaction`. */
+    readonly influences: GPUBuffer;
     /** Texture bound while no light casts shadows. */
     readonly noShadow: GPUTextureView;
     shadow: GPUTexture | undefined;
@@ -300,6 +305,10 @@ export class WebGPUBackend implements RenderBackend {
     #healthyFrames: number = 0;
     readonly #targets = new Map<string, PassTarget>();
 
+    /** Influences of `game.interaction`, for the buffer of the device. */
+    readonly #influences = new Float32Array(INFLUENCE_BLOCK_FLOATS);
+    /** Parameters of custom shaders that their materials do not set. */
+    readonly #globals: ShaderGlobalValues = { values: {} };
     readonly #colors = new ColorCache();
     readonly #linearColor = (color: string): Float32Array => this.#colors.linear(color);
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
@@ -490,6 +499,11 @@ export class WebGPUBackend implements RenderBackend {
             format: SHADOW_FORMAT,
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
         });
+        const influences = device.createBuffer({
+            size: this.#influences.byteLength,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        device.queue.writeBuffer(influences, 0, this.#influences);
         const compiler = new CompilerWatch();
         // A compatibility device has no multisampled float images
         const compatible = this.#adapterLevel === "compatibility" && !isCoreDevice(device);
@@ -507,6 +521,8 @@ export class WebGPUBackend implements RenderBackend {
                 compiler,
                 shaderOf: (material) => this.#shaderOf(material, "canvas"),
                 colorOf: (color) => this.#colors.srgb(color),
+                globals: this.#globals,
+                influences,
             }),
             sceneSamples,
             effects: new WebGPUEffects(device, resources, {
@@ -516,6 +532,7 @@ export class WebGPUBackend implements RenderBackend {
                 sceneSamples,
                 compiler,
                 usable: (shader) => this.#hasWgsl(shader),
+                globals: this.#globals,
                 linear: this.#linearColor,
                 srgb: (color) => this.#colors.srgb(color),
             }),
@@ -527,6 +544,7 @@ export class WebGPUBackend implements RenderBackend {
                 magFilter: "linear",
                 minFilter: "linear",
             }),
+            influences,
             noShadow: noShadow.createView(),
             shadow: undefined,
             shadowView: undefined,
@@ -1140,12 +1158,14 @@ export class WebGPUBackend implements RenderBackend {
             state.uniforms,
             variant.fragmentParameters,
             material.parameters,
+            this.#globals.values,
             this.#linearColor,
         );
         offsets[2] = pushShaderParameters(
             state.uniforms,
             variant.vertexParameters,
             material.parameters,
+            this.#globals.values,
             this.#linearColor,
         );
         const { resources } = state;
@@ -1268,6 +1288,7 @@ export class WebGPUBackend implements RenderBackend {
                 { binding: 4, resource: { buffer, size: SHADOW_BLOCK_FLOATS * 4 } },
                 { binding: 5, resource: light.view },
                 { binding: 6, resource: light.sampler },
+                { binding: 7, resource: { buffer: state.influences } },
             ],
         });
     }
@@ -1727,6 +1748,28 @@ export class WebGPUBackend implements RenderBackend {
      */
     public setSpriteLights(lights: Float32Array | undefined): void {
         this.#state?.sprites.setLights(lights);
+    }
+
+    /** Sets where the 2D world is on the canvas, for the shaders of the sprites drawn from now on. */
+    public setSpriteView(view: Readonly<SpriteView>): void {
+        this.#state?.sprites.setView(view);
+    }
+
+    /**
+     * Sets the influences that custom shaders read.
+     *
+     * @param block Block described in `gpu/Influences.ts`, copied
+     */
+    public setInfluences(block: Float32Array): void {
+        this.#influences.set(block);
+        // A new device gets them with its buffer
+        const state = this.#state;
+        if (state) state.device.queue.writeBuffer(state.influences, 0, this.#influences);
+    }
+
+    /** Sets the parameters of custom shaders that their materials and effects do not set. */
+    public setShaderGlobals(values: Readonly<Record<string, ShaderParameterValue>>): void {
+        this.#globals.values = values;
     }
 
     /**

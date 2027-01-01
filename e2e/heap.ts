@@ -68,7 +68,7 @@ export async function engineBytesPerFrame(
             // camera moves (R-09, R-10)
             const levels = scenario === "levels3d";
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01);
-            // "shaded2d" gives them custom shaders
+            // "shaded2d" gives them custom shaders, a grid and an influence
             const shaded = scenario === "shaded2d";
             // "lights2d" puts moving lamps between them, and a normal map on one of the images (T-04)
             const lamps = scenario === "lights2d";
@@ -185,10 +185,12 @@ export async function engineBytesPerFrame(
                           new B.BrioShader("shd2d", {
                               domain: "canvas",
                               glsl: {
+                                  vertex: "#include <brio/sway>\nuniform float uWind; void vertex(inout vec2 c) { c = brio_sway(c, uWind); }",
                                   fragment:
                                       "uniform vec3 uTint; uniform float uMix; void fragment(inout vec4 c) { c.rgb = mix(c.rgb, uTint, uMix * abs(sin(TIME))); }",
                               },
                               wgsl: {
+                                  vertex: "#include <brio/sway>\nstruct BrioParameters { uWind: f32 }; fn vertex(c: ptr<function, vec2f>) { *c = brio_sway(*c, parameters.uWind); }",
                                   fragment:
                                       "struct BrioParameters { uTint: vec3f, uMix: f32 }; fn fragment(c: ptr<function, vec4f>) { *c = vec4f(mix((*c).rgb, parameters.uTint, parameters.uMix * abs(sin(TIME))), (*c).a); }",
                               },
@@ -467,7 +469,12 @@ export async function engineBytesPerFrame(
                         // Two materials between plain sprites and texts: every sprite is a batch
                         if (mixed && i % 3 === 0) object.tint = "#ff8040";
                         if (mixed && i % 5 === 0) object.blendMode = "additive";
-                        if (shaded && i % 4 > 0) object.material = `mat${1 + (i % 2)}`;
+                        if (shaded && i % 4 > 0) {
+                            object.material = `mat${1 + (i % 2)}`;
+                            object.meshSprite = { columns: 1, rows: 1 + (i % 4) };
+                            // More than a frame can take: they are sorted by distance (T-05)
+                            game.interaction.add(object, { radius: 30 });
+                        }
                         if (scenario === "collisions") {
                             B.BrioCollision.addRectangle({
                                 object,

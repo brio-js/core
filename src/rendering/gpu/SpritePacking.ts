@@ -11,7 +11,8 @@ export const SPRITE_BATCH_CAPACITY = 16384;
 export const SPRITE_TEXTURE_SLOTS = 8;
 /**
  * Floats per sprite: origin (2), edges (4), UV rectangle (4), opacity (1), texture slot (1, plus `ADDITIVE_SLOT` for an
- * additive sprite) and tint (1, the 24 bits of `0xRRGGBB`, which a float holds exactly).
+ * additive sprite) and tint (1, the 24 bits of `0xRRGGBB`, which a float holds exactly) or, for a sprite with a custom
+ * shader, its grid (`spriteGrid()`).
  *
  * @internal
  */
@@ -20,6 +21,29 @@ export const FLOATS_PER_SPRITE = 13;
 export const ADDITIVE_SLOT = 16;
 /** Added to the texture slot of sprites with a normal map, in batches with lights. @internal */
 export const NORMAL_SLOT = 32;
+
+/** Most columns and rows of the grid of a sprite. @internal */
+export const MAX_SPRITE_GRID = 64;
+
+/**
+ * The cells of `sprite` in one number, `columns + 256 * rows`.
+ *
+ * @internal
+ */
+export function spriteGrid(sprite: Readonly<SpriteDraw>): number {
+    return (sprite.columns ?? 1) + (sprite.rows ?? 1) * 256;
+}
+
+/**
+ * Vertices of the strip that draws a grid, from vertex 1: rows of cells, whose first and last vertices are doubled so that
+ * nothing is drawn between two rows. A grid of one cell is the strip of the plain sprites.
+ *
+ * @internal
+ * @param grid A value of `spriteGrid()`
+ */
+export function gridVertices(grid: number): number {
+    return (2 * (grid % 256) + 4) * Math.floor(grid / 256) - 2;
+}
 
 /** Natural width of `image`, `0` while an image element has not decoded. @internal */
 export function imageWidth(image: SpriteImage): number {
@@ -47,6 +71,7 @@ export function isDynamicImage(image: SpriteImage): boolean {
  * @param width Width of the image in pixels
  * @param height Height of the image in pixels
  * @param slot Slot of the image in the batch, plus `NORMAL_SLOT` when the batch has its normal map
+ * @param look Last float: the tint, or the grid when a custom shader draws the sprite
  */
 export function packSprite(
     data: Float32Array,
@@ -55,6 +80,7 @@ export function packSprite(
     width: number,
     height: number,
     slot: number,
+    look: number,
 ): void {
     const whole = sprite.sw === 0 || sprite.sh === 0;
     const o = index * FLOATS_PER_SPRITE;
@@ -70,7 +96,7 @@ export function packSprite(
     data[o + 9] = whole ? 1 : (sprite.sy + sprite.sh) / height;
     data[o + 10] = sprite.opacity;
     data[o + 11] = sprite.additive ? slot + ADDITIVE_SLOT : slot;
-    data[o + 12] = sprite.tint ?? 0xffffff;
+    data[o + 12] = look;
 }
 
 /**

@@ -14,6 +14,17 @@ While the major version is `0`, minor releases may include breaking changes.
   `BrioEnvironment.studio()`, `.gradient()` and `.fromData()` need no file. `camera.environmentIntensity` dims it.
 - **Sky** (R-05): `camera.sky` draws a `BrioEnvironment` behind the scene, in place of `clearColor`. WebGPU and WebGL2;
   `Canvas2DBackend` takes only the diffuse light, and says so once.
+- **Sprites that bend** (T-05): `object.meshSprite = { columns: 1, rows: 8 }` draws a sprite as a grid, so that the
+  `vertex()` hook of a `"canvas"` shader can bend it. Sprites without it cost what they did.
+- **Things that react to the player** (T-05): `game.interaction.add(player, { radius: 48 })` tells the shaders where an object
+  is, how far it reaches and how fast it moves. They read it as `BRIO_INFLUENCES`, in the `"canvas"` and `"surface"` domains,
+  or through the new include `<brio/sway>`, which bends grass with the wind and away from those objects. The 16 nearest to
+  the camera count, for 2D and for 3D, in one buffer write per frame.
+- **Shader parameters of the whole game** (T-05): `game.shaderGlobals.set("uWind", 12)` reaches every shader that declares
+  `uWind`. A material or an effect with a parameter of that name keeps its own.
+- Built-ins of shaders: `spriteToWorld()` and `worldToSprite()` in both hooks of the `"canvas"` domain, and `WORLD_MATRIX` in
+  the vertex hook of the `"surface"` domain.
+- Example `2d-meadow`: a walk through grass and flowers that bend, with flowers that swing on after a touch.
 
 ## [0.10.0] - 2027-01-01
 

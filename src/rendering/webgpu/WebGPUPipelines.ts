@@ -197,6 +197,7 @@ export class WebGPUPipelines {
                 uniform(4, VERTEX | FRAGMENT),
                 { binding: 5, visibility: FRAGMENT, texture: {} },
                 { binding: 6, visibility: FRAGMENT, sampler: {} },
+                { binding: 7, visibility: VERTEX | FRAGMENT, buffer: {} },
             ],
         });
         const materialEntries: GPUBindGroupLayoutEntry[] = [

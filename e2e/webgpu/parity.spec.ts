@@ -61,6 +61,8 @@ const SCENES = [
     "particles",
     "tints",
     "lights2d",
+    "sway",
+    "sway-3d",
     "split",
     "split-odd",
     "scaled",

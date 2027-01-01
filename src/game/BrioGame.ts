@@ -37,7 +37,9 @@ import {
     CompositorSource,
     CompositorStats,
 } from "../rendering/BrioCompositor";
+import type { BrioInteractionField } from "../rendering/BrioInteractionField";
 import { BrioRenderer } from "../rendering/BrioRenderer";
+import type { BrioShaderGlobals } from "../rendering/BrioShaderGlobals";
 import { RenderBackend, RenderBackendType } from "../rendering/contracts/RenderBackend";
 import { BrioAudio } from "../assets/BrioAudio";
 import type { BrioBitmapFont } from "../assets/BrioBitmapFont";
@@ -1274,6 +1276,32 @@ export class BrioGame {
      */
     public get activeScene(): BrioScene | undefined {
         return this.#scenes.active;
+    }
+
+    /**
+     * Objects that the shaders of the game react to, such as a player whose grass bends away: each one has a radius and a
+     * strength, and custom shaders read them as `BRIO_INFLUENCES`, or bend with `#include <brio/sway>`.
+     *
+     * @example
+     * ```ts
+     * game.interaction.add(player, { radius: 48 });
+     * ```
+     */
+    public get interaction(): BrioInteractionField {
+        return this.#compositor.interaction;
+    }
+
+    /**
+     * Parameters that every custom shader of the game can declare, such as the strength of the wind. A material or an
+     * effect that sets a parameter of the same name keeps its own value.
+     *
+     * @example
+     * ```ts
+     * game.shaderGlobals.set("uWind", 12);
+     * ```
+     */
+    public get shaderGlobals(): BrioShaderGlobals {
+        return this.#compositor.shaderGlobals;
     }
 
     /**
@@ -4113,6 +4141,7 @@ export class BrioGame {
     public destroy(targetObject: BrioObject2D | BrioObject3D): void {
         if (!targetObject) return;
 
+        this.interaction.remove(targetObject);
         if (targetObject instanceof BrioObject3D) {
             this.#assets.objects3d.remove(targetObject);
             targetObject.forEachDescendant((part) => this.#releaseFromECS(part));

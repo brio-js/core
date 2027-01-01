@@ -158,6 +158,14 @@ _Avoid_: Shader Type, Shader Stage
 Code shared between shaders, brought into a hook by a line `#include <name>`. Names that start with `brio/` belong to the engine.
 _Avoid_: Shader Library, Shader Chunk
 
+**Shader Globals (`game.shaderGlobals`)**:
+Shader parameters that every shader of a game shares, such as the strength of the wind. A material that sets one of the same name keeps its own.
+_Avoid_: Global Uniforms, Shader Constants
+
+**Influence (`game.interaction.add()`)**:
+An object that shaders react to, seen as a place with a radius, a strength and a velocity. The **interaction field** (`BrioInteractionField`) is the set of them.
+_Avoid_: Force Field, Attractor, Collider (an influence moves only pictures)
+
 **Shader Variant (`BrioShaderVariant`)**:
 The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU. The variants are written separately and never translated into each other.
 _Avoid_: Shader Version, Translation (the feature combinations of the built-in shader are not variants in this sense)
@@ -665,6 +673,10 @@ _Avoid_: Color Filter, Overlay
 **Blend Mode (`object.blendMode`)**:
 Whether a 2D object covers what is under it (`"normal"`) or adds its light to it (`"additive"`).
 _Avoid_: Composite Operation
+
+**Mesh Sprite (`object.meshSprite`)**:
+A sprite drawn as a grid of cells instead of one rectangle, so that a shader can bend it.
+_Avoid_: Deformable Sprite, Sprite Mesh
 
 **Y-Sort (`layer.ySort`)**:
 Drawing the objects of one depth from top to bottom, by their bottom edge in the world.

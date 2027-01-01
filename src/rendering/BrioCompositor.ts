@@ -51,6 +51,8 @@ import {
 import { LightPicker, ViewLights } from "./lightSelection";
 import { placeSprite, SpriteQuads } from "./spriteQuads";
 import { sortInPlace } from "../tools/sort";
+import { BrioInteractionField } from "./BrioInteractionField";
+import { BrioShaderGlobals } from "./BrioShaderGlobals";
 import { drawRasterPlane2D, rasterPlaneDrawOf } from "./BrioRasterPlaneRenderer";
 import { drawTileMaps, type TileChunkSink } from "./BrioTileMapRenderer";
 import { LayerView, resolveLayerView } from "../cameras/layerView";
@@ -498,6 +500,10 @@ export class BrioCompositor {
     #viewIndex: number = 0;
     /** Game time in seconds, set by `BrioGame` every frame step (custom shaders read it as `TIME`). */
     public time: number = 0;
+    /** What the shaders of the game react to (`game.interaction`). */
+    public readonly interaction = new BrioInteractionField();
+    /** Parameters that the shaders of the game share (`game.shaderGlobals`). */
+    public readonly shaderGlobals = new BrioShaderGlobals();
     /** Pass parameters handed to the 3D backend, reused for every camera. */
     readonly #passParams: RenderPassParameters = {
         cameraX: 0,
@@ -587,6 +593,8 @@ export class BrioCompositor {
         opacity: 1,
         version: -1,
         smooth: true,
+        columns: 1,
+        rows: 1,
         material: undefined,
         tint: NO_TINT,
         additive: false,
@@ -633,6 +641,31 @@ export class BrioCompositor {
         this.#backend3D = backend ? adaptRenderBackend(backend) : undefined;
         this.#meshes = meshes;
         this.#materials = materials;
+        this.#shareShaderInputs(this.#backend3D);
+    }
+
+    /** Hands `backend`, which is new, what its custom shaders read from the game. */
+    #shareShaderInputs(backend: RenderBackend | undefined): void {
+        backend?.setShaderGlobals?.(this.shaderGlobals.values);
+        backend?.setInfluences?.(this.interaction.block);
+    }
+
+    /** Reads the influences where the objects are in this frame, and uploads them when they changed. */
+    #updateInfluences(sources: readonly CompositorSource[]): void {
+        const field = this.interaction;
+        const before = field.version;
+        let camera2D: BrioCamera2D | undefined;
+        let camera3D: BrioCamera3D | undefined;
+        // The scene on top is the one that is played
+        for (let s = sources.length - 1; s >= 0; s--) {
+            const { cameras2D, cameras3D } = sources[s];
+            if (!camera2D && cameras2D.length > 0) camera2D = cameras2D[0];
+            if (!camera3D && cameras3D.length > 0) camera3D = cameras3D[0];
+        }
+        field.update(this.time, camera2D, camera3D);
+        if (field.version === before) return;
+        this.#backend3D?.setInfluences?.(field.block);
+        if (this.#backend2D !== this.#backend3D) this.#backend2D?.setInfluences?.(field.block);
     }
 
     /**
@@ -652,6 +685,7 @@ export class BrioCompositor {
                 ? backend
                 : undefined;
         this.#chunkSink.backend = this.#backend2D;
+        if (this.#backend2D !== this.#backend3D) this.#shareShaderInputs(this.#backend2D);
     }
 
     /**
@@ -733,6 +767,8 @@ export class BrioCompositor {
         // Before any save(): a layer filter changes it inside one, and restore() brings it back
         this.#sprites.syncSmoothingState();
         this.#pixelRatio = pixelRatio > 0 ? pixelRatio : 1;
+
+        this.#updateInfluences(sources);
 
         let done = false;
         try {
@@ -978,6 +1014,15 @@ export class BrioCompositor {
         const lit = this.#findLights(source, layer, camera, vx, vy, vw, vh, gameScale);
         const lights = this.#lights;
         const backend = this.#backend2D;
+        if (backend?.setSpriteView) {
+            const ratio = this.#pixelRatio;
+            const matrix = this.#lightMatrix.set(ratio, 0, 0, ratio, 0, 0);
+            matrix.translate(vx, vy);
+            const view = resolveLayerView(this.#lightView, camera, layer, vw, vh, gameScale);
+            this.#applyLayerView(matrix, camera, view, vw, vh, gameScale);
+            if (gameScale !== 1) matrix.scale(gameScale, gameScale);
+            backend.setSpriteView(matrix);
+        }
         if (backend?.setSpriteLights) {
             backend.setSpriteLights(lit ? lights : undefined);
         } else if (lit) {
@@ -1569,6 +1614,9 @@ export class BrioCompositor {
             const result = sprites.spriteDrawOf(obj, matrix, draw);
             if (result === SpriteDrawResult.Nothing) continue;
             draw.material = obj.materialId === 0 ? undefined : this.#materials.byId(obj.materialId);
+            const cells = obj.meshSprite;
+            draw.columns = cells ? cells.columns : 1;
+            draw.rows = cells ? cells.rows : 1;
             if (
                 result === SpriteDrawResult.Sprite &&
                 backend &&

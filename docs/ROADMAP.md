@@ -67,6 +67,7 @@ Last updated: 2027-01-01 (v0.10.0).
 ## Done on `develop`
 
 - Light from the surroundings and a sky, from a panorama or from code (R-05).
+- Sprites that bend, shaders that react to objects, and shader parameters of the whole game (T-05).
 
 ## Done in v0.10.0
 

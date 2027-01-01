@@ -137,7 +137,7 @@ let nextShaderId = 1;
  *
  * Built-ins available to both hooks: `TIME` (`game.time` in seconds), `CAMERA_POSITION` and `RESOLUTION` (size in
  * pixels of the picture that the camera draws: its viewport at its render scale). The vertex hook also has `UV`, the
- * texture coordinates of the mesh. The fragment hook can read the texture of the material with a filter of its own:
+ * texture coordinates of the mesh, and `WORLD_MATRIX`, from the space of the mesh to the world. The fragment hook can read the texture of the material with a filter of its own:
  * `COLOR` is the base color without the texture, `MAP_SIZE` the size of the texture in texels, `vec4 sampleMap(vec2 uv)`
  * reads it with the filter of the texture, and `vec4 sampleMapLevel(vec2 uv, float level)` from one mipmap level, also
  * inside a branch. Colors are linear, and a material without a texture reads white.
@@ -154,7 +154,13 @@ let nextShaderId = 1;
  * `clip()`, `brio_affine(uv, w)` and `brio_affineUv(affine)` carry texture coordinates without perspective in a varying,
  * and `brio_threePoint(uv)` reads the texture blended from three texels.
  *
- * Every
+ * `<brio/sway>` bends plants in `vertex()`, in both domains: `brio_sway(corner, wind)` moves the upper part of a sprite (give
+ * it rows with `BrioObject2D.meshSprite`), and `brio_sway(position, height, wind)` the upper part of a mesh of that height.
+ * Both follow the wind, in world units of movement, and give way to what is in `game.interaction`. A shader that wants to
+ * react in its own way reads `BRIO_INFLUENCES[i]`, for `i` below `BRIO_INFLUENCE_COUNT`: `.position`, `.radius`, `.velocity`
+ * and `.strength`.
+ *
+ * `game.shaderGlobals` gives a parameter to every shader that declares it, for values such as the wind. Every
  * `material.parameters` entry is uploaded to the uniform of the same name: numbers to `float`, `[x, y]` /
  * `[x, y, z]` / `[x, y, z, w]` arrays to vectors, and CSS color strings to linear `vec3`. Names starting with
  * `brio_` are reserved, and the GLSL program has uniforms of the engine (`uColor` and others) whose names give a
@@ -171,13 +177,14 @@ let nextShaderId = 1;
  *
  * - `void fragment(inout vec4 color)` edits the color of a pixel: sRGB values, not multiplied by alpha, read from the
  *   image of the sprite. The opacity of the object is applied afterwards.
- * - `void vertex(inout vec2 position)` moves the four corners of the sprite, in units of its box: `(0, 0)` is the
+ * - `void vertex(inout vec2 position)` moves the corners of the sprite, or those of its grid (`meshSprite`), in units of its box: `(0, 0)` is the
  *   top-left corner and `(1, 1)` the bottom-right one. Objects are still culled by the box they had before.
  *
  * Built-ins: `TIME`, `RESOLUTION` (canvas size in pixels) and, for the fragment hook, `UV` (position in the box),
  * `SCREEN_UV` (position in the canvas, from the top-left corner), `SPRITE_SIZE` (size of the drawn part of the image
  * in pixels) and `vec4 sampleSprite(vec2 uv)`, which reads the image at another position of the box (transparent
- * outside it). CSS colors in `material.parameters` arrive as sRGB values, like the image. Of the material, only
+ * outside it). `spriteToWorld(place)` and `worldToSprite(position)`, in both hooks, convert between the box and the world.
+ * CSS colors in `material.parameters` arrive as sRGB values, like the image. Of the material, only
  * `shader` and `parameters` apply to 2D objects. Sprites drawn on the 2D canvas (`renderer2D: "canvas2d"`, or no GPU)
  * are drawn without the shader.
  *

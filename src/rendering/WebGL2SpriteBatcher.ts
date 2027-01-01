@@ -1,8 +1,9 @@
 import type { BrioMaterial } from "../assets/BrioMaterial";
-import type { SpriteDraw, SpriteImage } from "./contracts/RenderBackend";
+import type { SpriteDraw, SpriteImage, SpriteView } from "./contracts/RenderBackend";
 import {
     ADDITIVE_SLOT,
     FLOATS_PER_SPRITE,
+    gridVertices,
     imageHeight,
     imageWidth,
     isDynamicImage,
@@ -10,7 +11,9 @@ import {
     packSprite,
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
+    spriteGrid,
 } from "./gpu/SpritePacking";
+import { IDENTITY_VIEW, inverseView, sameView, VIEW_FLOATS } from "./gpu/SpriteViews";
 import { textureBytes, type GpuMemory } from "./gpu/GpuMemory";
 import {
     sameSpriteLights,
@@ -19,6 +22,8 @@ import {
     spriteLightsGlsl,
     UNLIT_SPRITES,
 } from "./gpu/SpriteLights";
+import type { ShaderGlobalValues } from "./gpu/ShaderGlobalValues";
+import { NO_TINT } from "./tintedImages";
 import { WebGL2CanvasShaders, type CanvasProgram } from "./WebGL2CanvasShaders";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
 
@@ -266,6 +271,13 @@ export class WebGL2SpriteBatcher {
     /** Material and program of the sprites in the buffer; `undefined` for plain ones. */
     #material: BrioMaterial | undefined;
     #program: CanvasProgram | undefined;
+    /** Grid of the sprites in the buffer, when they have a program. */
+    #grid: number = 0;
+    /** Canvas pixels to the world, for the sprites being added. */
+    readonly #view = inverseView(new Float32Array(VIEW_FLOATS), IDENTITY_VIEW);
+    readonly #nextView = new Float32Array(VIEW_FLOATS);
+    /** Parameters of shaders that their materials do not set. */
+    readonly #globals: ShaderGlobalValues;
 
     /** Counts the textures for `RenderBackend.memory`. */
     readonly #memory: GpuMemory;
@@ -273,9 +285,15 @@ export class WebGL2SpriteBatcher {
     /**
      * @param colorOf Resolves a CSS color to sRGB floats, for shader parameters
      * @param memory Counts the textures
+     * @param globals Parameters of shaders that their materials do not set
      */
-    public constructor(colorOf: (color: string) => Float32Array, memory: GpuMemory) {
+    public constructor(
+        colorOf: (color: string) => Float32Array,
+        memory: GpuMemory,
+        globals: ShaderGlobalValues,
+    ) {
         this.#colorOf = colorOf;
+        this.#globals = globals;
         this.#memory = memory;
     }
 
@@ -328,10 +346,12 @@ export class WebGL2SpriteBatcher {
         const program = sprite.material ? this.#programOf(gl, sprite.material) : undefined;
         // Two materials can share a program, and differ in their parameters
         const material = program ? sprite.material : undefined;
-        if (material !== this.#material) {
+        const grid = program ? spriteGrid(sprite) : 0;
+        if (material !== this.#material || grid !== this.#grid) {
             this.flush(gl);
             this.#material = material;
             this.#program = program;
+            this.#grid = grid;
         }
         const relief =
             this.#hasLights && sprite.normals && !program
@@ -363,6 +383,7 @@ export class WebGL2SpriteBatcher {
             entry.width,
             entry.height,
             relief ? entry.slot + NORMAL_SLOT : entry.slot,
+            program ? grid : (sprite.tint ?? NO_TINT),
         );
         this.#count++;
         return true;
@@ -379,6 +400,15 @@ export class WebGL2SpriteBatcher {
         this.flush(gl);
         this.#hasLights = lights !== undefined;
         if (lights) this.#lights.set(lights);
+    }
+
+    /** Sets where the world is for the shaders of the sprites added from now on. */
+    public setView(gl: WebGL2RenderingContext, view: Readonly<SpriteView>): void {
+        const next = inverseView(this.#nextView, view);
+        if (sameView(next, this.#view)) return;
+        // Plain sprites do not read it, and keep their batch
+        if (this.#program) this.flush(gl);
+        this.#view.set(next);
     }
 
     /** Lights of the sprites being added, or `undefined`. */
@@ -473,7 +503,9 @@ export class WebGL2SpriteBatcher {
             0,
             this.#count * FLOATS_PER_SPRITE,
         );
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.#count);
+        if (shaded) {
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 1, gridVertices(this.#grid), this.#count);
+        } else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.#count);
         this.#drawCalls++;
         this.#count = 0;
     }
@@ -505,12 +537,16 @@ export class WebGL2SpriteBatcher {
         gl.uniform2f(shaded.invSize, 2 / this.#width, 2 / this.#height);
         gl.uniform2f(shaded.imageSize, 0.5 / this.#halfTexels[0], 0.5 / this.#halfTexels[1]);
         this.#setLightUniforms(gl, shaded.lights);
+        const view = this.#view;
+        gl.uniform4f(shaded.viewAxes, view[0], view[1], view[2], view[3]);
+        gl.uniform2f(shaded.viewBase, view[4], view[5]);
         if (!this.#material) return;
         uploadShaderParameters(
             gl,
             shaded.program,
             shaded.parameters,
             this.#material.parameters,
+            this.#globals.values,
             this.#colorOf,
         );
     }
@@ -534,6 +570,7 @@ export class WebGL2SpriteBatcher {
         this.#lastProgram = undefined;
         this.#material = undefined;
         this.#program = undefined;
+        this.#grid = 0;
     }
 
     /** Forgets every GPU object after a context loss (they died with the context). */

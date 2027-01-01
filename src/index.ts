@@ -160,6 +160,8 @@ export type {
 export type { ComponentStorageLayout } from "./ecs/ComponentStorage";
 export type { ViewportPreset } from "./core/BrioViewport";
 export type { CompositorStats } from "./rendering/BrioCompositor";
+export type { BrioInfluenceOptions, BrioInteractionField } from "./rendering/BrioInteractionField";
+export type { BrioShaderGlobals } from "./rendering/BrioShaderGlobals";
 export type { RenderBackendFactory } from "./rendering/BrioRenderer";
 export type { CanvasBackground } from "./game/BrioCanvasBackground";
 export type { CanvasFPSPosition } from "./game/BrioSpriteRenderer";
@@ -314,7 +316,7 @@ export type {
     CollisionShapeType,
 } from "./objects/BrioObject2D";
 export type { CollisionShape3DType, Collision3DType } from "./objects/BrioObject3D";
-export type { BlendMode2D, BrioObject2DState } from "./objects/BrioObject2D";
+export type { BlendMode2D, BrioMeshSprite, BrioObject2DState } from "./objects/BrioObject2D";
 export type { BrioObject3DState } from "./objects/BrioObject3D";
 export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSlice";
 export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
@@ -507,6 +509,7 @@ export type {
     LegacyRenderBackend,
     RasterPlaneDraw,
     SpriteDraw,
+    SpriteView,
     SpriteImage,
     UpscaleFilter,
     AntialiasMode,

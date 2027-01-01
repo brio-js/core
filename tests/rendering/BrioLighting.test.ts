@@ -84,10 +84,11 @@ describe("WebGL2Backend lights uniform buffer", () => {
         const surface = document.createElement("canvas");
         const backend = new WebGL2Backend();
         await backend.init(surface);
-        // BrioLights at binding 0, BrioPass (camera, fog, tone mapping) at binding 1
+        // BrioLights at binding 0, BrioField (influences) at 3, BrioPass (camera, fog, tone mapping) at 1
         const bindings = fake.callsOf("bindBufferBase");
         expect(bindings.map(([target, index]) => [target, index])).toEqual([
             [GL.UNIFORM_BUFFER, 0],
+            [GL.UNIFORM_BUFFER, 3],
             [GL.UNIFORM_BUFFER, 1],
         ]);
         for (const [, , buffer] of bindings) expect(buffer).toBeDefined();
@@ -109,7 +110,8 @@ describe("WebGL2Backend lights uniform buffer", () => {
         draw();
         // BrioLights once, BrioPass once (its camera matrix changed from the initial upload)
         expect(fake.count("bufferSubData")).toBe(2);
-        expect(fake.count("uniformBlockBinding")).toBe(2);
+        // BrioLights, BrioPass and BrioField: the fake context finds every block that is asked for
+        expect(fake.count("uniformBlockBinding")).toBe(3);
         const fragment = fake
             .callsOf("shaderSource")
             .map((a) => a[1] as string)
