@@ -20,7 +20,8 @@ export type BrioShaderDomain = "surface" | "canvas" | "screen";
 /** One language variant of a `BrioShader`: its two hooks, inline or in a file. */
 export interface BrioShaderVariant {
     /**
-     * Fragment hook: `surface` runs per pixel after the base color and texture and before lighting; `fragment` of a
+     * Fragment hooks: `surface` runs per pixel after the base color and texture and before lighting, and `light` per pixel
+     * and light in place of the built-in shading; define one or both. `fragment` of a
      * `"canvas"` shader runs per pixel after the image is read, and that of a `"screen"` shader per pixel of the picture.
      */
     fragment?: string;
@@ -68,7 +69,8 @@ export interface BrioShaderOptions {
     /** The GLSL ES 3.00 variant, used by the WebGL2 backend (instead of `fragment`, `vertex` and `url`). */
     glsl?: BrioShaderVariant;
     /**
-     * The WGSL variant, used by the WebGPU backend: `fn surface(s: ptr<function, BrioSurface>)` and
+     * The WGSL variant, used by the WebGPU backend: `fn surface(s: ptr<function, BrioSurface>)` or
+     * `fn light(s: BrioSurface, l: BrioLight) -> vec3f`, and
      * `fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>)` or
      * `fn clip(position: ptr<function, vec4f>)`. A hook that reads
      * `material.parameters` declares them as `struct BrioParameters { name: type, ... }` (`f32`, `vec2f`, `vec3f` or
@@ -135,6 +137,18 @@ let nextShaderId = 1;
  * };
  * ```
  *
+ * `vec3 light(BrioSurface s, BrioLight l)`, next to `surface()` or in its place, replaces the way the surface answers to each
+ * light that is not ambient: it returns the light that the surface sends to the camera because of that one. Any lit
+ * `shading` calls it (`"vertex"` does it per pixel then), and keeps its own ambient light and reflections:
+ *
+ * ```glsl
+ * struct BrioLight {
+ *     vec3 direction;      // world-space unit vector toward the light
+ *     vec3 color;          // linear light that arrives, after distance and cone, before shadows
+ *     float shadow;        // part of it that no shadow holds back, 0 to 1
+ * };
+ * ```
+ *
  * Built-ins available to both hooks: `TIME` (`game.time` in seconds), `CAMERA_POSITION` and `RESOLUTION` (size in
  * pixels of the picture that the camera draws: its viewport at its render scale). Both also have `UV2`, the
  * second texture coordinates of the mesh, or the first ones without them. The vertex hook has `UV`, the texture coordinates of
@@ -152,6 +166,13 @@ let nextShaderId = 1;
  * `vec2f`, `vec3f` or `vec4f` fields, and use `varyings.name`.
  *
  * A line `#include <name>` brings code shared between shaders (see `registerInclude()`), placed before the hook.
+ * Besides the texture of the material, both hooks can read up to 4 textures of their own, each from the `BrioTexture` in the
+ * entry of `material.parameters` with its name: `uniform sampler2D uRipple;` in GLSL, and in WGSL `var uRipple:
+ * texture_2d<f32>;`, which also gives the sampler `uRippleSampler`. Each is declared on a line of its own. Colors are read as
+ * linear light; with a comment `// @linear` after the declaration, the numbers are read as they are in the image, for heights,
+ * masks and noise. A missing texture is white, and so is one that a camera draws into, which only `material.texture` can
+ * show. A vertex hook reads with `textureLod()` or `textureSampleLevel()`. Shaders of the other domains have no such textures.
+ *
  * `<brio/retro>` has the techniques of old consoles: `brio_snap(position, gridSize)` rounds a vertex to a coarse grid in
  * `clip()`, `brio_affine(uv, w)` and `brio_affineUv(affine)` carry texture coordinates without perspective in a varying,
  * and `brio_threePoint(uv)` reads the texture blended from three texels.
@@ -244,6 +265,26 @@ let nextShaderId = 1;
  *                 (*s).emissive += parameters.uGlow * (0.5 + 0.5 * sin(TIME));
  *             }`,
  *     },
+ * });
+ * ```
+ * @example
+ * ```ts
+ * // Paint with warm light and blue shade, and brush strokes read from a texture
+ * new BrioShader("shd_paint", {
+ *     glsl: {
+ *         fragment: `
+ *             uniform sampler2D uStrokes; // @linear
+ *             vec3 light(BrioSurface s, BrioLight l) {
+ *                 float lit = max(dot(s.normal, l.direction), 0.0) * l.shadow;
+ *                 float edge = texture(uStrokes, s.uv * 4.0).r;
+ *                 vec3 tone = mix(vec3(0.15, 0.2, 0.45), vec3(1.0, 0.95, 0.85), step(edge, lit));
+ *                 return s.baseColor * l.color * tone;
+ *             }`,
+ *     },
+ * });
+ * const paint = new BrioMaterial("mat_paint", {
+ *     shader: "shd_paint",
+ *     parameters: { uStrokes: TextureRegistry.acquire("./strokes.png") },
  * });
  * ```
  * @example

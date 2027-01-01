@@ -4,7 +4,7 @@ import { BrioMaterial, type ShaderParameterValue } from "../assets/BrioMaterial"
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
-import { definesFunction, glslHook } from "../assets/ShaderIncludes";
+import { definesFunction, definesLight, glslHook } from "../assets/ShaderIncludes";
 import { ENVIRONMENT_HEIGHT, ENVIRONMENT_WIDTH } from "../assets/environment/prefilter";
 import { ViewportRect } from "../core/BrioViewport";
 import type { Mat4 } from "../math/index";
@@ -104,6 +104,12 @@ import { WebGL2Effects } from "./WebGL2Effects";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
+import {
+    MAX_TEXTURE_PARAMETERS,
+    textureParameters,
+    textureValue,
+    type TextureParameter,
+} from "./gpu/TextureParameters";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
 import { WebGL2SpriteBatcher } from "./WebGL2SpriteBatcher";
 import {
@@ -151,7 +157,9 @@ const DETAIL_UNIT = 3;
 const DETAIL_SAMPLERS = ["uNormalMap", "uSurfaceMap", "uOcclusionMap", "uEmissiveMap"] as const;
 /** Unit of the light of the environment, and number of units that the backend uses. */
 const ENVIRONMENT_UNIT = DETAIL_UNIT + DETAIL_SAMPLERS.length;
-const TEXTURE_UNITS = ENVIRONMENT_UNIT + 1;
+/** First unit of the textures that the hooks of a shader declare. */
+const PARAMETER_UNIT = ENVIRONMENT_UNIT + 1;
+const TEXTURE_UNITS = PARAMETER_UNIT + MAX_TEXTURE_PARAMETERS;
 const ZERO_COLOR = new Float32Array(4);
 
 /** Internal formats of `RenderTargetColorFormat`. */
@@ -223,6 +231,10 @@ export function buildShaderSources(
     hooks?: { readonly fragment?: string; readonly vertex?: string },
 ): { vertex: string; fragment: string } {
     const defines: string[] = [];
+    textureParameters(hooks, "glsl"); // throws when there are too many
+    const lights = definesLight(hooks?.fragment);
+    // light() shades each pixel
+    if (lights) features &= ~FEATURE_VERTEX_LIGHT;
     if (features & FEATURE_MAP) defines.push("#define USE_MAP");
     if (features & FEATURE_LIT) defines.push("#define USE_LIGHTING");
     if (features & FEATURE_FLAT) defines.push("#define FLAT_SHADED");
@@ -280,6 +292,11 @@ export function buildShaderSources(
     }
     if (hooks?.fragment && !(features & FEATURE_CAST)) {
         defines.push("#define USE_SURFACE_HOOK");
+        if (lights) defines.push("#define CALL_LIGHT");
+        // With neither of them, the compiler says what is missing
+        if (!lights || definesFunction(hooks.fragment, "surface")) {
+            defines.push("#define CALL_SURFACE");
+        }
         // Source string 1 holds the hook, so driver errors report lines of the user's code
         fragment = fragment.replace(SURFACE_HOOK_MARKER, () =>
             glslHook(hooks.fragment, SURFACE_INFLUENCES),
@@ -783,6 +800,11 @@ struct BrioSurface {
     vec3 worldPosition;
     vec2 uv;
 };
+struct BrioLight {
+    vec3 direction;
+    vec3 color;
+    float shadow;
+};
 ${SURFACE_HOOK_MARKER}
 #endif
 
@@ -998,9 +1020,12 @@ void main() {
 #endif
 #ifdef USE_SURFACE_HOOK
     BrioSurface hookSurface = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, vWorldPosition, vUv);
+#ifdef CALL_SURFACE
     surface(hookSurface);
+#endif
     base = vec4(hookSurface.baseColor, hookSurface.opacity);
     normal = normalize(hookSurface.normal);
+    hookSurface.normal = normal;
     emissive = hookSurface.emissive;
     surfaceRoughness = hookSurface.roughness;
     surfaceMetalness = hookSurface.metalness;
@@ -1051,7 +1076,11 @@ void main() {
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
         float visibility = i == shadowLight ? shadow : 1.0;
+#ifdef CALL_LIGHT
+        lit += light(hookSurface, BrioLight(uDirLightDirection[i].xyz, uDirLightColor[i].rgb, visibility));
+#else
         lit += shadeStandard(normal, V, uDirLightDirection[i].xyz, uDirLightColor[i].rgb * visibility, diffuseColor, f0, alpha);
+#endif
     }
     for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         int i = int(uLightSet[k >> 2][k & 3]);
@@ -1060,15 +1089,40 @@ void main() {
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
         vec3 radiance = uPunctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+        float visibility = 1.0;
 #ifdef SHADOW_ATLAS
-        radiance *= punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+        visibility = punctualShadow(i, dist, toLight, SHADOW_NORMAL);
 #endif
-        lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
+#ifdef CALL_LIGHT
+        lit += light(hookSurface, BrioLight(toLight, radiance, visibility));
+#else
+        lit += shadeStandard(normal, V, toLight, radiance * visibility, diffuseColor, f0, alpha);
+#endif
     }
     color = lit;
 #else
     vec3 irradiance = ambient;
-#ifdef VERTEX_LIGHT
+#ifdef CALL_LIGHT
+    // What light() gives has the color of the surface already
+    vec3 lit = vec3(0.0);
+    for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
+        if (i >= directionalCount) break;
+        float visibility = i == shadowLight ? shadow : 1.0;
+        lit += light(hookSurface, BrioLight(uDirLightDirection[i].xyz, uDirLightColor[i].rgb, visibility));
+    }
+    for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        int i = int(uLightSet[k >> 2][k & 3]);
+        if (i < 0 || i >= punctualCount) break;
+        vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
+        float dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        float visibility = 1.0;
+#ifdef SHADOW_ATLAS
+        visibility = punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+#endif
+        lit += light(hookSurface, BrioLight(toLight, uPunctualColor[i].rgb * punctualAttenuation(i, dist, toLight), visibility));
+    }
+#elif defined(VERTEX_LIGHT)
     irradiance += vLight + vShadowedLight * shadow;
 #else
 #ifdef TOON_SHADING
@@ -1096,6 +1150,9 @@ void main() {
     }
 #endif
     color *= irradiance;
+#ifdef CALL_LIGHT
+    color += lit;
+#endif
 #endif
 #endif
     color += emissive;
@@ -1211,6 +1268,8 @@ interface ProgramInfo {
     uShadowStrength: WebGLUniformLocation | null;
     /** Whether the program includes `BrioShader` hooks (its parameters are uploaded per draw). */
     custom: boolean;
+    /** Textures that the hooks declare, from unit `PARAMETER_UNIT`. */
+    readonly textures: readonly TextureParameter[];
     /** Locations of custom parameters, looked up on first use. */
     parameters: Map<string, WebGLUniformLocation | null>;
     // Values last uploaded to this program (uniforms are program state that persists across draws and frames):
@@ -2155,7 +2214,8 @@ export class WebGL2Backend implements RenderBackend {
      * @param hidden Forgets the picture instead
      */
     public present(hidden: boolean = false): void {
-        if (this.#passes.present(hidden ? null : this.#ctx2d, this.#glCanvas)) this.#canvasStale = true;
+        if (this.#passes.present(hidden ? null : this.#ctx2d, this.#glCanvas))
+            this.#canvasStale = true;
         if (this.#gl && !this.#contextLost) this.#effects.sweep(this.#gl);
     }
 
@@ -3367,6 +3427,7 @@ export class WebGL2Backend implements RenderBackend {
 
         // Before the color map: a texture uploaded here goes through its unit
         if ((features & FEATURE_DETAIL_MAPS) !== 0) this.#useDetailMaps(gl, info, material);
+        this.#useTextureParameters(gl, info, material);
         const flags = surfaceFlags(material, item.blended);
         if (info.flags !== flags) {
             info.flags = flags;
@@ -3465,6 +3526,21 @@ export class WebGL2Backend implements RenderBackend {
         const attachment = renderTargetAttachment(texture);
         if (attachment && attachment.target === this.#passTarget) return undefined;
         return this.#textureFor(texture, linear);
+    }
+
+    /** Binds the textures that the hooks of the program declare, white for a missing one. */
+    #useTextureParameters(
+        gl: WebGL2RenderingContext,
+        info: ProgramInfo,
+        material: BrioMaterial,
+    ): void {
+        const { textures } = info;
+        for (let i = 0; i < textures.length; i++) {
+            const { name, linear } = textures[i];
+            const texture = textureValue(name, material.parameters, this.#globals.values);
+            const handle = texture && this.#textureFor(texture, linear);
+            this.#bindTexture(gl, PARAMETER_UNIT + i, handle ?? this.#whiteTexture(gl));
+        }
     }
 
     /** GPU copies of `environment`, uploaded on first use. */
@@ -3896,7 +3972,7 @@ export class WebGL2Backend implements RenderBackend {
             });
         }
 
-        const info = this.#programInfo(gl, program, shader !== undefined);
+        const info = this.#programInfo(gl, program, shader);
         this.#programs.set(key, info);
         return info;
     }
@@ -3919,7 +3995,7 @@ export class WebGL2Backend implements RenderBackend {
                 gl.deleteProgram(program);
                 throw new Error(log ?? "link failed");
             }
-            this.#errorProgram = this.#programInfo(gl, program, false);
+            this.#errorProgram = this.#programInfo(gl, program, undefined);
             return this.#errorProgram;
         } catch (err) {
             this.#errorProgram = false;
@@ -3936,7 +4012,11 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /** Uniform locations and uniform block bindings of a linked program. */
-    #programInfo(gl: WebGL2RenderingContext, program: WebGLProgram, custom: boolean): ProgramInfo {
+    #programInfo(
+        gl: WebGL2RenderingContext,
+        program: WebGLProgram,
+        shader: BrioShader | undefined,
+    ): ProgramInfo {
         const info: ProgramInfo = {
             program,
             uWorld: gl.getUniformLocation(program, "uWorld"),
@@ -3954,8 +4034,9 @@ export class WebGL2Backend implements RenderBackend {
             uShadowMatrix: gl.getUniformLocation(program, "uShadowMatrix"),
             uShadowParams: gl.getUniformLocation(program, "uShadowParams"),
             uShadowStrength: gl.getUniformLocation(program, "uShadowStrength"),
-            custom,
+            custom: shader !== undefined,
             parameters: new Map(),
+            textures: textureParameters(shader, "glsl"),
             color: new Float32Array(4).fill(Number.NaN),
             colorSource: "",
             materialOpacity: Number.NaN,
@@ -3995,6 +4076,10 @@ export class WebGL2Backend implements RenderBackend {
         gl.uniform1i(info.uMap, 0);
         gl.uniform1i(info.uShadowMap, 1);
         gl.uniform1i(gl.getUniformLocation(program, "uEnvironmentMap"), ENVIRONMENT_UNIT);
+        for (let i = 0; i < info.textures.length; i++) {
+            const location = gl.getUniformLocation(program, info.textures[i].name);
+            gl.uniform1i(location, PARAMETER_UNIT + i);
+        }
         const bones = gl.getUniformLocation(program, "uBones");
         if (bones) gl.uniform1i(bones, 2);
         if (info.uDetail) {
@@ -4239,6 +4324,8 @@ export class WebGL2Backend implements RenderBackend {
             gl.uniformMatrix4fv(info.uLightViewProj, false, matrix);
             info.shadowVersion = this.#shadowVersion;
         }
+        // Before the color map, like in the color pass
+        this.#useTextureParameters(gl, info, material);
         if ((castFeatures & FEATURE_ALPHA_TEST) !== 0) {
             if (info.colorSource !== material.color || info.materialOpacity !== material.opacity)
                 this.#uploadColor(gl, info, material, 1);

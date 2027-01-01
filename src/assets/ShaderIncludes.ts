@@ -250,6 +250,21 @@ export function glslHook(source: string | undefined, influences?: InfluenceSourc
 /** The function `name` is defined in `source`, a hook in either language. @internal */
 export function definesFunction(source: string | undefined, name: string): boolean {
     if (!source) return false;
-    const code = source.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-    return new RegExp(`\\b(?:void|fn)\\s+${name}\\s*\\(`).test(code);
+    return new RegExp(`\\b(?:void|fn)\\s+${name}\\s*\\(`).test(withoutComments(source));
+}
+
+/**
+ * `source`, a fragment hook in either language, lights the surface itself: it has a `light()` that takes a `BrioLight`, and
+ * not a function of its own with that name.
+ *
+ * @internal
+ */
+export function definesLight(source: string | undefined): boolean {
+    if (!source) return false;
+    return /\b(?:vec3|fn)\s+light\s*\([^)]*\bBrioLight\b/.test(withoutComments(source));
+}
+
+/** `source` without its comments. @internal */
+export function withoutComments(source: string): string {
+    return source.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 }

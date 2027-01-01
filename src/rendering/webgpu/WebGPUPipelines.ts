@@ -1,3 +1,8 @@
+import {
+    MAX_TEXTURE_PARAMETERS,
+    textureParameters,
+    type TextureParameter,
+} from "../gpu/TextureParameters";
 import type { BrioShader, BrioShaderError } from "../../assets/BrioShader";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { type CompilerWatch, compilerErrors, createModule, describeErrors } from "./CompilerWatch";
@@ -73,6 +78,8 @@ export interface ShaderVariant {
     readonly fragment: GPUShaderModule;
     readonly vertexParameters: readonly ParameterField[];
     readonly fragmentParameters: readonly ParameterField[];
+    /** Textures that the hooks declare; with them, or detail maps, the draws use `detailLayout`. */
+    readonly textures: readonly TextureParameter[];
     /** Pipelines by target id and `STATE_*` bits, created on first use. */
     readonly pipelines: (GPURenderPipeline | undefined)[];
     /** Hook positions, to translate the lines of compiler messages. */
@@ -262,11 +269,14 @@ export class WebGPUPipelines {
         ];
         this.materialLayout = device.createBindGroupLayout({ entries: materialEntries });
         const detailEntries = Array.from(
-            { length: DETAIL_MAPS },
-            (_, i): GPUBindGroupLayoutEntry[] => [
-                { binding: DETAIL_BINDING + i * 2, visibility: FRAGMENT, texture: {} },
-                { binding: DETAIL_BINDING + i * 2 + 1, visibility: FRAGMENT, sampler: {} },
-            ],
+            { length: DETAIL_MAPS + MAX_TEXTURE_PARAMETERS },
+            (_, i): GPUBindGroupLayoutEntry[] => {
+                const visibility = i < DETAIL_MAPS ? FRAGMENT : VERTEX | FRAGMENT;
+                return [
+                    { binding: DETAIL_BINDING + i * 2, visibility, texture: {} },
+                    { binding: DETAIL_BINDING + i * 2 + 1, visibility, sampler: {} },
+                ];
+            },
         );
         this.detailLayout = device.createBindGroupLayout({
             entries: [...materialEntries, ...detailEntries.flat()],
@@ -334,14 +344,17 @@ export class WebGPUPipelines {
         let sources: WgslSources | undefined;
         let vertexParameters: readonly ParameterField[] = [];
         let fragmentParameters: readonly ParameterField[] = [];
+        let textures: readonly TextureParameter[] = [];
         let failed = false;
         try {
+            textures = textureParameters(hooks, "wgsl");
             sources = buildWgslSources(features, hooks);
             vertexParameters = parameterLayout(hooks?.vertex);
             if ((features & FEATURE_CAST) === 0)
                 fragmentParameters = parameterLayout(hooks?.fragment);
         } catch (err) {
             failed = true;
+            textures = [];
             sources = undefined;
             const message = err instanceof Error ? err.message : String(err);
             this.#report(features, shader, shader?.version ?? 0, [{ message }]);
@@ -359,6 +372,7 @@ export class WebGPUPipelines {
             fragment: createModule(device, sources.fragment),
             vertexParameters,
             fragmentParameters,
+            textures,
             pipelines: [],
             sources: hooks ? sources : undefined,
         };
@@ -377,6 +391,7 @@ export class WebGPUPipelines {
             fragment: module,
             vertexParameters: [],
             fragmentParameters: [],
+            textures: [],
             pipelines: [],
             sources: undefined,
         };
@@ -399,7 +414,7 @@ export class WebGPUPipelines {
     #createPipeline(variant: ShaderVariant, state: number, target: PassTarget): GPURenderPipeline {
         const transparent = (state & STATE_TRANSPARENT) !== 0;
         const pipeline = this.#follow(variant, {
-            layout: this.#layoutOf(variant.features),
+            layout: this.#layoutOf(variant),
             vertex: { module: variant.vertex, buffers: buffersOf(variant.features) },
             fragment: {
                 module: variant.fragment,
@@ -434,7 +449,7 @@ export class WebGPUPipelines {
         if (made) return made;
         const { features } = variant;
         const pipeline = this.#follow(variant, {
-            layout: this.#layoutOf(features),
+            layout: this.#layoutOf(variant),
             vertex: { module: variant.vertex, buffers: buffersOf(features) },
             fragment:
                 features & FEATURE_ALPHA_TEST
@@ -461,9 +476,9 @@ export class WebGPUPipelines {
         return pipeline;
     }
 
-    #layoutOf(features: number): GPUPipelineLayout {
+    #layoutOf({ features, textures }: ShaderVariant): GPUPipelineLayout {
         const skinned = (features & FEATURE_SKINNED) !== 0;
-        if (features & FEATURE_DETAIL_MAPS) {
+        if (features & FEATURE_DETAIL_MAPS || textures.length > 0) {
             return skinned ? this.#skinnedDetailDrawLayout : this.#detailDrawLayout;
         }
         return skinned ? this.#skinnedDrawLayout : this.#drawLayout;

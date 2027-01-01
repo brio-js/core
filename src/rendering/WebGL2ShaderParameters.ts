@@ -1,4 +1,5 @@
 import type { ShaderParameterValue } from "../assets/BrioMaterial";
+import { BrioTexture } from "../assets/BrioTexture";
 
 /** Uniform locations of the parameters of a program, filled as they are first used (`null`: the program has none). */
 export type ParameterLocations = Map<string, WebGLUniformLocation | null>;
@@ -45,7 +46,8 @@ function upload(
         location = gl.getUniformLocation(program, name);
         locations.set(name, location);
     }
-    if (location === null) return;
+    // Textures have units of their own (`TextureParameter`)
+    if (location === null || value instanceof BrioTexture) return;
     if (typeof value === "number") {
         gl.uniform1f(location, value);
     } else if (typeof value === "string") {

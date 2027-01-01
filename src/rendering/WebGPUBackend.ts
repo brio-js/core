@@ -78,6 +78,7 @@ import { BrioFXAA } from "./effects/BrioFXAA";
 import { SCENE_FORMAT, WebGPUEffects } from "./webgpu/WebGPUEffects";
 import { WebGPUScaledTarget } from "./webgpu/WebGPUScaledTarget";
 import { GpuArena } from "./webgpu/GpuArena";
+import { MAX_TEXTURE_PARAMETERS, textureValue } from "./gpu/TextureParameters";
 import { pushShaderParameters } from "./webgpu/ShaderParameters";
 import {
     SHADOW_FORMAT,
@@ -1212,19 +1213,27 @@ export class WebGPUBackend implements RenderBackend {
                 ? (resources.image(material.texture) ?? resources.white)
                 : resources.white;
         this.#lastDetails =
-            (variant.features & FEATURE_DETAIL_MAPS) !== 0
-                ? this.#detailsOf(state, material, this.#lastImage)
+            (variant.features & FEATURE_DETAIL_MAPS) !== 0 || variant.textures.length > 0
+                ? this.#detailsOf(state, material, this.#lastImage, variant)
                 : undefined;
         return variant;
     }
 
-    /** The images of a material with detail maps, white for a missing one. Kept, with its bind group, per material. */
-    #detailsOf(state: DeviceState, material: BrioMaterial, map: GpuImage): GpuDetailImages {
+    /**
+     * The images of a material with detail maps, or with a shader that has textures, white for a missing one. Kept, with
+     * its bind group, per material.
+     */
+    #detailsOf(
+        state: DeviceState,
+        material: BrioMaterial,
+        map: GpuImage,
+        { textures }: ShaderVariant,
+    ): GpuDetailImages {
         const { white } = state.resources;
         let details = state.details.get(material);
         if (!details) {
             details = {
-                images: new Array<GpuImage>(1 + DETAIL_MAPS).fill(white),
+                images: new Array<GpuImage>(1 + DETAIL_MAPS + MAX_TEXTURE_PARAMETERS).fill(white),
                 group: undefined,
                 groupBuffer: undefined,
             };
@@ -1239,6 +1248,12 @@ export class WebGPUBackend implements RenderBackend {
         );
         setImage(details, 3, this.#detailImage(state, material.occlusionMap, true) ?? white);
         setImage(details, 4, this.#detailImage(state, material.emissiveMap, false) ?? white);
+        for (let i = 0; i < textures.length; i++) {
+            const { name, linear } = textures[i];
+            const texture = textureValue(name, material.parameters, this.#globals.values);
+            const image = texture && state.resources.image(texture, linear);
+            setImage(details, 1 + DETAIL_MAPS + i, image ?? white);
+        }
         return details;
     }
 

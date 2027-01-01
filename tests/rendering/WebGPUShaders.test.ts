@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { preprocessWgsl } from "../../src/rendering/gpu/WgslSource";
-import { SHADER_FEATURE_COMBINATIONS } from "../../src/rendering/gpu/MaterialFeatures";
+import {
+    FEATURE_LIT,
+    FEATURE_VERTEX_LIGHT,
+    SHADER_FEATURE_COMBINATIONS,
+} from "../../src/rendering/gpu/MaterialFeatures";
 import {
     buildCanvasWgsl,
     buildWgslSources,
@@ -65,6 +69,29 @@ describe("buildWgslSources()", () => {
         expect(calls(move)).toEqual([true, false]);
         expect(calls(clip)).toEqual([false, true]);
         expect(calls(`${move}\n${clip}`)).toEqual([true, true]);
+    });
+
+    it("calls light() in place of the built-in shading, and surface() only if it is there", () => {
+        const light = "fn light(s: BrioSurface, l: BrioLight) -> vec3f { return l.color; }";
+        const surface = "fn surface(s: ptr<function, BrioSurface>) {}";
+        const calls = (features: number, fragment: string): boolean[] => {
+            const sources = buildWgslSources(features, { fragment });
+            const names = ["surface(&hook)", "light(hook, ", "* shadow;", "toonLight("];
+            return names.map((call) => sources.fragment.includes(call));
+        };
+        expect(calls(FEATURE_LIT, surface)).toEqual([true, false, false, false]);
+        expect(calls(FEATURE_LIT, light)).toEqual([false, true, false, false]);
+        expect(calls(FEATURE_LIT, `${surface}\n${light}`)).toEqual([true, true, false, false]);
+        // Lit at the vertices, the light would reach the pixel already added up
+        const perVertex = FEATURE_LIT | FEATURE_VERTEX_LIGHT;
+        expect(calls(perVertex, surface)[2]).toBe(true);
+        expect(calls(perVertex, light)[2]).toBe(false);
+        expect(buildWgslSources(perVertex, { fragment: light }).vertex).not.toContain(
+            "lightVertex",
+        );
+        // A function of the author with the same name is not the hook
+        const own = `${surface}\nfn light(x: f32) -> f32 { return x; } // BrioLight`;
+        expect(calls(FEATURE_LIT, own)).toEqual([true, false, false, false]);
     });
 
     it("carries the fields of BrioVaryings between the stages", () => {

@@ -147,7 +147,7 @@ How one tile of a map is turned: axes swapped first, then mirrored.
 _Avoid_: Tile Rotation, Tile Flags
 
 **Shader (`BrioShader`)**:
-Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex, `clip()` after the projection) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
+Custom hooks attached to a material (`surface()` per pixel, `light()` per pixel and light, `vertex()` per vertex, `clip()` after the projection) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
 _Avoid_: Program, Effect (for the asset)
 
 **Shader Domain (`BrioShader.domain`)**:
@@ -165,6 +165,10 @@ _Avoid_: Global Uniforms, Shader Constants
 **Influence (`game.interaction.add()`)**:
 An object that shaders react to, seen as a place with a radius, a strength and a velocity. The **interaction field** (`BrioInteractionField`) is the set of them.
 _Avoid_: Force Field, Attractor, Collider (an influence moves only pictures)
+
+**Shader Warm-up (`game.compileShaders()`)**:
+Compiling the shaders of a scene, and sending its meshes and textures to the GPU, before the scene is seen. It follows loading: a loaded scene has its files, and a warm one can be drawn without waiting.
+_Avoid_: Preload (loads files), Prewarm (starts particles in the past)
 
 **Shader Variant (`BrioShaderVariant`)**:
 The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU. The variants are written separately and never translated into each other.

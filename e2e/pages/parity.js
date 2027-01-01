@@ -523,6 +523,110 @@ const manyLamps = () =>
             : new B.BrioLight(`lamp${i}`, "point", options);
     });
 
+/** `light()` with the formula of `"lambert"`, in both languages. */
+const ownLambert = () =>
+    new B.BrioShader("shd_lambert", {
+        glsl: {
+            fragment: `
+vec3 light(BrioSurface s, BrioLight l) {
+    return s.baseColor * l.color * (max(dot(s.normal, l.direction), 0.0) * l.shadow);
+}`,
+        },
+        wgsl: {
+            fragment: `
+fn light(s: BrioSurface, l: BrioLight) -> vec3f {
+    return s.baseColor * l.color * (max(dot(s.normal, l.direction), 0.0) * l.shadow);
+}`,
+        },
+    });
+
+/** Light with colors of its own where it fades, and a rim against the camera, next to a `surface()`. */
+const ramp = () =>
+    new B.BrioShader("shd_ramp", {
+        glsl: {
+            fragment: `
+uniform vec3 uDusk;
+void surface(inout BrioSurface s) { s.baseColor = mix(s.baseColor, vec3(1.0), 0.3); }
+vec3 light(BrioSurface s, BrioLight l) {
+    float lit = dot(s.normal, l.direction) * 0.5 + 0.5;
+    float rim = pow(1.0 - max(dot(s.normal, normalize(CAMERA_POSITION - s.worldPosition)), 0.0), 3.0);
+    vec3 tone = mix(uDusk, vec3(1.0), smoothstep(0.3, 0.7, lit * (0.5 + 0.5 * l.shadow)));
+    return (s.baseColor * tone + rim * 0.1) * l.color * 0.4;
+}`,
+        },
+        wgsl: {
+            fragment: `
+struct BrioParameters { uDusk: vec3f };
+fn surface(s: ptr<function, BrioSurface>) { (*s).baseColor = mix((*s).baseColor, vec3f(1.0), 0.3); }
+fn light(s: BrioSurface, l: BrioLight) -> vec3f {
+    let lit = dot(s.normal, l.direction) * 0.5 + 0.5;
+    let rim = pow(1.0 - max(dot(s.normal, normalize(CAMERA_POSITION - s.worldPosition)), 0.0), 3.0);
+    let tone = mix(parameters.uDusk, vec3f(1.0), smoothstep(0.3, 0.7, lit * (0.5 + 0.5 * l.shadow)));
+    return (s.baseColor * tone + rim * 0.1) * l.color * 0.4;
+}`,
+        },
+    });
+
+/** A texture that the shader declares, in the place of `material.texture`. */
+const ownTexture = () =>
+    new B.BrioShader("shd_texture", {
+        glsl: {
+            fragment: `
+uniform sampler2D uImage;
+void surface(inout BrioSurface s) {
+    vec4 texel = texture(uImage, s.uv);
+    s.baseColor *= texel.rgb;
+    s.opacity *= texel.a;
+}`,
+        },
+        wgsl: {
+            fragment: `
+var uImage: texture_2d<f32>;
+fn surface(s: ptr<function, BrioSurface>) {
+    let texel = textureSample(uImage, uImageSampler, (*s).uv);
+    (*s).baseColor *= texel.rgb;
+    (*s).opacity *= texel.a;
+}`,
+        },
+    });
+
+/** Three textures: numbers that raise the surface and choose between two images, one of them left out (white). */
+const layered = () =>
+    new B.BrioShader("shd_layers", {
+        glsl: {
+            vertex: `
+uniform sampler2D uHeight; // @linear
+void vertex(inout vec3 position, inout vec3 normal) {
+    position += normal * textureLod(uHeight, UV, 0.0).g * 0.2;
+}`,
+            fragment: `
+uniform sampler2D uImage;
+uniform sampler2D uHeight; // @linear
+uniform sampler2D uMissing;
+void surface(inout BrioSurface s) {
+    vec3 other = texture(uMissing, s.uv).rgb * vec3(0.1, 0.3, 0.6);
+    s.baseColor = mix(other, texture(uImage, s.uv * 2.0).rgb, texture(uHeight, s.uv).g);
+}`,
+        },
+        wgsl: {
+            vertex: `
+var uHeight: texture_2d<f32>; // @linear
+fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) {
+    *position += *normal * textureSampleLevel(uHeight, uHeightSampler, UV, 0.0).g * 0.2;
+}`,
+            fragment: `
+var uImage: texture_2d<f32>;
+var uHeight: texture_2d<f32>; // @linear
+var uMissing: texture_2d<f32>;
+fn surface(s: ptr<function, BrioSurface>) {
+    let uv = (*s).uv;
+    let other = textureSample(uMissing, uMissingSampler, uv).rgb * vec3f(0.1, 0.3, 0.6);
+    let image = textureSample(uImage, uImageSampler, uv * 2.0).rgb;
+    (*s).baseColor = mix(other, image, textureSample(uHeight, uHeightSampler, uv).g);
+}`,
+        },
+    });
+
 /** One custom shader in both languages: every parameter type, both hooks, `TIME` and `CAMERA_POSITION`. */
 const stripes = () =>
     new B.BrioShader("shd_stripes", {
@@ -1747,6 +1851,45 @@ export const scenes = {
                 uBand: [1, 0.9, 0.8, 0.5],
                 uSwell: 0.08,
             },
+        },
+    }),
+    "light-plain": still({ shadow: true, more: lamps }),
+    "light-hook": still({ material: { shader: ownLambert() }, shadow: true, more: lamps }),
+    "light-hook-vertex": still({
+        material: { shading: "vertex", shader: ownLambert() },
+        shadow: true,
+        more: lamps,
+    }),
+    "light-ramp": still({
+        material: {
+            shading: "standard",
+            roughness: 0.4,
+            shader: ramp(),
+            parameters: { uDusk: "#7050c0" },
+        },
+        shadow: { cascades: 2, range: 20 },
+        more: lamps,
+    }),
+    "texture-hook": still({
+        material: { color: "#ffffff", shader: ownTexture(), parameters: { uImage: texture({}) } },
+        floorMap: {},
+    }),
+    "texture-hook-layers": still({
+        material: {
+            shader: layered(),
+            parameters: {
+                uImage: texture({}),
+                uHeight: new B.BrioTexture("height", reliefArt[1]),
+            },
+        },
+        shadow: true,
+    }),
+    "texture-hook-maps": still({
+        map: {},
+        material: {
+            ...maps(),
+            shader: ownTexture(),
+            parameters: { uImage: texture({ filter: "nearest" }) },
         },
     }),
     "bare-mesh": bareMesh,

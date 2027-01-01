@@ -335,6 +335,21 @@ describe("releaseAssets()", () => {
         expect(game.releaseAssets(room)).toBe(0);
     });
 
+    it("frees the textures that a material gives to its shader", async () => {
+        const game = newGame();
+        const texture = new BrioTexture("noise.png", { width: 4, height: 4 } as ImageBitmap);
+        const material = new BrioMaterial("mat", { parameters: { uNoise: texture, uAmount: 1 } });
+        expect(material.textures).toEqual([texture]);
+        const twin = new BrioMaterial("mat_twin", { parameters: { uNoise: texture } });
+        const [room, hall] = [{}, {}];
+        await game.loadAssets([material], { owner: room });
+        await game.loadAssets([twin], { owner: hall });
+        game.releaseAssets(room);
+        expect(released).toEqual([]);
+        game.releaseAssets(hall);
+        expect(released).toEqual([texture]);
+    });
+
     it("shows again the asset of another owner that had the same name", async () => {
         const game = newGame();
         const [rock, crate] = [BrioMesh.createBox("mesh"), BrioMesh.createBox("mesh")];

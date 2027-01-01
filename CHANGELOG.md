@@ -13,6 +13,14 @@ While the major version is `0`, minor releases may include breaking changes.
   `texCoord` of each texture are read and written.
 - **Tangents** (R-02, R-03): `mesh.computeTangents()` or `mesh.setTangents()` make a `normalMap` use the frame it was baked in,
   which removes the facets on smooth, coarse meshes. glTF `TANGENT` is read and written. Meshes without tangents draw as before.
+- **Shaders ready before they are seen** (R-04): `await game.compileShaders()` compiles what the open scenes need, or a loaded
+  scene that waits (`{ scene: "level_2" }`), and sends its meshes and textures to the GPU, so nothing stops when it opens or
+  when something new comes into view. Out of view and hidden objects count, `objects` adds prefabs, and `onProgress` feeds a
+  loading bar. Where the browser compiles in the background, the page goes on meanwhile.
+- **Your own shading** (R-04): a `"surface"` shader can define `light(BrioSurface, BrioLight)`, called for each light with its
+  direction, color and shadow, in place of the built-in shading: ramps with colors of their own, hair, skin, cloth.
+- **Textures of a shader** (R-04): the hooks of a `"surface"` shader can declare up to 4 textures, and `material.parameters` or
+  `game.shaderGlobals` give them a `BrioTexture`. `// @linear` reads heights, masks and noise without color conversion.
 - Built-ins of `"surface"` shaders: `UV2` in both hooks and `TANGENT` in the vertex hook.
 
 ### Fixed

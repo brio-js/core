@@ -1,8 +1,9 @@
 import { spriteLightsWgsl } from "../gpu/SpriteLights";
 import { ADDITIVE_SLOT, NORMAL_SLOT, SPRITE_TEXTURE_SLOTS } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
-import { definesFunction } from "../../assets/ShaderIncludes";
+import { definesFunction, definesLight } from "../../assets/ShaderIncludes";
 import { CANVAS_INFLUENCES, SURFACE_INFLUENCES } from "../gpu/Influences";
+import { bindTextureParameters, textureParameters } from "../gpu/TextureParameters";
 import { insertHook, preprocessWgsl } from "../gpu/WgslSource";
 import {
     FEATURE_ALPHA_TEST,
@@ -41,6 +42,9 @@ import {
 
 /** Instances carry a color tint. WebGPU draws are always instanced, so only the tint needs a variant. @internal */
 export const FEATURE_TINT = 128;
+
+/** First binding of the textures that the hooks of a shader declare, in the group of the material. @internal */
+export const TEXTURE_PARAMETER_BINDING = 13;
 
 /** Line replaced by the `BrioShader` vertex hook. */
 const VERTEX_HOOK_MARKER = "//<brio-vertex-hook>";
@@ -441,6 +445,7 @@ struct BrioSurface {
     baseColor: vec3f, opacity: f32, normal: vec3f, emissive: vec3f,
     roughness: f32, metalness: f32, worldPosition: vec3f, uv: vec2f,
 };
+struct BrioLight { direction: vec3f, color: vec3f, shadow: f32 };
 #ifdef USE_MAP
 // Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
 fn mapAt(uv: vec2f) -> vec2f {
@@ -708,9 +713,12 @@ ${VARYINGS_IN_MARKER}
 #endif
 #ifdef USE_SURFACE_HOOK
     var hook = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, in.worldPosition, in.uv);
+#ifdef CALL_SURFACE
     surface(&hook);
+#endif
     base = vec4f(hook.baseColor, hook.opacity);
     normal = normalize(hook.normal);
+    hook.normal = normal;
     emissive = hook.emissive;
     surfaceRoughness = hook.roughness;
     surfaceMetalness = hook.metalness;
@@ -760,7 +768,11 @@ ${VARYINGS_IN_MARKER}
     var lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
+#ifdef CALL_LIGHT
+        lit += light(hook, BrioLight(lights.dirDirection[i].xyz, lights.dirColor[i].rgb, visibility));
+#else
         lit += shadeStandard(normal, V, lights.dirDirection[i].xyz, lights.dirColor[i].rgb * visibility, diffuseColor, f0, alpha);
+#endif
     }
     for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
         let i = i32(material.lightSet[k >> 2u][k & 3]);
@@ -768,15 +780,40 @@ ${VARYINGS_IN_MARKER}
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        var radiance = lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+        let radiance = lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+        var visibility = 1.0;
 #ifdef SHADOW_ATLAS
-        radiance *= punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
+        visibility = punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
 #endif
-        lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
+#ifdef CALL_LIGHT
+        lit += light(hook, BrioLight(toLight, radiance, visibility));
+#else
+        lit += shadeStandard(normal, V, toLight, radiance * visibility, diffuseColor, f0, alpha);
+#endif
     }
     color = lit;
 #else
     var irradiance = ambient;
+#ifdef CALL_LIGHT
+    // What light() gives has the color of the surface already
+    var lit = vec3f(0.0);
+    for (var i = 0; i < directionalCount; i++) {
+        let visibility = select(1.0, shadow, i == shadowLight);
+        lit += light(hook, BrioLight(lights.dirDirection[i].xyz, lights.dirColor[i].rgb, visibility));
+    }
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
+        var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
+        let dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        var visibility = 1.0;
+#ifdef SHADOW_ATLAS
+        visibility = punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
+#endif
+        lit += light(hook, BrioLight(toLight, lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight), visibility));
+    }
+#else
 #ifdef VERTEX_LIGHT
     irradiance += in.light + in.shadowedLight * shadow;
 #else
@@ -807,7 +844,11 @@ ${VARYINGS_IN_MARKER}
         irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
 #endif
+#endif
     color *= irradiance;
+#ifdef CALL_LIGHT
+    color += lit;
+#endif
 #endif
 #endif
     color += emissive;
@@ -1235,7 +1276,11 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_ALPHA_TEST) defines.add("USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
     if (features & FEATURE_TOON) defines.add("TOON_SHADING");
-    if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
+    const cast = (features & FEATURE_CAST) !== 0;
+    const surface = cast ? undefined : hooks?.fragment;
+    const lights = definesLight(surface);
+    // light() shades each pixel
+    if (features & FEATURE_VERTEX_LIGHT && !lights) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_SHADOW_ATLAS) defines.add("SHADOW_ATLAS");
     if (features & FEATURE_ENVIRONMENT) defines.add("USE_ENVIRONMENT");
@@ -1254,15 +1299,21 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
         // With neither of them, the compiler says what is missing
         if (!clips || definesFunction(hooks.vertex, "vertex")) defines.add("CALL_VERTEX");
     }
-    const cast = (features & FEATURE_CAST) !== 0;
     if (cast) defines.add("SHADOW_PASS");
-    const surface = cast ? undefined : hooks?.fragment;
-    if (surface) defines.add("USE_SURFACE_HOOK");
-    const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, hooks?.vertex, "VERTEX", defines);
+    if (surface) {
+        defines.add("USE_SURFACE_HOOK");
+        if (lights) defines.add("CALL_LIGHT");
+        // With neither of them, the compiler says what is missing
+        if (!lights || definesFunction(surface, "surface")) defines.add("CALL_SURFACE");
+    }
+    const textures = textureParameters(hooks, "wgsl");
+    const bound = (hook: string | undefined): string | undefined =>
+        bindTextureParameters(hook, textures, TEXTURE_PARAMETER_BINDING);
+    const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, bound(hooks?.vertex), "VERTEX", defines);
     const fragment = stage(
         cast ? CAST_FRAGMENT : FRAGMENT,
         SURFACE_HOOK_MARKER,
-        surface,
+        bound(surface),
         "FRAGMENT",
         defines,
     );

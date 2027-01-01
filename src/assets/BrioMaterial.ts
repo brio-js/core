@@ -4,10 +4,10 @@ import { BrioTexture } from "./BrioTexture";
 import type { BrioShader } from "./BrioShader";
 
 /**
- * Value of a custom shader parameter: a number (`float`), an array of 2 to 4 numbers (`vec2` to `vec4`), or a CSS
- * color (linear `vec3`).
+ * Value of a custom shader parameter: a number (`float`), an array of 2 to 4 numbers (`vec2` to `vec4`), a CSS
+ * color (linear `vec3`), or a `BrioTexture` for a texture that the hooks of a 3D surface declare.
  */
-export type ShaderParameterValue = number | readonly number[] | CSSColor;
+export type ShaderParameterValue = number | readonly number[] | CSSColor | BrioTexture;
 
 /**
  * Shading model applied when rendering a `BrioMaterial`:
@@ -249,7 +249,7 @@ export class BrioMaterial {
      * Sets a custom shader parameter (the uniform of the same name).
      *
      * @param name Uniform name
-     * @param value Number, 2-4 component array, or CSS color
+     * @param value Number, 2-4 component array, CSS color, or texture
      * @returns This material
      * @example
      * ```ts
@@ -354,12 +354,16 @@ export class BrioMaterial {
 
     /** The textures of the material. @internal */
     public get textures(): BrioTexture[] {
+        const given = Object.values(this.parameters).filter(
+            (value) => value instanceof BrioTexture,
+        );
         return [
             this.texture,
             this.normalMap,
             this.metallicRoughnessMap,
             this.occlusionMap,
             this.emissiveMap,
+            ...given,
         ].filter((texture) => texture !== undefined);
     }
 }

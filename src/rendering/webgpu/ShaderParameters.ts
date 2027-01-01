@@ -1,4 +1,5 @@
 import type { ShaderParameterValue } from "../../assets/BrioMaterial";
+import { BrioTexture } from "../../assets/BrioTexture";
 import { UNIFORM_ALIGNMENT, type GpuArena } from "./GpuArena";
 import { MAX_PARAMETER_FLOATS, type ParameterField } from "./WebGPUShaders";
 
@@ -28,7 +29,7 @@ export function pushShaderParameters(
     for (let i = 0; i < fields.length; i++) {
         const { name, size, offset } = fields[i];
         const value = parameters[name] ?? globals[name];
-        if (value === undefined) continue;
+        if (value === undefined || value instanceof BrioTexture) continue;
         if (typeof value === "number") {
             data[at + offset] = value;
             continue;

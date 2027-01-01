@@ -285,7 +285,7 @@ should, M. Stones: `rendering`, `objects`.
 
 Accept: a benchmark scene of 10,000 cubes draws in a handful of calls.
 
-#### WP-15 Program cache and asynchronous compile `[ ]`
+#### WP-15 Program cache and asynchronous compile `[~]` (all but program reference counting; see R-04 of the lifecycle plan)
 
 must, M. Fixes D-07. Stone: `rendering`.
 

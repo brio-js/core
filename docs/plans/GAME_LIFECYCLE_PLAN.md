@@ -66,7 +66,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-12 culling | Sphere culling done; layer masks open | R-10 |
 | WP-13 mesh and texture v2 | Done: texture options, vertex colors, mutable meshes, capsule and torus, tangents and a second UV set | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
-| WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
+| WP-15 program cache | Done but for reference counting of programs; no fallback material on purpose | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Done: maps, alpha modes, glTF materials, vertex colors, toon and tangents | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
@@ -360,7 +360,7 @@ and `"toon"` came after v0.7.0, and `TANGENT` after v0.11.0. Decisions:
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
-#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material, `clip()`, varyings, texture access, includes)
+#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material, `clip()`, varyings, texture access, includes, `light()`, texture parameters, warm-up)
 
 P1, L. Depends on R-01. Design: WP-15, WP-21, WP-22. Decision DL-02 (confirmed) for the shader variants. Stones: new `shaders`, `rendering`, `assets`.
 
@@ -394,7 +394,26 @@ Done (2027-01-01), with T-05: global parameters (`game.shaderGlobals`).
 Done (2027-01-01), with R-07: `vertex()` in the shadow pass. `clip()` does not belong there: it works in the space of the
 camera.
 
-Open: texture parameters on `BrioShader`, and the rest of the list.
+Done (2027-01-01): `light()`, texture parameters and `game.compileShaders()` with parallel compile. Tests:
+`tests/rendering/CustomShaders.test.ts`, `tests/rendering/TextureParameters.test.ts`, `e2e/shader-hooks.spec.ts` (the hooks
+with the built-in formulas give the built-in picture), `e2e/compile-shaders.spec.ts` (no program is created after the warm-up
+when the camera turns and a prefab appears), their WebGPU twins and six parity scenes. Decisions:
+- `light()` returns light that leaves the surface, color included, and not a factor: a ramp with its own colors and a
+  specular part need that. Ambient light and reflections stay with the `shading` of the material.
+- Distance and cone are in `BrioLight.color`, and the shadow is apart, so that a shader can color it.
+- A texture is declared in the hook, in each language, and not in the options of `BrioShader`, which has no list of
+  parameters either. `// @linear` is the annotation of WP-21; the others wait for parameter discovery.
+- Four textures, in the group of the detail maps: a compatibility device has 16 per stage. A render target is left out,
+  because the two APIs store its rows in opposite orders and only `sampleMap()` hides it.
+- The warm-up draws the scene, with nothing culled, instead of listing the variants it needs: the variants follow from
+  lights, shadows, instancing and mesh layouts, and a list kept beside the draw code would miss one some day.
+- The download budget of each GPU backend went from 48 to 49 kB (`tests/bundle/BundleBudget.test.ts`) for these three.
+- A program still compiles in the draw that needs it when there was no warm-up. A fallback material meanwhile would show a
+  wrong picture for a frame, and `game.step()` would not be deterministic.
+
+Open: custom vertex attributes (all 16 locations are in use), `defines`, render state on the material, `material.inject()`,
+parameter discovery and `parameter()` handles, per-object parameters, program reference counting, textures in the `"canvas"`
+and `"screen"` domains.
 
 #### R-05 Environment lighting and sky `[x]`
 

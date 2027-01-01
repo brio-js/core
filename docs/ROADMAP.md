@@ -67,6 +67,8 @@ Last updated: 2027-01-01 (v0.11.0).
 ## Done on `develop`
 
 - Second texture coordinates and tangents of meshes, from glTF or from code (R-02, R-03).
+- Shaders compiled before a scene is seen, with progress; shaders that shade each light in their own way, and that read
+  textures of their own (most of R-04).
 
 ## Done in v0.11.0
 

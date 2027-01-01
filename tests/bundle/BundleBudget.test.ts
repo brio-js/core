@@ -31,8 +31,8 @@ const START_BUDGETS = {
 
 /** What the engine loads only when a game needs it, with what it brings along. */
 const LAZY_BUDGETS = {
-    WebGPUBackend: 48,
-    WebGL2Backend: 48,
+    WebGPUBackend: 49,
+    WebGL2Backend: 49,
     Canvas2DBackend: 3.4,
     GLBLoader: 11.6,
     OBJLoader: 1.5,
