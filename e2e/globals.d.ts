@@ -1,4 +1,5 @@
 import type { BrioStorage, BrioObject3D, BrioTextReveal } from "../src/index";
+import type { MarshProbe } from "./action";
 import type { IslesProbe } from "./platformer";
 
 /**
@@ -32,6 +33,8 @@ declare global {
         };
         /** The platform game example. */
         isles?: IslesProbe;
+        /** The 2D action example. */
+        marsh?: MarshProbe;
         /** Runs `n` frames of the heap scenario. */
         __run?: (n: number) => void;
     }

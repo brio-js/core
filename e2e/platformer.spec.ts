@@ -1,5 +1,6 @@
 import { expect, hideTexts, openExample, skipFrames, test } from "./fixtures";
-import { islesResult, playIsles, replayIsles, STEP } from "./platformer";
+import { islesResult, playIsles } from "./platformer";
+import { replayOnNewPage, STEP } from "./replay";
 
 test.describe("3d-platformer", () => {
     const PAGE = "/examples/3d-platformer/";
@@ -21,27 +22,7 @@ test.describe("3d-platformer", () => {
         expect(played).toMatchObject({ finished: true, lamps: 8, falls: 0 });
         expect(wallJumps).toBeGreaterThanOrEqual(3);
 
-        // A new page knows nothing of the first run. The recording goes through JSON, as a saved one would
-        await page.reload();
-        await page.waitForFunction(() => window.brioGame !== undefined);
-        await page.evaluate(() => window.__game().ready());
-        const saved = JSON.parse(JSON.stringify(recording)) as typeof recording;
-        let from = 0;
-        for (const [name, frame] of Object.entries(sights)) {
-            await page.evaluate(replayIsles, [saved, from, frame] as [
-                typeof recording,
-                number,
-                number,
-            ]);
-            from = frame;
-            await hideTexts(page);
-            await expect(page.locator("#game canvas")).toHaveScreenshot(`${name}.png`);
-        }
-        await page.evaluate(replayIsles, [saved, from, recording.deltas.length] as [
-            typeof recording,
-            number,
-            number,
-        ]);
+        await replayOnNewPage(page, recording, sights);
         expect(await page.evaluate(islesResult)).toEqual(played);
     });
 

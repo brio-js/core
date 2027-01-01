@@ -26,9 +26,6 @@ export interface IslesRun {
     sights: { ferry: number; shaft: number; dash: number };
 }
 
-/** Step of every frame of the runs. */
-export const STEP = 1 / 60;
-
 /**
  * Page function: plays the level from the start to the gate with a gamepad, and records it. The pilot only uses what a player
  * has: it pushes the stick toward the next place, jumps when the floor ends and turns at walls.
@@ -136,18 +133,6 @@ export function playIsles(step: number): IslesRun {
 
     game.renderFrame = renderFrame;
     return { recording, wallJumps, sights };
-}
-
-/** Page function: feeds frames `from` to `to` of a recording, and draws only the last one. */
-export function replayIsles([recording, from, to]: [BrioInputRecording, number, number]): void {
-    const game = window.__game();
-    if (from === 0) game.input.replay(recording);
-    const { renderFrame } = game;
-    game.renderFrame = () => {};
-    for (let i = from; i < to; i++) {
-        if (i === to - 1) game.renderFrame = renderFrame;
-        game.step(recording.deltas[i]);
-    }
 }
 
 /** Page function: where the game stands. */

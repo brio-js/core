@@ -112,6 +112,13 @@ const EXAMPLES: readonly Example[] = [
         webgl2: "../platformer.spec.ts-snapshots/start-chromium-linux.png",
     },
     {
+        name: "action",
+        path: "/examples/2d-action/",
+        frames: 90,
+        hide: true,
+        webgl2: "../action.spec.ts-snapshots/marsh-chromium-linux.png",
+    },
+    {
         name: "meadow",
         path: "/examples/2d-meadow/",
         frames: 90,

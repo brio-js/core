@@ -1891,6 +1891,8 @@ The shader lab of WP-23 came with G-04.
 
 Done on 2027-01-01, `3d-platformer` (Lamp Isles): seven islands that each ask for one more thing (walk, steps, jump, moving floor, slope, wall jumps, dash), the movement recipes in `mover.js` with the reason of each, the level as data, `CONTENT.md` with the origin of everything. `e2e/platformer.spec.ts` plays it to the gate with a pilot that has only a gamepad, then replays the recorded input on a new page with pictures on the way, and the robot and the camera end on the same numbers. Found on the way and repaired: a capsule put exactly on a floor could not walk, and the collider of `model.instantiate()` was moved by half its size.
 
+Done on 2027-01-01, `2d-action` (Ember Marsh): lamps to light with thrown embers, wisps that follow the keeper, two gaps, one-way logs and a 3D crystal between the layers that wakes with the last lamp. `e2e/action.spec.ts` plays it with the keyboard and replays it in the same way; what a replay shares between the examples is in `e2e/replay.ts`. Found on the way and repaired: `game.renderFrame()` on its own did not clear the canvas.
+
 #### X-05 Input injection and replay `[x]`
 
 P1, S. Design: WP-45, injection part. Also a prerequisite of the MCP package.

@@ -21,6 +21,7 @@ original work under the repository's MIT license.
 | [`3d-shader-lab`](./3d-shader-lab/)               | Shader editor: the hooks of a `BrioShader` in GLSL and WGSL, compiled while you type, errors with the line of the hook (`shader.onCompile()`), the last good source kept on screen, and controls for the parameters made from comments (`@range`, `@color`); `?backend=` changes the language in use                                                                                                                                     |
 | [`3d-retro-room`](./3d-retro-room/)               | The look of old consoles, with a switch for each technique: a surface shader with a `clip()` hook, a varying and the `<brio/retro>` include (vertex snapping, textures without perspective, three-point filtering), `shading: "vertex"`, `renderScale` with `upscale: "nearest"`, and `BrioDither`                                                                                                                                       |
 | [`3d-platformer`](./3d-platformer/)               | A whole 3D platform game in the look of old consoles: a skinned robot led by a `BrioAnimationStateMachine`, `BrioCharacterBody3D` with the movement rules to copy (`mover.js`: coyote time, jump buffer, jump height, wall slide and wall jump, dash), a moving floor, a slope with a mesh collider, `BrioThirdPersonControls` that stay out of walls, particles and sounds. Its test plays it to the end and replays the recorded input |
+| [`2d-action`](./2d-action/)                       | A side-scrolling action game by night: a `BrioCharacterBody2D` with one-way logs, lamps, embers and wisps that are `BrioLight2D` lights over stones with a normal map, reeds that bend for the keeper (`meshSprite`, `game.interaction`), `BrioParticleEmitter2D`, hit stop and camera shake, parallax layers and a 3D crystal between them (`pixelCamera`, `layerOrder`). Its test plays it to the end and replays the recorded input   |
 
 The WebXR example is in [`brio-js/xr`](https://github.com/brio-js/xr/tree/main/examples/3d-vr-gallery).
 
@@ -49,6 +50,7 @@ Then open:
 - http://localhost:8080/examples/3d-shader-lab/
 - http://localhost:8080/examples/3d-retro-room/
 - http://localhost:8080/examples/3d-platformer/
+- http://localhost:8080/examples/2d-action/
 
 Browsers keep audio muted until the first click or key press (autoplay policy); `BrioAudioMixer` resumes it
 automatically on that first interaction.
