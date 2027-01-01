@@ -60,7 +60,7 @@ export interface BrioMaterialOptions {
     alphaMode?: MaterialAlphaMode;
     /**
      * Texture with the relief of the surface: tangent-space normals, green up as in glTF and OpenGL. Read by every
-     * `shading` that takes light. It needs UVs, and no tangents.
+     * `shading` that takes light. It needs UVs, and uses the tangents of the mesh when it has them.
      */
     normalMap?: BrioTexture;
     /** Strength of `normalMap` (defaults to `1`). */
@@ -73,6 +73,8 @@ export interface BrioMaterialOptions {
     occlusionStrength?: number;
     /** Texture that multiplies `emissive`, which is white by default when this is set. */
     emissiveMap?: BrioTexture;
+    /** Maps that read the second texture coordinates of the mesh, `mesh.uvs2` (defaults to none). */
+    uvs2Maps?: readonly BrioMaterialMap[];
     /** Light emitted by the surface, added after lighting (defaults to `"#000000"`, none). */
     emissive?: CSSColor;
     /** Multiplier of `emissive` (defaults to `1`); values above `1` glow brighter with tone mapping. */
@@ -82,6 +84,23 @@ export interface BrioMaterialOptions {
     /** Values of the custom shader's uniforms, by uniform name. */
     parameters?: Record<string, ShaderParameterValue>;
 }
+
+/** Properties of a `BrioMaterial` that hold an image placed by the texture coordinates of the mesh. */
+export type BrioMaterialMap =
+    | "texture"
+    | "normalMap"
+    | "metallicRoughnessMap"
+    | "occlusionMap"
+    | "emissiveMap";
+
+/** Bit of each map in `uvs2Mask`, which the shaders test. */
+const MAP_BITS: Readonly<Record<BrioMaterialMap, number>> = {
+    texture: 1,
+    normalMap: 2,
+    metallicRoughnessMap: 4,
+    occlusionMap: 8,
+    emissiveMap: 16,
+};
 
 /**
  * How a material uses the alpha of its color and texture: `"opaque"` ignores it for what is behind, `"mask"` cuts the
@@ -148,6 +167,8 @@ export class BrioMaterial {
     public occlusionMap?: BrioTexture;
     /** Multiplies `emissive` (sRGB-encoded), or `undefined` for none. */
     public emissiveMap?: BrioTexture;
+    #uvs2Maps: readonly BrioMaterialMap[] = [];
+    #uvs2Mask: number = 0;
     #occlusionStrength: number = 0;
     #blends: boolean = false;
     #opacity: number = 0;
@@ -191,11 +212,37 @@ export class BrioMaterial {
         this.occlusionMap = options.occlusionMap;
         this.#occlusionStrength = clamp(options.occlusionStrength ?? 1, 0, 1);
         this.emissiveMap = options.emissiveMap;
+        if (options.uvs2Maps) this.uvs2Maps = options.uvs2Maps;
         if (options.alphaMode) this.alphaMode = options.alphaMode;
         this.emissive = options.emissive ?? (options.emissiveMap ? "#ffffff" : "#000000");
         this.emissiveIntensity = Math.max(0, options.emissiveIntensity ?? 1);
         this.shader = options.shader;
         this.parameters = { ...options.parameters };
+    }
+
+    /**
+     * Maps that read the second texture coordinates of the mesh (`mesh.uvs2`), such as occlusion or light baked for one room
+     * over walls whose texture repeats. On a mesh without them, every map reads the first ones. Assign a new array to change it.
+     *
+     * @default []
+     */
+    public get uvs2Maps(): readonly BrioMaterialMap[] {
+        return this.#uvs2Maps;
+    }
+
+    public set uvs2Maps(maps: readonly BrioMaterialMap[]) {
+        this.#uvs2Maps = maps.slice();
+        this.#uvs2Mask = 0;
+        for (const map of maps) this.#uvs2Mask |= MAP_BITS[map];
+    }
+
+    /**
+     * `uvs2Maps` as bits: the color map, then the normal, surface, occlusion and emissive ones.
+     *
+     * @internal
+     */
+    public get uvs2Mask(): number {
+        return this.#uvs2Mask;
     }
 
     /**

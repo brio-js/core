@@ -66,7 +66,7 @@ void surface(inout BrioSurface s) {
                 vertex: `#include <brio/retro>
 varying vec3 vAffine;
 varying float vHeat;
-void vertex(inout vec3 position, inout vec3 normal) { vHeat = position.y + UV.x; }
+void vertex(inout vec3 position, inout vec3 normal) { vHeat = position.y + UV.x + UV2.y + TANGENT.w; }
 void clip(inout vec4 position) {
     position = brio_snap(position, RESOLUTION * 0.5);
     vAffine = brio_affine(UV, position.w);
@@ -75,7 +75,7 @@ void clip(inout vec4 position) {
 varying vec3 vAffine;
 varying float vHeat;
 void surface(inout BrioSurface s) {
-    vec2 uv = brio_affineUv(vAffine);
+    vec2 uv = brio_affineUv(vAffine) + UV2;
     s.baseColor = COLOR.rgb * (brio_threePoint(uv) + sampleMap(uv / MAP_SIZE)).rgb * vHeat;
     s.opacity = sampleMapLevel(gl_FragCoord.xy / RESOLUTION, 1.0).a;
 }`,

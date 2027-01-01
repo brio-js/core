@@ -52,6 +52,7 @@ import {
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     secondSurfaceParameter,
+    surfaceFlags,
 } from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
@@ -90,6 +91,8 @@ import {
     type PassTarget,
     type ShaderVariant,
     COLOR_SLOT,
+    SKIN_SLOT,
+    TANGENT_SLOT,
 } from "./webgpu/WebGPUPipelines";
 import {
     COLOR_FORMATS,
@@ -113,7 +116,7 @@ const PASS_SHADOW_PARAMETERS = PASS_SHADOW_MATRIX + 16;
 /** Floats of the whole pass block. */
 const PASS_BLOCK_FLOATS = PASS_SHADOW_PARAMETERS + 8;
 /** Floats of the material block: color, emissive + alpha cutoff, roughness, metalness. */
-const MATERIAL_FLOATS = 12 + MAX_LIGHTS_PER_DRAW;
+const MATERIAL_FLOATS = 16 + MAX_LIGHTS_PER_DRAW;
 /** Bytes of a view-projection matrix. */
 const MATRIX_BYTES = 64;
 /** Bytes of the color of the fill pipeline. */
@@ -1186,6 +1189,7 @@ export class WebGPUBackend implements RenderBackend {
         block[10] = this.#detailImage(state, material.normalMap, true) ? material.normalScale : 0;
         block[11] = material.occlusionStrength;
         writeLightSet(block, 12, item.lightsLow, item.lightsHigh);
+        block[12 + MAX_LIGHTS_PER_DRAW] = surfaceFlags(material, item.blended);
         const offsets = this.#lastOffsets;
         offsets[0] = state.uniforms.push(block);
         offsets[1] = pushShaderParameters(
@@ -1577,10 +1581,8 @@ export class WebGPUBackend implements RenderBackend {
                     pass.setVertexBuffer(1, mesh.normal);
                     pass.setVertexBuffer(2, mesh.uv);
                 }
-                if (mesh.joints && mesh.weights) {
-                    pass.setVertexBuffer(5, mesh.joints);
-                    pass.setVertexBuffer(6, mesh.weights);
-                }
+                if (mesh.skin) pass.setVertexBuffer(SKIN_SLOT, mesh.skin);
+                if (shaded && mesh.tangents) pass.setVertexBuffer(TANGENT_SLOT, mesh.tangents);
                 if (shaded && mesh.colors) pass.setVertexBuffer(COLOR_SLOT, mesh.colors);
                 pass.setIndexBuffer(indices, mesh.indexFormat);
             }

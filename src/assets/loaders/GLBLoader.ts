@@ -132,6 +132,8 @@ interface GLTFPrimitive extends GLTFExtensible {
         POSITION?: number;
         NORMAL?: number;
         TEXCOORD_0?: number;
+        TEXCOORD_1?: number;
+        TANGENT?: number;
         JOINTS_0?: number;
         WEIGHTS_0?: number;
         COLOR_0?: number;
@@ -843,6 +845,13 @@ function uvTransformOf(info: GLTFTextureInfo): UVTransform | undefined {
     return [cos * w, sin * h, -sin * w, cos * h, x, y];
 }
 
+/** Whether a texture is turned or mirrored on the surface, and not only moved or repeated. */
+function turns(transform: UVTransform | undefined): boolean {
+    if (!transform) return false;
+    const [a, b, c, d] = transform;
+    return !(a > 0 && b === 0 && c === 0 && d > 0);
+}
+
 /** Moves texture coordinates, in place. */
 function transformUVs(uvs: Float32Array, [a, b, c, d, x, y]: UVTransform): void {
     for (let i = 0; i < uvs.length; i += 2) {
@@ -972,6 +981,9 @@ interface DecodedPrimitive {
     weights?: Float32Array;
     /** Linear RGBA per vertex. */
     colors?: Float32Array;
+    /** Second texture coordinates. */
+    uvs2?: Float32Array;
+    tangents?: Float32Array;
     morphTargets?: BrioMorphTarget[];
 }
 
@@ -1169,6 +1181,18 @@ function readColors(
     return colors;
 }
 
+/** An optional attribute with `length` values, `undefined` when it is missing or does not match the vertices. */
+function readPerVertex(
+    doc: GLTFDocument,
+    buffers: GLTFBinaryBuffers,
+    accessor: number | undefined,
+    length: number,
+): Float32Array | undefined {
+    if (accessor === undefined) return undefined;
+    const values = extractGLTFAccessorAsFloat(doc, buffers, accessor);
+    return values.length === length ? values : undefined;
+}
+
 /**
  * Morph targets of a primitive, or `undefined` without any. Targets that move nothing stay, because the weights of the
  * file count them.
@@ -1232,17 +1256,29 @@ function isIdentity(m: Mat4): boolean {
 }
 
 /**
- * Bakes `world` into `positions` and `normals` in place (normals use the inverse-transpose 3x3 and are
+ * Bakes `world` into the positions, normals and tangents in place (normals use the inverse-transpose 3x3 and are
  * renormalized). A mirroring `world` also reverses the winding of `indices`, so front faces stay front faces.
  */
 function bakeTransform(
-    positions: Float32Array,
-    normals: Float32Array,
-    indices: Uint16Array | Uint32Array,
+    { positions, normals, tangents, indices }: DecodedPrimitive,
     world: Mat4,
 ): void {
     const m = world;
-    if (determinant3(world) < 0) {
+    const mirrors = determinant3(world) < 0;
+    for (let i = 0; tangents && i < tangents.length; i += 4) {
+        const x = tangents[i];
+        const y = tangents[i + 1];
+        const z = tangents[i + 2];
+        const tx = m[0] * x + m[4] * y + m[8] * z;
+        const ty = m[1] * x + m[5] * y + m[9] * z;
+        const tz = m[2] * x + m[6] * y + m[10] * z;
+        const len = Math.hypot(tx, ty, tz) || 1;
+        tangents[i] = tx / len;
+        tangents[i + 1] = ty / len;
+        tangents[i + 2] = tz / len;
+        if (mirrors) tangents[i + 3] *= -1;
+    }
+    if (mirrors) {
         for (let i = 0; i < indices.length; i += 3) {
             const b = indices[i + 1];
             indices[i + 1] = indices[i + 2];
@@ -1423,8 +1459,8 @@ export class GLBLoader {
         const meshes: BrioMesh[] = [];
         const meshMaterials: string[] = [];
         const pendingTextures: PendingTexture[] = [];
-        /** By material: where its textures are, which goes into the texture coordinates of its meshes. */
-        const uvTransforms: (UVTransform | undefined)[] = [];
+        /** By material: where its textures are in each of the two sets, which goes into the texture coordinates of its meshes. */
+        const uvTransforms: (readonly (UVTransform | undefined)[])[] = [];
         const warnings: string[] = [];
 
         // Parse Materials
@@ -1490,28 +1526,32 @@ export class GLBLoader {
                     ["occlusionMap", matDef.occlusionTexture],
                     ["emissiveMap", matDef.emissiveTexture],
                 ];
-                let first: { transform: UVTransform | undefined } | undefined;
+                const placed: (UVTransform | undefined)[] = [];
+                const second: MaterialTextureSlot[] = [];
                 for (const [slot, info] of maps) {
                     if (!info) continue;
                     const pending = GLBLoader.#resolveTextureSource(doc, binBuffer, info.index);
                     // Without its texture the factor alone would light the whole surface
                     if (!pending && slot === "emissiveMap") material.emissive = "#000000";
                     if (!pending) continue;
-                    if (info.texCoord) {
+                    const set = info.texCoord === 1 ? 1 : 0;
+                    if (set === 1) second.push(slot);
+                    else if (info.texCoord) {
                         warnings.push(
                             `The ${slot} of material '${material.name}' uses the texture coordinates ${info.texCoord}; the first ones are used instead.`,
                         );
                     }
                     const transform = uvTransformOf(info);
-                    first ??= { transform };
-                    if (String(first.transform) !== String(transform)) {
+                    if (!(set in placed)) placed[set] = transform;
+                    if (String(placed[set]) !== String(transform)) {
                         warnings.push(
                             `The textures of material '${material.name}' are placed in different ways (KHR_texture_transform); its ${slot} follows the first one.`,
                         );
                     }
                     pendingTextures.push({ ...pending, material, slot });
                 }
-                uvTransforms.push(first?.transform);
+                material.uvs2Maps = second;
+                uvTransforms.push(placed);
             }
         }
 
@@ -1521,7 +1561,7 @@ export class GLBLoader {
         const decoded: DecodedPrimitive[][] = [];
         if (Array.isArray(doc.meshes)) {
             for (let mIdx = 0; mIdx < doc.meshes.length; mIdx++) {
-                const meshDef = doc.meshes[mIdx];
+                const meshDef: GLTFMesh = doc.meshes[mIdx];
                 const primitives = meshDef.primitives || [];
                 const decodedPrimitives: DecodedPrimitive[] = [];
                 decoded.push(decodedPrimitives);
@@ -1601,12 +1641,17 @@ export class GLBLoader {
                         if (uvs.length !== numVertices * 2) uvs = undefined;
                     }
                     uvs ??= new Float32Array(numVertices * 2);
-                    const uvTransform =
-                        prim.material !== undefined ? uvTransforms[prim.material] : undefined;
-                    if (uvTransform) transformUVs(uvs, uvTransform);
-
-                    const material =
+                    const material: BrioMaterial | undefined =
                         prim.material !== undefined ? materials[prim.material] : undefined;
+                    const uvs2 = readPerVertex(doc, binBuffer, attrs.TEXCOORD_1, numVertices * 2);
+                    let tangents = readPerVertex(doc, binBuffer, attrs.TANGENT, numVertices * 4);
+                    const places: readonly (UVTransform | undefined)[] =
+                        (prim.material !== undefined && uvTransforms[prim.material]) || [];
+                    if (places[0]) transformUVs(uvs, places[0]);
+                    if (places[1] && uvs2) transformUVs(uvs2, places[1]);
+                    // The tangents follow the texture as the file has it, and a turned one runs in another direction
+                    const relief: number = material?.uvs2Maps.includes("normalMap") && uvs2 ? 1 : 0;
+                    if (turns(places[relief])) tangents = undefined;
                     const colors = readColors(
                         doc,
                         binBuffer,
@@ -1660,6 +1705,8 @@ export class GLBLoader {
                                 : "",
                         ...(typeof influences === "object" ? influences : {}),
                         ...(colors ? { colors } : {}),
+                        ...(uvs2 ? { uvs2 } : {}),
+                        ...(tangents ? { tangents } : {}),
                         ...(morphTargets ? { morphTargets } : {}),
                     });
                 }
@@ -1675,6 +1722,8 @@ export class GLBLoader {
             meshes.push(
                 new BrioMesh(name, p.positions, p.normals, p.uvs, p.indices, p.joints, p.weights)
                     .setColors(p.colors)
+                    .setUVs2(p.uvs2)
+                    .setTangents(p.tangents)
                     .setMorphTargets(p.morphTargets ?? []),
             );
             meshMaterials.push(p.material);
@@ -1697,14 +1746,14 @@ export class GLBLoader {
                                       name: `${p.name}#${k}`,
                                       positions: p.positions.slice(),
                                       normals: p.normals.slice(),
+                                      ...(p.tangents && { tangents: p.tangents.slice() }),
                                       indices: p.indices.slice(),
                                   };
                         return { copy, world };
                     });
                     // Every copy was taken above, before the first one bakes the decoded arrays in place
                     for (const { copy, world } of copies) {
-                        if (!isIdentity(world))
-                            bakeTransform(copy.positions, copy.normals, copy.indices, world);
+                        if (!isIdentity(world)) bakeTransform(copy, world);
                         push(copy);
                     }
                 }

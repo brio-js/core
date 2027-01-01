@@ -11,8 +11,8 @@ import {
     FEATURE_LIT,
     FEATURE_PARTICLES,
     FEATURE_SKINNED,
-    FEATURE_VERTEX_COLORS,
     materialFeatures,
+    meshFeatures,
 } from "./MaterialFeatures";
 import { packStateKey, RenderList, type RenderItem } from "./RenderList";
 import type { RenderSubmission, SubmittedInstances, SubmittedSkin } from "./RenderSubmission";
@@ -31,6 +31,8 @@ export interface DrawItem extends RenderItem {
     castsShadow: boolean;
     /** Whether the item only casts: the color passes skip it. */
     shadowOnly: boolean;
+    /** Whether the item mixes with what is behind it, and not only covers it. */
+    blended: boolean;
     /** Custom shader of the material, when the backend can use it. */
     shader: BrioShader | undefined;
     /** Instances of a `BrioInstancedMesh` draw (`SubmittedDraw.instances`); never merged with other items. */
@@ -89,6 +91,7 @@ function createDrawItem(): DrawItem {
         opacity: 1,
         castsShadow: false,
         shadowOnly: false,
+        blended: false,
         shader: undefined,
         instances: undefined,
         skinBase: -1,
@@ -210,10 +213,11 @@ export class DrawQueue {
         item.mesh = mesh;
         item.material = material;
         item.world.set(worldMatrix);
-        item.features = materialFeatures(material, this.#source.mapFeatures(material));
+        item.features =
+            materialFeatures(material, this.#source.mapFeatures(material)) |
+            meshFeatures(mesh, material);
         item.skinBase = this.#skinBase(mesh, skin);
         if (item.skinBase >= 0) item.features |= FEATURE_SKINNED;
-        if (mesh.colors && !material.wireframe) item.features |= FEATURE_VERTEX_COLORS;
         // Without instancing the list keeps its former order (state, then front-to-back across meshes). A set of
         // instances (key 0) sorts ahead of the single items of its state, so it never splits their runs
         item.meshKey = this.autoInstancing && !instances ? this.meshId(mesh) : 0;
@@ -231,6 +235,7 @@ export class DrawQueue {
         item.opacity = opacity;
         item.castsShadow = (shadowFlags & SHADOW_CAST) !== 0;
         item.shadowOnly = false;
+        item.blended = material.alphaMode === "blend" || material.opacity * opacity < 1;
         item.instances = instances;
         this.#describeCaster(item, sphere, skin);
         if (instances) {
@@ -251,7 +256,7 @@ export class DrawQueue {
         // Grouped by program (features), then material: the order of the former two-field comparison
         item.stateKey = packStateKey(item.features, this.materialId(material));
 
-        this.list.push(item, material.alphaMode === "blend" || material.opacity * opacity < 1);
+        this.list.push(item, item.blended);
     }
 
     /** Queues one draw for the shadow map only (call it only while a light casts shadows). */
@@ -278,13 +283,15 @@ export class DrawQueue {
         item.opacity = 1;
         item.castsShadow = true;
         item.shadowOnly = true;
+        item.blended = false;
         item.shader = undefined;
         item.instances = instances;
         if (instances) this.#instanceItems = true;
         this.#describeCaster(item, sphere, skin);
-        let features = materialFeatures(material, this.#source.mapFeatures(material));
+        let features =
+            materialFeatures(material, this.#source.mapFeatures(material)) |
+            meshFeatures(mesh, material);
         if (item.skinBase >= 0) features |= FEATURE_SKINNED;
-        if (mesh.colors) features |= FEATURE_VERTEX_COLORS;
         this.#shapeCaster(item, features, this.#source.shaderOf(material));
         item.stateKey = 0;
         this.list.push(item, false);

@@ -203,7 +203,7 @@ export class MorphState {
             source.joints,
             source.weights,
         ));
-        if (out.colors !== source.colors) out.setColors(source.colors);
+        out.shareAttributes(source);
         const { positions, normals } = out;
         // The vertices of the former shape go back, and those of the new one start from the source
         let from = start < shape.start ? start : shape.start;
@@ -213,6 +213,7 @@ export class MorphState {
             from = 0;
             to = source.vertexCount;
             out.markAttributeDirty("uvs").markAttributeDirty("colors");
+            out.markAttributeDirty("uvs2").markAttributeDirty("tangents");
         }
         const hasNormals = normals.length >= positions.length;
         for (let i = from * 3; i < to * 3; i++) positions[i] = source.positions[i];

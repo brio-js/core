@@ -64,6 +64,10 @@ Last updated: 2027-01-01 (v0.11.0).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
+## Done on `develop`
+
+- Second texture coordinates and tangents of meshes, from glTF or from code (R-02, R-03).
+
 ## Done in v0.11.0
 
 The details are under `[0.11.0]` in [`CHANGELOG.md`](../CHANGELOG.md).

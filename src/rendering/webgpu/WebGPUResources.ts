@@ -13,6 +13,7 @@ import { geometryBytes, GpuMemory, textureBytes } from "../gpu/GpuMemory";
 import { wireframeIndices } from "../gpu/InstancePacking";
 import { INSTANCE_FLOATS, type SubmittedInstances } from "../gpu/RenderSubmission";
 import { textureSampling, type TextureSampling } from "../gpu/TextureSampling";
+import { packUVs, UVUpdates } from "../gpu/VertexUVs";
 import { MIPMAP_WGSL } from "./WebGPUShaders";
 
 /** Depth format of the canvas and of render targets. @internal */
@@ -33,14 +34,33 @@ const ADDRESS_MODES: Readonly<Record<TextureWrap, GPUAddressMode>> = {
 /** Anisotropy of filtered textures: the same limit as WebGL2. */
 const MAX_ANISOTROPY = 8;
 
+/** Bytes of the joint numbers and weights of a vertex. @internal */
+export const SKIN_STRIDE = 24;
+
+/** Joint numbers and weights side by side, `undefined` for a rigid mesh. */
+function packSkin({ joints, weights, vertexCount }: BrioMesh): Uint32Array | undefined {
+    if (!joints || !weights) return undefined;
+    const out = new Uint32Array((vertexCount * SKIN_STRIDE) / 4);
+    const numbers = new Uint16Array(out.buffer);
+    const shares = new Float32Array(out.buffer);
+    for (let v = 0; v < vertexCount; v++) {
+        for (let k = 0; k < 4; k++) {
+            numbers[v * 12 + k] = joints[v * 4 + k];
+            shares[v * 6 + 2 + k] = weights[v * 4 + k];
+        }
+    }
+    return out;
+}
+
 /** GPU buffers of a mesh. @internal */
 export interface GpuGeometry {
     readonly position: GPUBuffer;
     readonly normal: GPUBuffer;
+    /** Texture coordinates, with the second ones beside them if the mesh has them. */
     readonly uv: GPUBuffer;
-    /** Joint numbers and weights of a mesh that names joints. */
-    readonly joints: GPUBuffer | undefined;
-    readonly weights: GPUBuffer | undefined;
+    /** Joint numbers and weights of a mesh that names joints, `SKIN_STRIDE` bytes per vertex. */
+    readonly skin: GPUBuffer | undefined;
+    readonly tangents: GPUBuffer | undefined;
     readonly colors: GPUBuffer | undefined;
     readonly index: GPUBuffer;
     /** `mesh.version` and `mesh.layoutVersion` the buffers hold. */
@@ -111,6 +131,7 @@ export class WebGPUResources {
             ? new FinalizationRegistry<GpuGeometry>((geometry) => this.#freeGeometry(geometry))
             : undefined;
     readonly #changedRange = { start: 0, end: 0 };
+    readonly #uvUpdates = new UVUpdates();
     readonly #textures = new WeakMap<BrioTexture, GpuImage>();
     /** Copies of the textures that hold numbers and not colors (normals, roughness, occlusion). */
     readonly #linearTextures = new WeakMap<BrioTexture, GpuImage>();
@@ -210,7 +231,9 @@ export class WebGPUResources {
         }
         this.#refresh(mesh, geometry, "positions", geometry.position, 3);
         this.#refresh(mesh, geometry, "normals", geometry.normal, 3);
-        this.#refresh(mesh, geometry, "uvs", geometry.uv, 2);
+        if (mesh.uvs2) this.#refreshUVs(mesh, geometry);
+        else this.#refresh(mesh, geometry, "uvs", geometry.uv, 2);
+        if (geometry.tangents) this.#refresh(mesh, geometry, "tangents", geometry.tangents, 4);
         if (geometry.colors) this.#refresh(mesh, geometry, "colors", geometry.colors, 4);
         geometry.version = mesh.version;
         return geometry;
@@ -235,6 +258,16 @@ export class WebGPUResources {
         this.#device.queue.writeBuffer(buffer, at, source, byteOffset + at, bytes);
     }
 
+    /** Writes the vertices of which a texture coordinate changed, for a mesh that has two. */
+    #refreshUVs(mesh: BrioMesh, geometry: GpuGeometry): void {
+        const range = this.#changedRange;
+        const updates = this.#uvUpdates;
+        if (!updates.read(mesh, geometry.version, range)) return;
+        const values = (range.end - range.start) * 4;
+        const { data } = updates;
+        this.#device.queue.writeBuffer(geometry.uv, range.start * 16, data, 0, values);
+    }
+
     #uploadGeometry(mesh: BrioMesh): GpuGeometry {
         const count = mesh.vertexCount;
         // Every attribute of the shader needs a buffer: missing normals are (0, 1, 0) and missing UVs (0, 0), the
@@ -244,14 +277,17 @@ export class WebGPUResources {
             normals = new Float32Array(count * 3);
             for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
         }
-        const uvs = mesh.uvs.length < count * 2 ? new Float32Array(count * 2) : mesh.uvs;
+        let { uvs } = mesh;
+        if (mesh.uvs2) packUVs(mesh, 0, count, (uvs = new Float32Array(count * 4)));
+        else if (uvs.length < count * 2) uvs = new Float32Array(count * 2);
+        const skin = packSkin(mesh);
         const mutable = GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST;
         const geometry: GpuGeometry = {
             position: this.#buffer(mesh.positions, mutable),
             normal: this.#buffer(normals, mutable),
             uv: this.#buffer(uvs, mutable),
-            joints: mesh.joints && this.#buffer(mesh.joints, GPUBufferUsage.VERTEX),
-            weights: mesh.weights && this.#buffer(mesh.weights, GPUBufferUsage.VERTEX),
+            skin: skin && this.#buffer(skin, GPUBufferUsage.VERTEX),
+            tangents: mesh.tangents && this.#buffer(mesh.tangents, mutable),
             colors: mesh.colors && this.#buffer(mesh.colors, mutable),
             version: mesh.version,
             layoutVersion: mesh.layoutVersion,
@@ -586,8 +622,8 @@ export class WebGPUResources {
         geometry.position.destroy();
         geometry.normal.destroy();
         geometry.uv.destroy();
-        geometry.joints?.destroy();
-        geometry.weights?.destroy();
+        geometry.skin?.destroy();
+        geometry.tangents?.destroy();
         geometry.colors?.destroy();
         geometry.index.destroy();
         geometry.wire?.destroy();

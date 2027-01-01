@@ -186,7 +186,11 @@ export type {
     FlatTileGrid,
     TiledImportOptions,
 } from "./assets/BrioTileMap";
-export type { BrioMaterialOptions, ShaderParameterValue } from "./assets/BrioMaterial";
+export type {
+    BrioMaterialMap,
+    BrioMaterialOptions,
+    ShaderParameterValue,
+} from "./assets/BrioMaterial";
 export type { TextureFilter, TextureWrap } from "./assets/BrioTexture";
 export type {
     BrioShaderDomain,

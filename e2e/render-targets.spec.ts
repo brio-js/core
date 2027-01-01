@@ -48,10 +48,16 @@ test("a render target drawn in one pass is sampled by a material in the next, wi
             texture: target.texture(),
             shading: "unlit",
         });
+        const glass = new B.BrioMaterial("mat_glass", {
+            texture: target.texture(),
+            shading: "unlit",
+            alphaMode: "blend",
+        });
 
         const centerOf = (
             color: "#ff0000" | "#808080" | "rgba(255, 0, 0, 0.5)",
             clearOnly: boolean,
+            sampler = screen,
         ): number[] => {
             // Pass 1: into the target, either just cleared to `color` or covered by a wall of `color`
             backend.beginPass({
@@ -76,7 +82,7 @@ test("a render target drawn in one pass is sampled by a material in the next, wi
                 parameters,
             });
             submission.reset();
-            submission.add(wall, screen, world, 1, 0, false);
+            submission.add(wall, sampler, world, 1, 0, false);
             backend.submit(submission);
             backend.endPass();
             backend.present();
@@ -90,9 +96,11 @@ test("a render target drawn in one pass is sampled by a material in the next, wi
             gray: centerOf("#808080", false),
             clearedGray: centerOf("#808080", true),
             // Half-transparent red: the target holds premultiplied color, which the sampling program turns back
-            // to straight alpha. The wall writes (0.5, 0, 0, 0.5) premultiplied, and present() blends it over the
-            // mid-gray left on the 2D canvas by the case above: (192, 64, 64). Alpha applied twice gives about 158
-            halfRed: centerOf("rgba(255, 0, 0, 0.5)", true),
+            // to straight alpha. A wall that blends is half red over the white clear color: (255, 128, 128), where
+            // alpha applied twice gives about 222 of red
+            halfRed: centerOf("rgba(255, 0, 0, 0.5)", true, glass),
+            // A wall that does not blend covers what is behind it with the color alone
+            solidRed: centerOf("rgba(255, 0, 0, 0.5)", true),
             drawCalls: backend.stats.drawCalls,
         };
     });
@@ -107,6 +115,7 @@ test("a render target drawn in one pass is sampled by a material in the next, wi
     near(result.red, [255, 0, 0, 255]);
     near(result.gray, [128, 128, 128, 255]);
     near(result.clearedGray, [128, 128, 128, 255]);
-    near(result.halfRed, [192, 64, 64, 255]);
+    near(result.halfRed, [255, 128, 128, 255]);
+    near(result.solidRed, [255, 0, 0, 255]);
     expect(result.drawCalls).toBe(1);
 });

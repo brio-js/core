@@ -34,12 +34,12 @@ function names(items: readonly Item[], count: number): string[] {
 
 describe("packStateKey", () => {
     it("orders by program, then material, with exact integers", () => {
-        expect(packStateKey(1, 0)).toBeGreaterThan(packStateKey(0, 2 ** 36 - 1));
+        expect(packStateKey(1, 0)).toBeGreaterThan(packStateKey(0, 2 ** 34 - 1));
         expect(packStateKey(3, 7)).toBeLessThan(packStateKey(3, 8));
-        expect(Number.isSafeInteger(packStateKey(FEATURE_KEY_SPAN - 1, 2 ** 36 - 1))).toBe(true);
+        expect(Number.isSafeInteger(packStateKey(FEATURE_KEY_SPAN - 1, 2 ** 34 - 1))).toBe(true);
         // Out-of-range parts saturate instead of overflowing into the other field
         expect(packStateKey(2 ** 20, 2)).toBe(packStateKey(FEATURE_KEY_SPAN - 1, 2));
-        expect(packStateKey(2, 2 ** 41)).toBe(packStateKey(2, 2 ** 36 - 1));
+        expect(packStateKey(2, 2 ** 41)).toBe(packStateKey(2, 2 ** 34 - 1));
         expect(packStateKey(-1, -1)).toBe(0);
     });
 });

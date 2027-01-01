@@ -1234,6 +1234,82 @@ function painted(mesh, colorOf) {
     return mesh.setColors(new Float32Array(colors));
 }
 
+/**
+ * `scene` with tangents and second texture coordinates on its meshes, and `look` on its materials: half of its maps are read
+ * through the second ones, which show a part of the image.
+ */
+function laidOut(scene, look = () => ({})) {
+    return {
+        ...scene,
+        preload: () =>
+            scene.preload().map((item) => {
+                if (item instanceof B.BrioMesh) {
+                    return item
+                        .computeTangents()
+                        .setUVs2(item.uvs.map((value) => value * 0.5 + 0.25));
+                }
+                if (!(item instanceof B.BrioMaterial)) return item;
+                const second = { uvs2Maps: ["texture", "occlusionMap", "emissiveMap"] };
+                return Object.assign(item, item.wireframe ? second : { ...look(), ...second });
+            }),
+    };
+}
+
+/** `laidOut()`, with the values of the meshes written after the first frame: the first half of the vertices, then the others. */
+function laidOutLate(scene, look) {
+    const ready = new Map();
+    return {
+        ...laidOut(scene, look),
+        preload: () =>
+            laidOut(scene, look)
+                .preload()
+                .map((item) => {
+                    if (!(item instanceof B.BrioMesh)) return item;
+                    const { uvs, uvs2, tangents } = item;
+                    ready.set(
+                        item,
+                        [uvs, uvs2, tangents].map((values) => values.slice()),
+                    );
+                    for (const values of [uvs, uvs2, tangents]) values.fill(0);
+                    return item;
+                }),
+        then: () => {
+            for (const [mesh, [uvs, uvs2, tangents]] of ready) {
+                mesh.uvs.set(uvs);
+                mesh.uvs2.set(uvs2);
+                mesh.tangents.set(tangents);
+                const half = Math.floor(mesh.vertexCount / 2);
+                mesh.markAttributeDirty("uvs", 0, half).markAttributeDirty("uvs2", half);
+                mesh.markAttributeDirty("tangents");
+            }
+        },
+    };
+}
+
+/** Shows the tangents and the second texture coordinates, which both hooks can read. */
+function laid() {
+    return new B.BrioShader("shd_laid", {
+        vertex: `varying vec3 vAlong;
+void vertex(inout vec3 position, inout vec3 normal) {
+    vAlong = TANGENT.xyz * 0.5 + 0.5;
+    position += TANGENT.xyz * 0.15 * sin(UV2.y * 12.0);
+}`,
+        fragment: `varying vec3 vAlong;
+void surface(inout BrioSurface s) { s.baseColor = vAlong * (0.5 + 0.5 * step(0.5, fract(UV2.x * 8.0))); }`,
+        wgsl: {
+            vertex: `struct BrioVaryings { along: vec3f };
+fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) {
+    varyings.along = TANGENT.xyz * 0.5 + 0.5;
+    *position += TANGENT.xyz * 0.15 * sin(UV2.y * 12.0);
+}`,
+            fragment: `struct BrioVaryings { along: vec3f };
+fn surface(s: ptr<function, BrioSurface>) {
+    (*s).baseColor = varyings.along * (0.5 + 0.5 * step(0.5, fract(UV2.x * 8.0)));
+}`,
+        },
+    });
+}
+
 /** Meshes with a color per vertex: opaque, translucent, merged into one draw, tinted by instance and as wireframe. */
 const vertexColors = {
     preload: () => [
@@ -1592,6 +1668,11 @@ export const scenes = {
         shadow: true,
     }),
     "material-maps-skinned": bentRow([boundTube("relief", {}, maps())]),
+    "mesh-layout": laidOut(still({ map: {}, material: maps(), shadow: true })),
+    "mesh-layout-late": laidOutLate(still({ map: {}, material: maps(), shadow: true })),
+    "mesh-layout-colors": laidOut(vertexColors, maps),
+    "mesh-layout-skinned": laidOut(bentRow([boundTube("relief", {}, maps())])),
+    "mesh-layout-hooks": laidOut(still({ map: {}, shadow: true }), () => ({ shader: laid() })),
     blend: still({ map: {}, material: { shading: "standard", alphaMode: "blend" } }),
     "double-sided": still({ material: { doubleSided: true, shading: "flat" } }),
     shadow: still({ material: { shading: "standard", roughness: 0.6 }, shadow: true }),

@@ -338,6 +338,14 @@ _Avoid_: Geometry, Shape3D
 A color for each vertex of a mesh, blended across its triangles and multiplied with the color of the material.
 _Avoid_: Vertex Paint, Instance Tint (one color for a whole instance)
 
+**Second Texture Coordinates (`mesh.uvs2`)**:
+Another place in an image for each vertex, used by the maps in `material.uvs2Maps`. The first ones may repeat a texture, and the second ones give every point of the surface a place of its own, as baked light and occlusion need.
+_Avoid_: Lightmap UVs, UV Channel
+
+**Tangent (`mesh.tangents`)**:
+The direction on the surface in which the texture runs to the right, at each vertex. With the normal it says which way the relief of a normal map leans.
+_Avoid_: TBN, Binormal
+
 **Toon Shading (`shading: "toon"`)**:
 Light in a few plain steps (`toonSteps`) instead of a gradient, for a cartoon look.
 _Avoid_: Cel Shading, Ramp

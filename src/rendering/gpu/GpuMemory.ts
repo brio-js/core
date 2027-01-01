@@ -89,6 +89,8 @@ export function geometryBytes(mesh: BrioMesh): number {
         (mesh.joints?.byteLength ?? 0) +
         (mesh.weights?.byteLength ?? 0) +
         (mesh.colors?.byteLength ?? 0) +
+        (mesh.uvs2?.byteLength ?? 0) +
+        (mesh.tangents?.byteLength ?? 0) +
         mesh.indices.byteLength
     );
 }

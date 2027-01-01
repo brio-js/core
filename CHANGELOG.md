@@ -6,6 +6,20 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Second texture coordinates** (R-02): `mesh.setUVs2()` gives a mesh a second layout, and `material.uvs2Maps` names the maps
+  that read it, such as occlusion or light baked for one room over walls whose texture repeats. glTF `TEXCOORD_1` and the
+  `texCoord` of each texture are read and written.
+- **Tangents** (R-02, R-03): `mesh.computeTangents()` or `mesh.setTangents()` make a `normalMap` use the frame it was baked in,
+  which removes the facets on smooth, coarse meshes. glTF `TANGENT` is read and written. Meshes without tangents draw as before.
+- Built-ins of `"surface"` shaders: `UV2` in both hooks and `TANGENT` in the vertex hook.
+
+### Fixed
+
+- A material that does not blend covers what is behind it whatever the alpha of its texture or of `surface()`, as `alphaMode:
+  "opaque"` and `"mask"` say. Translucent pixels of the texture let the page, or the frame before, show through the canvas.
+
 ## [0.11.0] - 2027-01-01
 
 Code written for 0.10 needs no change, unless a shader of its own uses one of the new built-in names for something else:

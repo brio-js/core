@@ -21,7 +21,7 @@ const START_BUDGETS = {
     },
     "@brio-js/core/rigging": {
         code: 'import * as all from "@src/animation/BrioSkinBinder";\nconsole.log(all);',
-        budget: 7.6,
+        budget: 7.9,
     },
     "@brio-js/core/meshopt": {
         code: 'import * as all from "@src/assets/plugins/meshopt";\nconsole.log(all);',

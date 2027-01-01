@@ -29,12 +29,12 @@ const MATERIAL_SPAN = 2 ** 53 / PROGRAM_KEY_LIMIT;
 
 /**
  * Packs the state an opaque item is grouped by into one number: the program first (feature bits and shader
- * variant), then the material. The value stays an exact integer (at most 2^52), so comparing two keys compares
+ * variant), then the material. The value stays an exact integer (below 2^53), so comparing two keys compares
  * program, then material.
  *
  * @internal
- * @param program Program key in `[0, 4096)`
- * @param material Material id in `[0, 2^40)`
+ * @param program Program key in `[0, FEATURE_KEY_SPAN)`
+ * @param material Material id in `[0, 2^34)`
  * @returns The packed key
  */
 export function packStateKey(program: number, material: number): number {

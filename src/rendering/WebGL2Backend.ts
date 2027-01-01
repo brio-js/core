@@ -74,11 +74,15 @@ import {
     FEATURE_ENVIRONMENT,
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
+    FEATURE_TANGENTS,
+    FEATURE_UVS2,
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
     FEATURE_TOON,
     FEATURE_VERTEX_LIGHT,
+    FLAG_SOLID,
     secondSurfaceParameter,
+    surfaceFlags,
 } from "./gpu/MaterialFeatures";
 import {
     INSTANCE_FLOATS,
@@ -86,6 +90,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
+import { packUVs, UVUpdates } from "./gpu/VertexUVs";
 import { textureSampling } from "./gpu/TextureSampling";
 import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
@@ -199,6 +204,8 @@ const ATTR_WEIGHTS = 12;
 const ATTR_SKIN_BASE = 13;
 /** Vertex attribute location of the color of a vertex. */
 const ATTR_COLOR = 14;
+/** Vertex attribute location of the tangent of a vertex, the last of the 16 that every device has. */
+const ATTR_TANGENT = 15;
 /** Instance buffer layout (`INSTANCE_FLOATS` per instance): world matrix (16), then normal matrix (9). */
 const INSTANCE_STRIDE = INSTANCE_FLOATS * 4;
 
@@ -251,6 +258,14 @@ export function buildShaderSources(
         vertexDefines.push("#define USE_VERTEX_COLORS");
         defines.push("#define USE_VERTEX_COLORS");
     }
+    if (features & FEATURE_UVS2) {
+        vertexDefines.push("#define USE_UVS2");
+        defines.push("#define USE_UVS2");
+    }
+    if (features & FEATURE_TANGENTS) {
+        vertexDefines.push("#define USE_TANGENTS");
+        defines.push("#define USE_TANGENTS");
+    }
     if (hooks?.vertex) {
         vertexDefines.push("#define USE_VERTEX_HOOK");
         const clips = definesFunction(hooks.vertex, "clip");
@@ -301,6 +316,10 @@ void skinVertex(inout vec3 position, inout vec3 normal) {
     vec4 p = vec4(position, 1.0);
     position = vec3(dot(row0, p), dot(row1, p), dot(row2, p));
     normal = vec3(dot(row0.xyz, normal), dot(row1.xyz, normal), dot(row2.xyz, normal));
+#ifdef USE_TANGENTS
+    vec3 tangent = brio_tangent.xyz;
+    brio_tangent.xyz = vec3(dot(row0.xyz, tangent), dot(row1.xyz, tangent), dot(row2.xyz, tangent));
+#endif
 }`;
 
 /** Depth-only program of the shadow pass (positions transformed into the light's clip space). @internal */
@@ -442,7 +461,19 @@ const SURFACE_HOOK_MARKER = "// <brio-surface-hook>";
 const VERTEX_SHADER = `
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
+#ifdef USE_UVS2
+layout(location = 2) in vec4 aUvs;
+#define aUv aUvs.xy
+#define aUv2 aUvs.zw
+out vec2 vUv2;
+#else
 layout(location = 2) in vec2 aUv;
+#define aUv2 aUv
+#endif
+#ifdef USE_TANGENTS
+layout(location = ${ATTR_TANGENT}) in vec4 aTangent;
+out vec4 vTangent;
+#endif
 #ifdef USE_INSTANCING
 // Instanced draw (R-08): one world and normal matrix per instance. Hooks that read uWorld keep working
 layout(location = ${ATTR_INSTANCE_WORLD}) in mat4 aWorld;
@@ -477,10 +508,15 @@ layout(std140) uniform BrioPass {
     mat4 uViewProj;
     vec4 uEnvironment;
 };
+#if defined(USE_TANGENTS) || defined(USE_VERTEX_HOOK)
+vec4 brio_tangent;
+#endif
 #ifdef USE_SKINNING
 ${SKINNING_GLSL}
 #endif
 #ifdef USE_VERTEX_HOOK
+#define TANGENT brio_tangent
+#define UV2 aUv2
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
 #define RESOLUTION uTimeParams.zw
@@ -561,6 +597,11 @@ void main() {
 void main() {
     vec3 position = aPosition;
     vec3 normal = aNormal;
+#ifdef USE_TANGENTS
+    brio_tangent = aTangent;
+#elif defined(USE_VERTEX_HOOK)
+    brio_tangent = vec4(0.0);
+#endif
 #ifdef USE_SKINNING
     skinVertex(position, normal);
 #endif
@@ -571,6 +612,14 @@ void main() {
     vWorldPosition = worldPosition.xyz;
     vNormal = uNormalMatrix * normal;
     vUv = aUv;
+#ifdef USE_UVS2
+    vUv2 = aUv2;
+#endif
+#ifdef USE_TANGENTS
+    // A matrix that mirrors turns the third axis of the frame around
+    mat3 turn = mat3(uWorld);
+    vTangent = vec4(turn * brio_tangent.xyz, determinant(turn) < 0.0 ? -brio_tangent.w : brio_tangent.w);
+#endif
 #ifdef USE_VERTEX_COLORS
     vColor = aColor;
 #endif
@@ -593,11 +642,22 @@ void main() {
 }
 #endif`;
 
+/** Where a map is read, by its bit in `surfaceFlags()`. */
+const MAP_UV_GLSL = `in vec2 vUv;
+uniform int uFlags;
+#ifdef USE_UVS2
+in vec2 vUv2;
+#define MAP_UV(map) ((uFlags & map) != 0 ? vUv2 : vUv)
+#else
+#define vUv2 vUv
+#define MAP_UV(map) vUv
+#endif`;
+
 /** Fragment stage of a caster with a shape of its own (`FEATURE_CAST`): only what is cut out of it matters. */
 const CAST_FRAGMENT_SHADER = `
 precision mediump float;
 #ifdef USE_ALPHA_TEST
-in vec2 vUv;
+${MAP_UV_GLSL}
 uniform vec4 uColor;
 uniform float uAlphaCutoff;
 #ifdef USE_MAP
@@ -611,7 +671,7 @@ void main() {
 #ifdef USE_ALPHA_TEST
     float alpha = uColor.a;
 #ifdef USE_MAP
-    alpha *= texture(uMap, vUv).a;
+    alpha *= texture(uMap, MAP_UV(1)).a;
 #endif
 #ifdef USE_VERTEX_COLORS
     alpha *= vColor.a;
@@ -624,7 +684,10 @@ const FRAGMENT_SHADER = `
 precision highp float;
 in vec3 vNormal;
 in vec3 vWorldPosition;
-in vec2 vUv;
+${MAP_UV_GLSL}
+#ifdef USE_TANGENTS
+in vec4 vTangent;
+#endif
 #ifdef USE_INSTANCING
 in vec3 vInstanceColor;
 #ifdef USE_PARTICLES
@@ -698,6 +761,7 @@ vec4 straightMap(vec4 texel) {
 #define CAMERA_POSITION uCameraPosition.xyz
 #define RESOLUTION uTimeParams.zw
 #define COLOR brio_color
+#define UV2 vUv2
 #define varying in
 vec4 brio_color;
 #ifdef USE_MAP
@@ -864,19 +928,29 @@ ${TONE_MAP_GLSL}
 // http://www.thetenthplanet.de/archives/1180. See THIRD_PARTY_NOTICES.md.
 // Normal of the relief, in the frame that the texture coordinates draw on the surface. Green points up, against V
 vec3 reliefNormal(vec3 normal) {
+    vec2 uv = MAP_UV(2);
+    vec3 relief = texture(uNormalMap, uv).xyz * 2.0 - 1.0;
+    relief.xy *= uDetail.x;
+#ifdef USE_TANGENTS
+    // The frame of the mesh, whose third axis is already the way green points
+    float side = gl_FrontFacing ? 1.0 : -1.0;
+    vec3 tangent = vTangent.xyz - normal * dot(normal, vTangent.xyz);
+    tangent *= inversesqrt(max(dot(tangent, tangent), 1e-12));
+    vec3 bitangent = cross(normal, tangent) * vTangent.w;
+    return normalize(tangent * (relief.x * side) + bitangent * relief.y + normal * relief.z);
+#else
     vec3 dx = dFdx(vWorldPosition);
     vec3 dy = dFdy(vWorldPosition);
-    vec2 uvX = dFdx(vUv);
-    vec2 uvY = dFdy(vUv);
+    vec2 uvX = dFdx(uv);
+    vec2 uvY = dFdy(uv);
     vec3 across = cross(dy, normal);
     vec3 along = cross(normal, dx);
     vec3 tangent = across * uvX.x + along * uvY.x;
     vec3 bitangent = across * uvX.y + along * uvY.y;
     float size = max(dot(tangent, tangent), dot(bitangent, bitangent));
     float side = (gl_FrontFacing ? 1.0 : -1.0) * (size == 0.0 ? 0.0 : inversesqrt(size));
-    vec3 relief = texture(uNormalMap, vUv).xyz * 2.0 - 1.0;
-    relief.xy *= uDetail.x;
     return normalize((tangent * relief.x - bitangent * relief.y) * side + normal * relief.z);
+#endif
 }
 #endif
 
@@ -896,7 +970,7 @@ void main() {
     brio_color = base;
 #endif
 #ifdef USE_MAP
-    base *= straightMap(texture(uMap, vUv));
+    base *= straightMap(texture(uMap, MAP_UV(1)));
 #endif
 #ifdef FLAT_SHADED
     vec3 normal = normalize(cross(dFdx(vWorldPosition), dFdy(vWorldPosition)));
@@ -916,11 +990,11 @@ void main() {
     // The shadow map is read along the normal of the mesh: relief has no place in it
     vec3 meshNormal = normal;
     normal = reliefNormal(normal);
-    vec4 surfaceTexel = texture(uSurfaceMap, vUv);
+    vec4 surfaceTexel = texture(uSurfaceMap, MAP_UV(4));
     surfaceRoughness *= surfaceTexel.g;
     surfaceMetalness *= surfaceTexel.b;
-    occlusion = 1.0 + uDetail.y * (texture(uOcclusionMap, vUv).r - 1.0);
-    emissive *= texture(uEmissiveMap, vUv).rgb;
+    occlusion = 1.0 + uDetail.y * (texture(uOcclusionMap, MAP_UV(8)).r - 1.0);
+    emissive *= texture(uEmissiveMap, MAP_UV(16)).rgb;
 #endif
 #ifdef USE_SURFACE_HOOK
     BrioSurface hookSurface = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, vWorldPosition, vUv);
@@ -1048,7 +1122,9 @@ void main() {
     // Without alpha, the blend adds the color to what is there
     fragColor = vec4(outColor * base.a, base.a * (1.0 - vAdditive));
 #else
-    fragColor = vec4(outColor * base.a, base.a);
+    // What does not blend covers the pixel, whatever its alpha: else the page, or the last frame, would show through
+    float cover = (uFlags & ${FLAG_SOLID}) != 0 ? 1.0 : base.a;
+    fragColor = vec4(outColor * cover, cover);
 #endif
 }`;
 
@@ -1066,6 +1142,7 @@ const MUTABLE_ATTRIBUTES: Readonly<Record<number, BrioMeshAttribute | undefined>
     [ATTR_NORMAL]: "normals",
     [ATTR_UV]: "uvs",
     [ATTR_COLOR]: "colors",
+    [ATTR_TANGENT]: "tangents",
 };
 
 /** GPU copies of a `BrioEnvironment`: its light texture and its panorama. */
@@ -1113,6 +1190,9 @@ interface ProgramInfo {
     uEmissive: WebGLUniformLocation | null;
     uRoughnessMetalness: WebGLUniformLocation | null;
     uDetail: WebGLUniformLocation | null;
+    uFlags: WebGLUniformLocation | null;
+    /** Last `uFlags`. */
+    flags: number;
     uLightSet: WebGLUniformLocation | null;
     uShadowMap: WebGLUniformLocation | null;
     /** Matrix of the shadow map, of the programs with `FEATURE_CAST`. */
@@ -1453,6 +1533,7 @@ export class WebGL2Backend implements RenderBackend {
     readonly #passUploaded = new Float32Array(PASS_FLOATS);
     /** `BrioShader.version` each custom shader's cached programs were built from. */
     readonly #changedRange = { start: 0, end: 0 };
+    readonly #uvUpdates = new UVUpdates();
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
@@ -3220,6 +3301,11 @@ export class WebGL2Backend implements RenderBackend {
 
         // Before the color map: a texture uploaded here goes through its unit
         if ((features & FEATURE_DETAIL_MAPS) !== 0) this.#useDetailMaps(gl, info, material);
+        const flags = surfaceFlags(material, item.blended);
+        if (info.flags !== flags) {
+            info.flags = flags;
+            gl.uniform1i(info.uFlags, flags);
+        }
         const map = (item.features & FEATURE_MAP) !== 0 && material.texture;
         const handle = map ? this.#textureFor(map) : undefined;
         if (handle) this.#bindTexture(gl, 0, handle);
@@ -3469,6 +3555,14 @@ export class WebGL2Backend implements RenderBackend {
         }
         const range = this.#changedRange;
         for (const { location, size, buffer } of geometry.layout) {
+            if (location === ATTR_UV && mesh.uvs2) {
+                const updates = this.#uvUpdates;
+                if (!updates.read(mesh, geometry.version, range)) continue;
+                const { start, end } = range;
+                gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+                gl.bufferSubData(gl.ARRAY_BUFFER, start * 16, updates.data, 0, (end - start) * 4);
+                continue;
+            }
             const attribute = MUTABLE_ATTRIBUTES[location];
             if (!attribute || !mesh.changedSince(attribute, geometry.version, range)) continue;
             const data = mesh[attribute];
@@ -3507,7 +3601,12 @@ export class WebGL2Backend implements RenderBackend {
         };
         upload(ATTR_POSITION, mesh.positions, 3);
         upload(ATTR_NORMAL, mesh.normals, 3);
-        upload(ATTR_UV, mesh.uvs, 2);
+        if (mesh.uvs2) {
+            const pairs = new Float32Array(vertexCount * 4);
+            packUVs(mesh, 0, vertexCount, pairs);
+            upload(ATTR_UV, pairs, 4);
+        } else upload(ATTR_UV, mesh.uvs, 2);
+        if (mesh.tangents) upload(ATTR_TANGENT, mesh.tangents, 4);
         if (mesh.colors) upload(ATTR_COLOR, mesh.colors, 4);
         if (mesh.joints && mesh.weights) {
             upload(ATTR_JOINTS, mesh.joints, 4, gl.UNSIGNED_SHORT);
@@ -3771,6 +3870,7 @@ export class WebGL2Backend implements RenderBackend {
             uEmissive: gl.getUniformLocation(program, "uEmissive"),
             uRoughnessMetalness: gl.getUniformLocation(program, "uRoughnessMetalness"),
             uDetail: gl.getUniformLocation(program, "uDetail"),
+            uFlags: gl.getUniformLocation(program, "uFlags"),
             uLightSet: gl.getUniformLocation(program, "uLightSet"),
             uShadowMap: gl.getUniformLocation(program, "uShadowMap"),
             uLightViewProj: gl.getUniformLocation(program, "uLightViewProj"),
@@ -3791,6 +3891,7 @@ export class WebGL2Backend implements RenderBackend {
             lightsHigh: 0,
             roughness: Number.NaN,
             metalness: Number.NaN,
+            flags: 0,
             normalScale: Number.NaN,
             occlusionStrength: Number.NaN,
             shadowVersion: -1,
@@ -4060,6 +4161,11 @@ export class WebGL2Backend implements RenderBackend {
             if (info.alphaCutoff !== material.alphaCutoff) {
                 gl.uniform1f(info.uAlphaCutoff, material.alphaCutoff);
                 info.alphaCutoff = material.alphaCutoff;
+            }
+            const flags = surfaceFlags(material, false);
+            if (info.flags !== flags) {
+                info.flags = flags;
+                gl.uniform1i(info.uFlags, flags);
             }
             const map = (castFeatures & FEATURE_MAP) !== 0 && material.texture;
             const handle = map ? this.#textureFor(map) : undefined;

@@ -19,7 +19,7 @@ export interface BrioMorphTarget {
 }
 
 /** Data of a `BrioMesh` that can change after it was drawn (see `markAttributeDirty()`). */
-export type BrioMeshAttribute = "positions" | "normals" | "uvs" | "colors";
+export type BrioMeshAttribute = "positions" | "normals" | "uvs" | "uvs2" | "tangents" | "colors";
 
 /** Changes a mesh remembers: a GPU copy that missed more of them is written again in full. */
 const REMEMBERED_CHANGES = 8;
@@ -55,6 +55,8 @@ export class BrioMesh {
     /** Skinned meshes only: the weight of each of the four joints; the weights of a vertex add up to `1`. */
     public readonly weights: Float32Array | undefined;
     #colors: Float32Array | undefined;
+    #uvs2: Float32Array | undefined;
+    #tangents: Float32Array | undefined;
     #version: number = 0;
     #layoutVersion: number = 0;
     /** The last calls of `markAttributeDirty()`: what changed in each, and its version, first vertex and end. */
@@ -156,6 +158,68 @@ export class BrioMesh {
         return this;
     }
 
+    /**
+     * Second texture coordinates (`u, v` per vertex), or `undefined`: a layout without overlaps for baked light or occlusion,
+     * beside `uvs`, which may repeat. The maps in `material.uvs2Maps` read them, and a `BrioShader` as `UV2`. Set them with
+     * `setUVs2()`; after changing values in place, call `markAttributeDirty("uvs2")`.
+     */
+    public get uvs2(): Float32Array | undefined {
+        return this.#uvs2;
+    }
+
+    /**
+     * Gives the mesh its second texture coordinates.
+     *
+     * @param uvs2 Two values per vertex in an array that the mesh keeps; `undefined` removes them
+     * @returns This mesh
+     * @throws {RangeError} When there are not two values per vertex
+     * @example
+     * ```ts
+     * room.setUVs2(unwrapped);
+     * walls.occlusionMap = bakedOcclusion;
+     * walls.uvs2Maps = ["occlusionMap"];
+     * ```
+     */
+    public setUVs2(uvs2: Float32Array | undefined): this {
+        this.#checkSize("texture coordinates", uvs2, 2);
+        const had = this.#uvs2 !== undefined;
+        this.#uvs2 = uvs2;
+        if (had !== (uvs2 !== undefined)) this.#layoutVersion++;
+        return this.markAttributeDirty("uvs2");
+    }
+
+    /**
+     * Direction in which `u` grows on the surface at each vertex, or `undefined`: x, y, z, and `1` or `-1` for the side of the
+     * third axis, as in glTF. With them a `normalMap` uses the frame it was baked in; without them the frame comes from the
+     * pixels, which shows the triangles of smooth, coarse meshes. Set them with `setTangents()` or `computeTangents()`; after
+     * changing values in place, call `markAttributeDirty("tangents")`.
+     */
+    public get tangents(): Float32Array | undefined {
+        return this.#tangents;
+    }
+
+    /**
+     * Gives the mesh its tangents, such as those of the program that baked its normal map.
+     *
+     * @param tangents Four values per vertex in an array that the mesh keeps; `undefined` removes them
+     * @returns This mesh
+     * @throws {RangeError} When there are not four values per vertex
+     */
+    public setTangents(tangents: Float32Array | undefined): this {
+        this.#checkSize("tangents", tangents, 4);
+        const had = this.#tangents !== undefined;
+        this.#tangents = tangents;
+        if (had !== (tangents !== undefined)) this.#layoutVersion++;
+        return this.markAttributeDirty("tangents");
+    }
+
+    #checkSize(what: string, data: Float32Array | undefined, size: number): void {
+        if (!data || data.length === this.vertexCount * size) return;
+        throw new RangeError(
+            `BrioMesh '${this.#name}': ${this.vertexCount} vertices need ${this.vertexCount * size} values of ${what}, got ${data.length}.`,
+        );
+    }
+
     /** Other shapes of this mesh that its objects can mix (`object.setMorph()`), empty for most meshes. */
     public get morphTargets(): readonly BrioMorphTarget[] {
         return this.#morphTargets;
@@ -220,15 +284,15 @@ export class BrioMesh {
     }
 
     /**
-     * Counts the changes of the vertices: `markAttributeDirty()` and `setColors()` add one. Whoever holds a copy of the mesh
-     * compares it.
+     * Counts the changes of the vertices: `markAttributeDirty()`, `setColors()`, `setUVs2()` and `setTangents()` add one.
+     * Whoever holds a copy of the mesh compares it.
      */
     public get version(): number {
         return this.#version;
     }
 
     /**
-     * Counts the changes of the set of attributes (colors added or removed), after which buffers are made again.
+     * Counts the changes of the set of attributes (such as colors added or removed), after which buffers are made again.
      *
      * @internal
      */
@@ -237,8 +301,8 @@ export class BrioMesh {
     }
 
     /**
-     * Tells the renderer that values of `positions`, `normals`, `uvs` or `colors` were changed in place, so the next draw
-     * shows them: water, cloth, deformed ground. Only the marked vertices are sent to the GPU. The number of vertices and the
+     * Tells the renderer that values of `positions`, `normals`, or another array of vertices were changed in place, so the next
+     * draw shows them: water, cloth, deformed ground. Only the marked vertices are sent to the GPU. The number of vertices and the
      * triangles cannot change. Colliders made from the mesh keep the shape they had.
      *
      * @param attribute Array that changed
@@ -341,6 +405,92 @@ export class BrioMesh {
             } else n[i + 1] = 1;
         }
         return this.markAttributeDirty("normals");
+    }
+
+    /**
+     * Makes the tangents from the positions, the normals and `uvs`, for a mesh with a `normalMap` that brings none. Vertices
+     * where the texture is mirrored must be split, as modeling programs do: one that both sides share gets the average.
+     *
+     * @returns This mesh
+     * @example
+     * ```ts
+     * const ball = BrioMesh.createSphere("mesh_ball", 1, 16).computeTangents();
+     * ```
+     */
+    public computeTangents(): this {
+        const { positions: p, normals: n, uvs, indices, vertexCount } = this;
+        const out = this.#tangents ?? new Float32Array(vertexCount * 4);
+        out.fill(0);
+        if (uvs.length < vertexCount * 2 || n.length < p.length) return this.setTangents(out);
+        // Where v falls, which is up in the image
+        const up = new Float32Array(vertexCount * 3);
+        for (let i = 0; i + 2 < indices.length; i += 3) {
+            const a = indices[i];
+            const b = indices[i + 1];
+            const c = indices[i + 2];
+            const u1 = uvs[b * 2] - uvs[a * 2];
+            const v1 = uvs[b * 2 + 1] - uvs[a * 2 + 1];
+            const u2 = uvs[c * 2] - uvs[a * 2];
+            const v2 = uvs[c * 2 + 1] - uvs[a * 2 + 1];
+            // Only its sign: divided by the area in the texture, a small patch of it would outweigh its neighbors
+            const side = Math.sign(u1 * v2 - u2 * v1);
+            if (side === 0) continue;
+            for (let axis = 0; axis < 3; axis++) {
+                const e1 = (p[b * 3 + axis] - p[a * 3 + axis]) * side;
+                const e2 = (p[c * 3 + axis] - p[a * 3 + axis]) * side;
+                const along = e1 * v2 - e2 * v1;
+                const rise = e1 * u2 - e2 * u1;
+                out[a * 4 + axis] += along;
+                out[b * 4 + axis] += along;
+                out[c * 4 + axis] += along;
+                up[a * 3 + axis] += rise;
+                up[b * 3 + axis] += rise;
+                up[c * 3 + axis] += rise;
+            }
+        }
+        for (let v = 0; v < vertexCount; v++) {
+            const t = v * 4;
+            const nx = n[v * 3];
+            const ny = n[v * 3 + 1];
+            const nz = n[v * 3 + 2];
+            const lean = nx * out[t] + ny * out[t + 1] + nz * out[t + 2];
+            let x = out[t] - nx * lean;
+            let y = out[t + 1] - ny * lean;
+            let z = out[t + 2] - nz * lean;
+            let length = Math.hypot(x, y, z);
+            if (length < 1e-12) {
+                // No texture here, or it has one point: any direction along the surface
+                const flat = Math.abs(nx) > 0.9;
+                x = (flat ? 0 : 1) - nx * (flat ? ny : nx);
+                y = (flat ? 1 : 0) - ny * (flat ? ny : nx);
+                z = -nz * (flat ? ny : nx);
+                length = Math.hypot(x, y, z) || 1;
+            }
+            x /= length;
+            y /= length;
+            z /= length;
+            out[t] = x;
+            out[t + 1] = y;
+            out[t + 2] = z;
+            const rise =
+                (ny * z - nz * y) * up[v * 3] +
+                (nz * x - nx * z) * up[v * 3 + 1] +
+                (nx * y - ny * x) * up[v * 3 + 2];
+            out[t + 3] = rise < 0 ? -1 : 1;
+        }
+        return this.setTangents(out);
+    }
+
+    /**
+     * Gives this mesh the optional attributes of another one with the same vertices: `colors`, `uvs2` and `tangents`.
+     *
+     * @internal
+     */
+    public shareAttributes(source: BrioMesh): this {
+        if (this.#colors !== source.colors) this.setColors(source.colors);
+        if (this.#uvs2 !== source.uvs2) this.setUVs2(source.uvs2);
+        if (this.#tangents !== source.tangents) this.setTangents(source.tangents);
+        return this;
     }
 
     /**

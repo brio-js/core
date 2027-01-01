@@ -261,7 +261,7 @@ must, S. Stones: `rendering`, `cameras`, `assets`.
 
 Accept: `renderStats.objectsCulled3D`; off-screen objects produce no draw; test on a scene of 4,000 objects.
 
-#### WP-13 Mesh and texture v2 `[ ]`
+#### WP-13 Mesh and texture v2 `[x]` (R-02 of the current plan)
 
 must, M. Fixes D-08. Stones: `assets`, `rendering`.
 
@@ -310,7 +310,7 @@ must, M. Depends on WP-11. Stones: `objects`, `rendering`, `ecs`, `assets`.
 
 Accept: changing light count compiles nothing; test with 32 lights.
 
-#### WP-17 Standard material `[ ]`
+#### WP-17 Standard material `[x]` (R-03 of the current plan)
 
 must, L. Depends on WP-13, WP-15, WP-16. Stones: `assets`, `rendering`.
 

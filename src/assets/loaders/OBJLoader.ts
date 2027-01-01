@@ -5,19 +5,14 @@ import type { BrioAnimationClip } from "../../animation/BrioAnimationClip";
 import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
 import { BrioMesh } from "../BrioMesh";
 import { BrioConsole } from "../../debugging/BrioConsole";
-import { BrioMaterial } from "../BrioMaterial";
+import { BrioMaterial, type BrioMaterialMap } from "../BrioMaterial";
 import { CSSColor } from "../../tools/base_types";
 import type { Quat, Vec3 } from "../../math/index";
 import { assertByteLimit, fetchLimited, getModelLoaderLimits } from "./limits";
 import { computeOBJFlatNormals, parseOBJGeometry } from "./objGeometry";
 
 /** Properties of a `BrioMaterial` that hold a texture. */
-export type MaterialTextureSlot =
-    | "texture"
-    | "normalMap"
-    | "metallicRoughnessMap"
-    | "occlusionMap"
-    | "emissiveMap";
+export type MaterialTextureSlot = BrioMaterialMap;
 
 /**
  * Options configuring `OBJLoader` operations.

@@ -16,7 +16,10 @@ import {
     FEATURE_SHADOW,
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
+    FEATURE_TANGENTS,
+    FEATURE_UVS2,
     FEATURE_VERTEX_COLORS,
+    FLAG_SOLID,
     FEATURE_VERTEX_LIGHT,
     FEATURE_STANDARD,
     FEATURE_ENVIRONMENT,
@@ -65,8 +68,11 @@ var<private> RESOLUTION: vec2f;
 /**
  * Vertex-stage skinning, shared by the color and depth shaders: averages the matrices of the four joints of the vertex
  * (the twin of `SKINNING_GLSL`). A texture, not a storage buffer: compatibility devices may have none in this stage.
+ *
+ * @param group Bind group of the matrices
+ * @param more Code that turns something else with the rows of the matrix
  */
-function skinning(group: number): string {
+function skinning(group: number, more: string = ""): string {
     return `
 @group(${group}) @binding(0) var bones: texture_2d<f32>;
 fn skinVertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>, joints: vec4u, weights: vec4f, base: f32) {
@@ -85,7 +91,7 @@ fn skinVertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>, join
     let p = vec4f(*position, 1.0);
     let n = *normal;
     *position = vec3f(dot(row0, p), dot(row1, p), dot(row2, p));
-    *normal = vec3f(dot(row0.xyz, n), dot(row1.xyz, n), dot(row2.xyz, n));
+    *normal = vec3f(dot(row0.xyz, n), dot(row1.xyz, n), dot(row2.xyz, n));${more}
 }`;
 }
 
@@ -96,8 +102,19 @@ const MATERIAL = `struct Material {
     surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
     // Indices of the point and spot lights of this draw, -1 after the last one
     lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
+    more: vec4f,      // x: surfaceFlags()
 };
 @group(1) @binding(0) var<uniform> material: Material;`;
+
+/** Where a map is read, by its bit in `surfaceFlags()`. */
+const MAP_UV = `var<private> UV2: vec2f;
+fn mapUv(uv: vec2f, map: u32) -> vec2f {
+#ifdef USE_UVS2
+    return select(uv, UV2, (u32(material.more.x) & map) != 0u);
+#else
+    return uv;
+#endif
+}`;
 
 /** The lights of the pass. */
 const LIGHTS = `struct BrioLights {
@@ -148,12 +165,29 @@ const VARYINGS_IN_MARKER = "//<brio-varyings-in>";
 const VARYINGS_LOCATION = 9;
 const MAX_VARYINGS = 6;
 
+/** Varyings for what some meshes have, at the locations of the particles, which are never lit nor have these. */
+const LAYOUT_VARYINGS = `#ifdef USE_TANGENTS
+    @location(4) tangent: vec4f,
+#endif
+#ifdef USE_UVS2
+    @location(5) uv2: vec2f,
+#endif`;
+
 const VERTEX = `${PASS}
+var<private> TANGENT: vec4f;
 #ifdef USE_SKINNING
-${skinning(2)}
+${skinning(
+    2,
+    `
+#ifdef USE_TANGENTS
+    let t = TANGENT.xyz;
+    TANGENT = vec4f(dot(row0.xyz, t), dot(row1.xyz, t), dot(row2.xyz, t), TANGENT.w);
+#endif`,
+)}
 #endif
 #ifdef USE_VERTEX_HOOK
 var<private> UV: vec2f;
+var<private> UV2: vec2f;
 var<private> WORLD_MATRIX: mat4x4f;
 ${VERTEX_HOOK_MARKER}
 #ifdef VERTEX_PARAMETERS
@@ -203,7 +237,14 @@ fn lightVertex(normal: vec3f, worldPosition: vec3f) -> VertexLight {
 struct VertexIn {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
+#ifdef USE_UVS2
+    @location(2) uvs: vec4f,
+#else
     @location(2) uv: vec2f,
+#endif
+#ifdef USE_TANGENTS
+    @location(15) tangent: vec4f,
+#endif
     @location(3) w0: vec4f, @location(4) w1: vec4f, @location(5) w2: vec4f, @location(6) w3: vec4f,
     @location(7) n0: vec3f, @location(8) n1: vec3f, @location(9) n2: vec3f,
 #ifdef USE_TINT
@@ -221,6 +262,7 @@ struct Varyings {
     @location(0) normal: vec3f,
     @location(1) worldPosition: vec3f,
     @location(2) uv: vec2f,
+${LAYOUT_VARYINGS}
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
@@ -271,11 +313,22 @@ ${VARYINGS_MARKER}
     RESOLUTION = frame.timeParams.zw;
     var position = in.position;
     var normal = in.normal;
+#ifdef USE_UVS2
+    let uv = in.uvs.xy;
+    let uv2 = in.uvs.zw;
+#else
+    let uv = in.uv;
+    let uv2 = in.uv;
+#endif
+#ifdef USE_TANGENTS
+    TANGENT = in.tangent;
+#endif
 #ifdef USE_SKINNING
     skinVertex(&position, &normal, in.joints, in.weights, in.skinBase);
 #endif
 #ifdef USE_VERTEX_HOOK
-    UV = in.uv;
+    UV = uv;
+    UV2 = uv2;
     WORLD_MATRIX = mat4x4f(in.w0, in.w1, in.w2, in.w3);
 #endif
 #ifdef CALL_VERTEX
@@ -285,7 +338,15 @@ ${VARYINGS_MARKER}
     var out: Varyings;
     out.worldPosition = world.xyz;
     out.normal = mat3x3f(in.n0, in.n1, in.n2) * normal;
-    out.uv = in.uv;
+    out.uv = uv;
+#ifdef USE_UVS2
+    out.uv2 = uv2;
+#endif
+#ifdef USE_TANGENTS
+    // A matrix that mirrors turns the third axis of the frame around
+    let turn = mat3x3f(in.w0.xyz, in.w1.xyz, in.w2.xyz);
+    out.tangent = vec4f(turn * TANGENT.xyz, select(TANGENT.w, -TANGENT.w, determinant(turn) < 0.0));
+#endif
 #ifdef USE_TINT
     out.tint = in.tint;
 #endif
@@ -316,8 +377,12 @@ const CAST_FRAGMENT = `${MATERIAL}
 @group(1) @binding(1) var map: texture_2d<f32>;
 @group(1) @binding(2) var mapSampler: sampler;
 #endif
+${MAP_UV}
 struct CastVaryings {
     @location(2) uv: vec2f,
+#ifdef USE_UVS2
+    @location(5) uv2: vec2f,
+#endif
 #ifdef USE_VERTEX_COLORS
     @location(6) color: vec4f,
 #endif
@@ -325,10 +390,14 @@ struct CastVaryings {
 @fragment fn fs(in: CastVaryings) {
     var alpha = material.color.a;
 #ifdef USE_MAP
+#ifdef USE_UVS2
+    UV2 = in.uv2;
+#endif
+    let uv = mapUv(in.uv, 1u);
 #ifdef PREMULTIPLIED_MAP
-    alpha *= textureSample(map, mapSampler, vec2f(in.uv.x, 1.0 - in.uv.y)).a;
+    alpha *= textureSample(map, mapSampler, vec2f(uv.x, 1.0 - uv.y)).a;
 #else
-    alpha *= textureSample(map, mapSampler, in.uv).a;
+    alpha *= textureSample(map, mapSampler, uv).a;
 #endif
 #endif
 #ifdef USE_VERTEX_COLORS
@@ -367,6 +436,7 @@ ${SHADOWS}
 #endif
 #endif
 const PI = 3.141592653589793;
+${MAP_UV}
 struct BrioSurface {
     baseColor: vec3f, opacity: f32, normal: vec3f, emissive: vec3f,
     roughness: f32, metalness: f32, worldPosition: vec3f, uv: vec2f,
@@ -539,6 +609,7 @@ struct FragmentIn {
     @location(0) normal: vec3f,
     @location(1) worldPosition: vec3f,
     @location(2) uv: vec2f,
+${LAYOUT_VARYINGS}
 #ifdef USE_TINT
     @location(3) tint: vec3f,
 #endif
@@ -556,10 +627,20 @@ ${VARYINGS_MARKER}
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
 fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
+    let uv = mapUv(in.uv, 2u);
+    var relief = textureSample(normalMap, normalSampler, uv).xyz * 2.0 - 1.0;
+    relief = vec3f(relief.xy * material.surface.z, relief.z);
+#ifdef USE_TANGENTS
+    let side = select(-1.0, 1.0, in.frontFacing);
+    var tangent = in.tangent.xyz - normal * dot(normal, in.tangent.xyz);
+    tangent *= inverseSqrt(max(dot(tangent, tangent), 1e-12));
+    let bitangent = cross(normal, tangent) * in.tangent.w;
+    return normalize(tangent * (relief.x * side) + bitangent * relief.y + normal * relief.z);
+#else
     let dx = dpdx(in.worldPosition);
     let dy = -dpdy(in.worldPosition);
-    let uvX = dpdx(in.uv);
-    let uvY = -dpdy(in.uv);
+    let uvX = dpdx(uv);
+    let uvY = -dpdy(uv);
     let across = cross(dy, normal);
     let along = cross(normal, dx);
     let tangent = across * uvX.x + along * uvY.x;
@@ -567,15 +648,19 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     let size = max(dot(tangent, tangent), dot(bitangent, bitangent));
     var side = select(-1.0, 1.0, in.frontFacing);
     if (size == 0.0) { side = 0.0; } else { side *= inverseSqrt(size); }
-    var relief = textureSample(normalMap, normalSampler, in.uv).xyz * 2.0 - 1.0;
-    relief = vec3f(relief.xy * material.surface.z, relief.z);
     return normalize((tangent * relief.x - bitangent * relief.y) * side + normal * relief.z);
+#endif
 }
 #endif
 @fragment fn fs(in: FragmentIn) -> @location(0) vec4f {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
     RESOLUTION = frame.timeParams.zw;
+#ifdef USE_UVS2
+    UV2 = in.uv2;
+#else
+    UV2 = in.uv;
+#endif
     var base = material.color;
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
@@ -594,7 +679,7 @@ ${VARYINGS_IN_MARKER}
 #ifdef USE_SURFACE_HOOK
     MAP_SIZE = vec2f(textureDimensions(map));
 #endif
-    base *= straightMap(textureSample(map, mapSampler, mapAt(in.uv)));
+    base *= straightMap(textureSample(map, mapSampler, mapAt(mapUv(in.uv, 1u))));
 #endif
 #ifdef FLAT_SHADED
     // Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy: the operands swap
@@ -615,11 +700,11 @@ ${VARYINGS_IN_MARKER}
     // The shadow map is read along the normal of the mesh: relief has no place in it
     let meshNormal = normal;
     normal = reliefNormal(in, normal);
-    let surfaceTexel = textureSample(surfaceMap, surfaceSampler, in.uv);
+    let surfaceTexel = textureSample(surfaceMap, surfaceSampler, mapUv(in.uv, 4u));
     surfaceRoughness *= surfaceTexel.g;
     surfaceMetalness *= surfaceTexel.b;
-    occlusion = 1.0 + material.surface.w * (textureSample(occlusionMap, occlusionSampler, in.uv).r - 1.0);
-    emissive *= textureSample(emissiveMap, emissiveSampler, in.uv).rgb;
+    occlusion = 1.0 + material.surface.w * (textureSample(occlusionMap, occlusionSampler, mapUv(in.uv, 8u)).r - 1.0);
+    emissive *= textureSample(emissiveMap, emissiveSampler, mapUv(in.uv, 16u)).rgb;
 #endif
 #ifdef USE_SURFACE_HOOK
     var hook = BrioSurface(base.rgb, base.a, normal, emissive, surfaceRoughness, surfaceMetalness, in.worldPosition, in.uv);
@@ -745,7 +830,9 @@ ${VARYINGS_IN_MARKER}
 #ifdef USE_PARTICLES
     return vec4f(outColor * base.a, base.a * (1.0 - in.additive));
 #else
-    return vec4f(outColor * base.a, base.a);
+    // What does not blend covers the pixel, whatever its alpha: else the page, or the last frame, would show through
+    let cover = select(base.a, 1.0, (u32(material.more.x) & ${FLAG_SOLID}u) != 0u);
+    return vec4f(outColor * cover, cover);
 #endif
 }`;
 
@@ -1156,6 +1243,8 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
     if (features & FEATURE_VERTEX_COLORS) defines.add("USE_VERTEX_COLORS");
+    if (features & FEATURE_UVS2) defines.add("USE_UVS2");
+    if (features & FEATURE_TANGENTS) defines.add("USE_TANGENTS");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
     if (hooks?.vertex) {

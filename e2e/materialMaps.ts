@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect } from "./fixtures";
 
-type Color = [number, number, number];
+type Color = number[];
 
 interface MaterialMapsPage {
     measure(backend: string): Promise<Record<string, [Color, Color]>>;

@@ -64,11 +64,11 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-10 snapshot with name table | Format v3 exists; restore after reload done through the save name table (C-05) | C-05 |
 | WP-11 contract v2 | Open | R-01 |
 | WP-12 culling | Sphere culling done; layer masks open | R-10 |
-| WP-13 mesh and texture v2 | `filter`, `wrap`, vertex colors, mutable meshes, capsule and torus; the rest of the textures, tangents and a second UV set open | R-02 |
+| WP-13 mesh and texture v2 | Done: texture options, vertex colors, mutable meshes, capsule and torus, tangents and a second UV set | R-02 |
 | WP-14 instancing, LOD | Open | R-08, R-09 |
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
-| WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
+| WP-17 standard material | Done: maps, alpha modes, glTF materials, vertex colors, toon and tangents | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Done: fog, image-based lighting and sky | R-05 |
 | WP-20 shadows | Atlas, cascades, spot and point shadows and caching, `vertex()` hooks and cut-out materials in the pass done (R-07); PCSS, optional, not done | R-07 |
@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`tangents` and `uvs2` open)
+#### R-02 Mesh and texture v2 `[x]`
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -314,7 +314,17 @@ Done (2027-01-01): the texture options (`wrapU`, `wrapV`, `minFilter`, `magFilte
 - `fromData()` makes an `ImageBitmap`, like an image from a file, so a texture works in every place that takes one, 2D
   sprites included. Floating-point data waits for a use.
 
-#### R-03 Standard material maps and alpha blending `[~]` (vertex tangents open)
+Done on 2027-01-01, which closes the package: `uvs2`, `tangents`, `computeTangents()`, `material.uvs2Maps`, `TEXCOORD_1` and
+`TANGENT`, read and written. Decisions:
+- A device must have 16 vertex attributes and, in WebGPU, 8 vertex buffers, and 15 and 8 were in use. The second texture
+  coordinates therefore share an attribute with the first, and in WebGPU the joints and weights share a buffer. The tangents
+  took the last attribute: the next one has to be packed with another.
+- The mesh keeps plain arrays, and only the GPU copy is packed (`packUVs()`).
+- A list of maps per material, and not a number per map: most materials have none, and it is one number for the shaders.
+- `computeTangents()` is a short method of our own, which does not split vertices. A normal map baked in another program should
+  come with the tangents of that program (MikkTSpace).
+
+#### R-03 Standard material maps and alpha blending `[x]`
 
 P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 
@@ -326,7 +336,7 @@ P1, L. Depends on R-02. Design: WP-17. Stones: `assets`, `rendering`.
 Port: GGX and normal mapping chunks from three.js, with upstream credits kept (ADR 0007). Accept: goldens with Khronos sample assets, license checked per asset.
 
 Done after v0.6.0: the four maps, `alphaMode`, and the glTF textures and extensions. `COLOR_0`
-and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-02. Decisions:
+and `"toon"` came after v0.7.0, and `TANGENT` after v0.11.0. Decisions:
 - One shader feature stands for the four maps (`FEATURE_DETAIL_MAPS`); a missing one reads a white pixel. A bit per map
   would make sixteen programs of each material program.
 - Normal, metallic-roughness and occlusion maps get a GPU copy without sRGB decoding, kept beside the sRGB one, so one image
@@ -341,6 +351,12 @@ and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-0
   steps travel where `"standard"` has its metalness), and the borders can be smoothed by how fast the normal turns from pixel
   to pixel. A ramp with colors of its own waits for the `light()` hook of R-04.
 - The light of a lamp still fades smoothly with the distance, and shadows keep their soft edge: only the angle has steps.
+- With tangents, both directions of a relief have the same strength, as in glTF. The frame made from the pixels follows the
+  proportions of a texture that is stretched more along one side, so there the two differ a little.
+- A glTF texture that is turned or mirrored by `KHR_texture_transform` drops the tangents of the mesh, which no longer follow
+  it; the frame from the pixels does.
+- What does not blend writes an alpha of 1. Before, the alpha of an opaque texture reached the canvas, and the page or the
+  frame before showed through.
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
@@ -795,7 +811,8 @@ Done after v0.7.0. Decisions:
 - A weight animates as the `x` of a bone that no vertex follows. Fades, layers, masks, blend spaces and checkpoints work
   without a second kind of track.
 - Bounds grow by the longest way that the active targets move a vertex, instead of being measured again.
-- glTF tangent deltas are not read: the engine has no vertex tangents yet (R-02).
+- glTF tangent deltas are not read: the shaders make the tangent of the mesh perpendicular to the normal that the targets give,
+  which is enough for the small moves of a face.
 - The scenes of the browser tests are made in code and compare WebGPU with WebGL2; the Khronos `AnimatedMorphCube` file is not
   in the repository.
 

@@ -8,7 +8,7 @@ import type { BrioSkeleton, BrioSkin } from "../../animation/BrioSkeleton";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import { parseCanvasColor, srgbToLinear } from "../../rendering/color";
 import type { CSSColor } from "../../tools/base_types";
-import type { BrioMaterial } from "../BrioMaterial";
+import type { BrioMaterial, BrioMaterialMap } from "../BrioMaterial";
 import type { BrioMesh, BrioMorphTarget } from "../BrioMesh";
 import type { BrioTexture } from "../BrioTexture";
 import { gltfSamplerOf } from "./gltfSampler";
@@ -119,6 +119,17 @@ function unitNormals(normals: Float32Array): Float32Array {
     return out;
 }
 
+/** `tangents` with directions of length 1 and a side of 1 or -1, as the format asks. */
+function unitTangents(tangents: Float32Array): Float32Array {
+    const out = tangents.slice();
+    for (let i = 0; i < out.length; i += 4) {
+        const length = Math.hypot(out[i], out[i + 1], out[i + 2]);
+        for (let c = 0; c < 3; c++) out[i + c] = length > 0 ? out[i + c] / length : c === 0 ? 1 : 0;
+        out[i + 3] = out[i + 3] < 0 ? -1 : 1;
+    }
+    return out;
+}
+
 /** Linear color factors of a CSS color. */
 function linearColor(color: CSSColor, where: string): number[] {
     const channels = parseCanvasColor(color);
@@ -194,25 +205,44 @@ async function writeMaterials(
         const occlusionMap = material.occlusionMap && (await textureOf(material.occlusionMap));
         const emissiveMap = material.emissiveMap && (await textureOf(material.emissiveMap));
         const isStandard = shading === "standard";
+        const setOf = (map: BrioMaterialMap): Item =>
+            material.uvs2Maps.includes(map) ? { texCoord: 1 } : {};
         const item: Item = {
             name: short(material.name),
             pbrMetallicRoughness: {
                 baseColorFactor: [...linearColor(material.color, where), opacity],
                 metallicFactor: isStandard ? material.metalness : 0,
                 roughnessFactor: isStandard ? material.roughness : 1,
-                ...(texture === undefined ? {} : { baseColorTexture: { index: texture } }),
+                ...(texture === undefined
+                    ? {}
+                    : { baseColorTexture: { index: texture, ...setOf("texture") } }),
                 ...(surfaceMap === undefined
                     ? {}
-                    : { metallicRoughnessTexture: { index: surfaceMap } }),
+                    : {
+                          metallicRoughnessTexture: {
+                              index: surfaceMap,
+                              ...setOf("metallicRoughnessMap"),
+                          },
+                      }),
             },
         };
         if (normalMap !== undefined) {
-            item.normalTexture = { index: normalMap, scale: material.normalScale };
+            item.normalTexture = {
+                index: normalMap,
+                scale: material.normalScale,
+                ...setOf("normalMap"),
+            };
         }
         if (occlusionMap !== undefined) {
-            item.occlusionTexture = { index: occlusionMap, strength: material.occlusionStrength };
+            item.occlusionTexture = {
+                index: occlusionMap,
+                strength: material.occlusionStrength,
+                ...setOf("occlusionMap"),
+            };
         }
-        if (emissiveMap !== undefined) item.emissiveTexture = { index: emissiveMap };
+        if (emissiveMap !== undefined) {
+            item.emissiveTexture = { index: emissiveMap, ...setOf("emissiveMap") };
+        }
         const emissive = linearColor(material.emissive, `the light of material '${material.name}'`);
         if (emissive.some((v) => v > 0)) item.emissiveFactor = emissive;
         if (material.alphaMode === "mask") Object.assign(item, { alphaMode: "MASK", alphaCutoff });
@@ -422,6 +452,9 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
         if (node.skin === undefined || !skinAt.has(node.skin)) continue;
         for (const index of [...node.meshes, ...(node.lod?.meshes ?? [])]) isSkinned.add(index);
     }
+    const readsSecondUVs = new Set(
+        source.materials.filter((m) => m.uvs2Maps.length > 0).map((m) => m.name),
+    );
     const primitiveOf = (index: number): Item | undefined => {
         const mesh = source.meshes[index];
         if (!mesh || mesh.vertexCount === 0 || mesh.triangleCount === 0) return undefined;
@@ -434,6 +467,20 @@ export async function writeGLB(source: GLBSource): Promise<Uint8Array<ArrayBuffe
         }
         if (mesh.uvs.length === mesh.vertexCount * 2 && mesh.uvs.some((v) => v !== 0)) {
             attributes.TEXCOORD_0 = bin.addAccessor(mesh.uvs, "VEC2", ARRAY_BUFFER);
+        }
+        const secondUVs = readsSecondUVs.has(source.meshMaterials[index] ?? "");
+        if (mesh.uvs2 || secondUVs) {
+            // A map that reads coordinates the mesh does not have makes an invalid file: it gets a copy of the first ones,
+            // which is what the engine reads then
+            const uvs2 = mesh.uvs2 ?? mesh.uvs;
+            if (uvs2.length === mesh.vertexCount * 2) {
+                attributes.TEXCOORD_0 ??= bin.addAccessor(mesh.uvs, "VEC2", ARRAY_BUFFER);
+                attributes.TEXCOORD_1 = bin.addAccessor(uvs2, "VEC2", ARRAY_BUFFER);
+            }
+        }
+        if (mesh.tangents && attributes.NORMAL !== undefined) {
+            const tangents = unitTangents(mesh.tangents);
+            attributes.TANGENT = bin.addAccessor(tangents, "VEC4", ARRAY_BUFFER);
         }
         if (mesh.colors) {
             attributes.COLOR_0 = bin.addAccessor(mesh.colors, "VEC4", ARRAY_BUFFER);

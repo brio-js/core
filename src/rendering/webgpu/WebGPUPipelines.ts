@@ -8,6 +8,8 @@ import {
     FEATURE_DETAIL_MAPS,
     FEATURE_KEY_SPAN,
     FEATURE_SKINNED,
+    FEATURE_TANGENTS,
+    FEATURE_UVS2,
     FEATURE_VERTEX_COLORS,
 } from "../gpu/MaterialFeatures";
 import { INSTANCE_FLOATS } from "../gpu/RenderSubmission";
@@ -24,6 +26,7 @@ import {
     type ParameterField,
     type WgslSources,
 } from "./WebGPUShaders";
+import { SKIN_STRIDE } from "./WebGPUResources";
 
 /** The transform of the draw mirrors: its front faces wind clockwise. @internal */
 export const STATE_MIRRORED = 1;
@@ -81,7 +84,20 @@ const VERTEX_LAYOUT: readonly GPUVertexBufferLayout[] = [
     { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: "float32x3" }] },
     { arrayStride: 8, attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }] },
 ];
-/** Vertex buffer slot of the colors of a mesh. @internal */
+/** Both texture coordinates of a mesh that has two (`packUVs()`). */
+const UVS2_LAYOUT: GPUVertexBufferLayout = {
+    arrayStride: 16,
+    attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }],
+};
+/** Vertex buffer slot of the joints and weights of a mesh. @internal */
+export const SKIN_SLOT = 5;
+/** Vertex buffer slot of the tangents of a mesh. @internal */
+export const TANGENT_SLOT = 6;
+const TANGENT_LAYOUT: GPUVertexBufferLayout = {
+    arrayStride: 16,
+    attributes: [{ shaderLocation: 15, offset: 0, format: "float32x4" }],
+};
+/** Vertex buffer slot of the colors of a mesh, the last of the 8 that every device has. @internal */
 export const COLOR_SLOT = 7;
 const COLOR_LAYOUT: GPUVertexBufferLayout = {
     arrayStride: 16,
@@ -108,11 +124,14 @@ const TINT_LAYOUT: GPUVertexBufferLayout = {
     stepMode: "instance",
     attributes: [{ shaderLocation: 10, offset: 0, format: "float32x3" }],
 };
-/** Buffers of a skinned draw after the one of the tints: joint numbers and weights. */
-const SKIN_LAYOUTS: readonly GPUVertexBufferLayout[] = [
-    { arrayStride: 8, attributes: [{ shaderLocation: 11, offset: 0, format: "uint16x4" }] },
-    { arrayStride: 16, attributes: [{ shaderLocation: 12, offset: 0, format: "float32x4" }] },
-];
+/** Joint numbers, then weights, of each vertex: one buffer, because there are more attributes than buffers. */
+const SKIN_LAYOUT: GPUVertexBufferLayout = {
+    arrayStride: SKIN_STRIDE,
+    attributes: [
+        { shaderLocation: 11, offset: 0, format: "uint16x4" },
+        { shaderLocation: 12, offset: 8, format: "float32x4" },
+    ],
+};
 
 /** `layout` with the first joint matrix of the skin after the matrices, for skinned draws. */
 function skinnedInstances(layout: GPUVertexBufferLayout): GPUVertexBufferLayout {
@@ -133,13 +152,16 @@ function buffersOf(features: number): (GPUVertexBufferLayout | null)[] {
         ...VERTEX_LAYOUT,
         skinned ? skinnedInstances(INSTANCE_LAYOUT) : INSTANCE_LAYOUT,
     ];
-    if (features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
-    else if (skinned) buffers.push(null);
-    if (skinned) buffers.push(...SKIN_LAYOUTS);
-    if (features & FEATURE_VERTEX_COLORS) {
-        while (buffers.length < COLOR_SLOT) buffers.push(null);
-        buffers.push(COLOR_LAYOUT);
-    }
+    if (features & FEATURE_UVS2) buffers[2] = UVS2_LAYOUT;
+    const add = (feature: number, slot: number, layout: GPUVertexBufferLayout): void => {
+        if ((features & feature) === 0) return;
+        while (buffers.length < slot) buffers.push(null);
+        buffers.push(layout);
+    };
+    add(FEATURE_TINT, 4, TINT_LAYOUT);
+    add(FEATURE_SKINNED, SKIN_SLOT, SKIN_LAYOUT);
+    add(FEATURE_TANGENTS, TANGENT_SLOT, TANGENT_LAYOUT);
+    add(FEATURE_VERTEX_COLORS, COLOR_SLOT, COLOR_LAYOUT);
     return buffers;
 }
 
@@ -542,7 +564,7 @@ export class WebGPUPipelines {
                               null,
                               skinnedInstances(instances),
                               null,
-                              ...SKIN_LAYOUTS,
+                              SKIN_LAYOUT,
                           ]
                         : [VERTEX_LAYOUT[0], null, null, instances],
                 },

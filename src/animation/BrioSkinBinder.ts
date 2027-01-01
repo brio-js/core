@@ -104,7 +104,7 @@ function withInfluences(
     name: string = mesh.name,
 ): BrioMesh {
     return new BrioMesh(name, mesh.positions, mesh.normals, mesh.uvs, mesh.indices, joints, weights)
-        .setColors(mesh.colors)
+        .shareAttributes(mesh)
         .setMorphTargets(mesh.morphTargets);
 }
 

@@ -136,8 +136,10 @@ let nextShaderId = 1;
  * ```
  *
  * Built-ins available to both hooks: `TIME` (`game.time` in seconds), `CAMERA_POSITION` and `RESOLUTION` (size in
- * pixels of the picture that the camera draws: its viewport at its render scale). The vertex hook also has `UV`, the
- * texture coordinates of the mesh, and `WORLD_MATRIX`, from the space of the mesh to the world. The fragment hook can read the texture of the material with a filter of its own:
+ * pixels of the picture that the camera draws: its viewport at its render scale). Both also have `UV2`, the
+ * second texture coordinates of the mesh, or the first ones without them. The vertex hook has `UV`, the texture coordinates of
+ * the mesh, `WORLD_MATRIX`, from the space of the mesh to the world, and `TANGENT`, the tangent of the vertex, which it can
+ * change, or zeros without one. The fragment hook can read the texture of the material with a filter of its own:
  * `COLOR` is the base color without the texture, `MAP_SIZE` the size of the texture in texels, `vec4 sampleMap(vec2 uv)`
  * reads it with the filter of the texture, and `vec4 sampleMapLevel(vec2 uv, float level)` from one mipmap level, also
  * inside a branch. Colors are linear, and a material without a texture reads white.
