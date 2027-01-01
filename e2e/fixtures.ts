@@ -14,16 +14,31 @@ declare global {
         __must: <T>(value: T | null | undefined, what: string) => T;
         /** `window.brioGame`, or throws when the page has not exposed a game. */
         __game: () => BrioGame;
+        /**
+         * Resolves once no scene is loading. A run that loads scenes awaits it after every step, and so does its replay: a
+         * load takes as long as the machine needs, and has to end in the same frame each time. It works without timers,
+         * which a frozen page does not run.
+         */
+        __loads: () => Promise<void>;
     }
 }
 
-/** Init script of every page: the `__must` and `__game` helpers of page functions. */
+/** Init script of every page: the `__must`, `__game` and `__loads` helpers of page functions. */
 function installPageHelpers(): void {
     window.__must = (value, what) => {
         if (value === null || value === undefined) throw new Error(`e2e: ${what} is missing`);
         return value;
     };
     window.__game = () => window.__must(window.brioGame, "window.brioGame");
+    window.__loads = async () => {
+        const { port1, port2 } = new MessageChannel();
+        while (window.__game().scenes.loading.length > 0) {
+            await new Promise<void>((resolve) => {
+                port1.onmessage = () => resolve();
+                port2.postMessage(0);
+            });
+        }
+    };
 }
 
 /** Fixed wall-clock start of frozen runs, so `Date.now()`-derived values never change between runs. */

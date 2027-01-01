@@ -5,8 +5,11 @@ import { expect, hideTexts } from "./fixtures";
 /** Step of every frame of a recorded run. */
 export const STEP = 1 / 60;
 
-/** Page function: feeds frames `from` to `to` of a recording, and draws only the last one. */
-function feed([recording, from, to]: [BrioInputRecording, number, number]): void {
+/**
+ * Page function: feeds frames `from` to `to` of a recording, and draws only the last one. No frame runs while a scene loads:
+ * that takes as long as the machine needs, and has to end in the frame it ended in when the run was recorded.
+ */
+async function feed([recording, from, to]: [BrioInputRecording, number, number]): Promise<void> {
     const game = window.__game();
     if (from === 0) game.input.replay(recording);
     const { renderFrame } = game;
@@ -14,6 +17,7 @@ function feed([recording, from, to]: [BrioInputRecording, number, number]): void
     for (let i = from; i < to; i++) {
         if (i === to - 1) game.renderFrame = renderFrame;
         game.step(recording.deltas[i]);
+        await window.__loads();
     }
 }
 

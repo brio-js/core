@@ -1,5 +1,6 @@
 import type { BrioStorage, BrioObject3D, BrioTextReveal } from "../src/index";
 import type { MarshProbe } from "./action";
+import type { MarketProbe } from "./market";
 import type { IslesProbe } from "./platformer";
 
 /**
@@ -35,6 +36,8 @@ declare global {
         isles?: IslesProbe;
         /** The 2D action example. */
         marsh?: MarshProbe;
+        /** `examples/3d-dense-level`. */
+        market?: MarketProbe;
         /** Runs `n` frames of the heap scenario. */
         __run?: (n: number) => void;
     }

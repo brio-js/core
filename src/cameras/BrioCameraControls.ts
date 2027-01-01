@@ -318,7 +318,7 @@ export class BrioOrbitControls {
  * @example
  * ```ts
  * const look = new BrioFirstPersonControls(camera, game.mouse, { object: player });
- * game.mouse.onClick(() => look.lock());
+ * game.canvas.addEventListener("click", () => look.lock());
  * game.update((updater, dt) => {
  *     const speed = 4 * dt;
  *     if (game.keyboard.isDown("w")) {

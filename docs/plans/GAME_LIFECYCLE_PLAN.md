@@ -1893,6 +1893,8 @@ Done on 2027-01-01, `3d-platformer` (Lamp Isles): seven islands that each ask fo
 
 Done on 2027-01-01, `2d-action` (Ember Marsh): lamps to light with thrown embers, wisps that follow the keeper, two gaps, one-way logs and a 3D crystal between the layers that wakes with the last lamp. `e2e/action.spec.ts` plays it with the keyboard and replays it in the same way; what a replay shares between the examples is in `e2e/replay.ts`. Found on the way and repaired: `game.renderFrame()` on its own did not clear the canvas.
 
+Done on 2027-01-01, `3d-dense-level` (Night Post): a street of three districts of four rooms, each district a scene that loads while the visitor walks through the one before. About 3,000 instances in 40 draws are in view, with up to 37 lights and 32 sounds of which 8 play. `e2e/market.spec.ts` walks the street with a gamepad and replays it. A load takes as long as the machine needs, so a run that loads scenes awaits `__loads()` after each step, and so does its replay (`e2e/replay.ts`); without that a district would open in another frame.
+
 #### X-05 Input injection and replay `[x]`
 
 P1, S. Design: WP-45, injection part. Also a prerequisite of the MCP package.

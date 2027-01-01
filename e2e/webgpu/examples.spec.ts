@@ -13,6 +13,8 @@ interface Example {
     frames: number;
     /** Calls `game.step()` for the frames, drawing only the last one, instead of running the page clock, like the test of the WebGL2 golden. */
     stepped?: boolean;
+    /** Waits for the scenes that the first frames ask for, before the frames. */
+    loads?: boolean;
     /** Hides texts, whose fonts depend on the host. */
     hide: boolean;
     /** WebGL2 golden of the same step. */
@@ -112,6 +114,14 @@ const EXAMPLES: readonly Example[] = [
         webgl2: "../platformer.spec.ts-snapshots/start-chromium-linux.png",
     },
     {
+        name: "market",
+        path: "/examples/3d-dense-level/",
+        frames: 30,
+        loads: true,
+        hide: true,
+        webgl2: "../market.spec.ts-snapshots/market-chromium-linux.png",
+    },
+    {
         name: "action",
         path: "/examples/2d-action/",
         frames: 90,
@@ -151,6 +161,10 @@ for (const example of EXAMPLES) {
         expect(await page.evaluate(() => window.__game().renderBackend?.backendType)).toBe(
             "webgpu",
         );
+        if (example.loads) {
+            await skipFrames(page, 2);
+            await page.evaluate(() => window.__loads());
+        }
         if (example.stepped) {
             await page.evaluate((count) => {
                 const game = window.__game();

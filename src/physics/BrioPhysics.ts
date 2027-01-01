@@ -1080,10 +1080,10 @@ export class BrioPhysics {
      * @returns The closest hit, or `null` when nothing is under the point or there is no 3D camera
      * @example
      * ```ts
-     * game.mouse.onClick(() => {
+     * if (game.mouse.isPressed()) {
      *     const hit = game.pick(game.mouse.position.x, game.mouse.position.y, { triangles: true });
      *     if (hit) select(hit.object);
-     * });
+     * }
      * ```
      */
     public pick(
