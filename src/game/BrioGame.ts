@@ -2863,7 +2863,7 @@ export class BrioGame {
         const transition = this.#scenes.currentTransition;
         if (transition) {
             this.#applyBaseTransform();
-            transition.draw(this.ctx, this.#width, this.#height);
+            transition.draw(this.ctx, this.#width, this.#height, this.#compositor);
         }
 
         if (renderConfig.fpsOverlay.enabled) {

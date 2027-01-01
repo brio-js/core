@@ -65,6 +65,21 @@ export interface AssetsById<T> {
     byId(id: number): T | undefined;
 }
 
+let white: HTMLCanvasElement | undefined;
+
+/** One white pixel, for shaders that are drawn without an image. */
+function whitePixel(): HTMLCanvasElement {
+    if (white) return white;
+    white = document.createElement("canvas");
+    white.width = white.height = 1;
+    const ctx = white.getContext("2d");
+    if (ctx) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, 1, 1);
+    }
+    return white;
+}
+
 const NO_ASSETS: AssetsById<never> = { byId: () => undefined };
 
 /** View-projection held by the reused pass descriptor between frames, so it keeps no camera alive. */
@@ -489,6 +504,8 @@ export class BrioCompositor {
     /** Whether `#passParameters()` has reported a backend without skies. */
     #warnedSky = false;
     #warnedTarget: boolean = false;
+    /** Whether `drawCover()` has reported a shader that it could not use. */
+    #warnedCover: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
     #hasLayerLimits: boolean = false;
@@ -583,6 +600,24 @@ export class BrioCompositor {
     readonly #effectMatrix = new Affine2D();
     readonly #queueSprite = (draw: Readonly<SpriteDraw>): boolean =>
         this.#backend2D?.drawSprite?.(draw) ?? false;
+    /** Sprite record of `drawCover()`. */
+    readonly #coverDraw: SpriteDraw = {
+        image: undefined,
+        x: 0,
+        y: 0,
+        ux: 0,
+        uy: 0,
+        vx: 0,
+        vy: 0,
+        sx: 0,
+        sy: 0,
+        sw: 0,
+        sh: 0,
+        opacity: 1,
+        version: 0,
+        smooth: true,
+        needsShader: true,
+    };
     /** Sprite record handed to `drawSprite()`, reused for every sprite. */
     readonly #spriteDraw: SpriteDraw = {
         image: undefined,
@@ -794,6 +829,65 @@ export class BrioCompositor {
             }
             sources[s].world.clearAllDirty();
         }
+    }
+
+    /**
+     * Covers the finished frame with an image drawn by the shader of `material`, for scene transitions.
+     *
+     * @internal
+     * @param image Name of a sprite, or `undefined` for a white image
+     * @returns `false` when there is no GPU 2D renderer, or the shader or the image is not ready; nothing is then drawn
+     */
+    public drawCover(
+        width: number,
+        height: number,
+        material: BrioMaterial,
+        image: string | undefined,
+    ): boolean {
+        const backend = this.#backend2D;
+        if (!backend?.drawSprite || !backend.beginSprites) return this.#refuseCover(material);
+        const draw = this.#coverDraw;
+        const ratio = this.#pixelRatio;
+        draw.ux = width * ratio;
+        draw.vy = height * ratio;
+        draw.material = material;
+        draw.sx = draw.sy = draw.sw = draw.sh = 0;
+        if (image === undefined) draw.image = whitePixel();
+        else {
+            const id = BrioAssetIdTable.shared.intern(image);
+            const sprite = this.#sprites.spriteAssets.byId(id);
+            const element = sprite?.element;
+            if (!sprite || !element?.complete || element.naturalWidth === 0) return false;
+            draw.image = element;
+            const part = sprite.sourceRect;
+            if (part) {
+                draw.sx = part.x;
+                draw.sy = part.y;
+                draw.sw = part.width;
+                draw.sh = part.height;
+            }
+        }
+        if (!backend.beginSprites(0, 0, draw.ux, draw.vy, true, this.time)) return false;
+        backend.setSpriteLights?.(undefined);
+        backend.setSpriteView?.(this.#lightMatrix.set(ratio, 0, 0, ratio, 0, 0));
+        const drawn = backend.drawSprite(draw);
+        backend.endSprites?.();
+        if (!drawn) return this.#refuseCover(material);
+        this.#gpuFrame = backend;
+        this.#present();
+        return true;
+    }
+
+    /** Reports, once, a cover that fades because its shader cannot run. */
+    #refuseCover(material: BrioMaterial): false {
+        if (!this.#warnedCover) {
+            this.#warnedCover = true;
+            BrioConsole.report(
+                "warn",
+                `BrioCompositor: a scene transition fades, because the shader of material '${material.name}' cannot be drawn: it needs the GPU 2D renderer and a loaded "canvas" shader that compiles.`,
+            );
+        }
+        return false;
     }
 
     #readMemory(): void {

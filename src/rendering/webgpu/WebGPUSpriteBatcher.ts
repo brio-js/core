@@ -397,6 +397,7 @@ export class WebGPUSpriteBatcher {
             this.#lastImage = image;
         }
         const shaded = sprite.material ? this.#pipelineOf(sprite.material) : undefined;
+        if (!shaded && sprite.needsShader === true) return false;
         // Two materials can share a shader, and differ in their parameters
         const material = shaded ? sprite.material : undefined;
         const grid = shaded ? spriteGrid(sprite) : 0;

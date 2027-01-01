@@ -35,6 +35,9 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Touch controls drawn in the game** (U-06): `BrioUIVirtualStick` and `BrioUIVirtualButton`, widgets of a `BrioUICanvas` that drive
   the same `{ device: "virtual", control }` bindings as the HTML ones. `floating: true` brings the stick under the finger. Their
   looks are `virtualStick` and `virtualButton` of the theme.
+- **Scene transitions drawn by a shader** (C-03): `type: "dissolve"` covers the canvas in patches, or in the order of the gray levels of a
+  sprite (`image`), with a soft edge (`softness`). `type` also takes a `BrioMaterial` with a `"canvas"` shader, which reads `uCover` and
+  `uRevealing`. Without the GPU 2D renderer they fade.
 - Example `2d-meadow`: a walk through grass and flowers that bend, with flowers that swing on after a touch.
 
 ### Fixed

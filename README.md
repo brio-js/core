@@ -273,7 +273,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | Area | Status |
 | --- | --- |
 | ECS core, pooling, generational handles, binary snapshots | Stable |
-| Scenes, fixed timestep, seeded randomness | Stable; several scenes at once and transitions between them since v0.7 |
+| Scenes, fixed timestep, seeded randomness | Stable; several scenes at once and transitions between them since v0.7; transitions drawn by a shader (on `develop`) |
 | 2D layers, multi-viewport cameras, sprites, animations, 2D collisions and collision events | Stable |
 | WebGL2 3D renderer and Canvas2D fallback | Stable, with per-object frustum culling and context-loss recovery (tested in browsers); render contract v2 and render targets in v0.4 |
 | Scale | Automatic instancing, `BrioInstancedMesh` with grid culling, and `BrioStaticBatch`, in v0.4; level of detail (`BrioLOD`), cull distances and render layers in v0.5 |

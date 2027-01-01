@@ -69,6 +69,7 @@ Last updated: 2027-01-01 (v0.10.0).
 - Light from the surroundings and a sky, from a panorama or from code (R-05).
 - Sprites that bend, shaders that react to objects, and shader parameters of the whole game (T-05).
 - Shadows that follow the shape a shader gives an object, and the holes of cut-out materials (R-07).
+- Scene transitions drawn by a shader, with a ready-made dissolve that can follow an image (C-03).
 - Touch sticks and buttons drawn in the game, next to the HTML ones (U-06).
 - One quality setting for the whole game, budgets for the size of the bundle, and a guide to an installable game (X-03).
 

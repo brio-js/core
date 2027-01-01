@@ -344,6 +344,7 @@ export class WebGL2SpriteBatcher {
             this.#lastImage = image;
         }
         const program = sprite.material ? this.#programOf(gl, sprite.material) : undefined;
+        if (!program && sprite.needsShader === true) return false;
         // Two materials can share a program, and differ in their parameters
         const material = program ? sprite.material : undefined;
         const grid = program ? spriteGrid(sprite) : 0;

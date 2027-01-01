@@ -612,7 +612,7 @@ game.scenes.push("pause_menu");         // overlay, pauses below; pop() resumes
 
 Accept: an additive level streams in with the first scene still running; progress is monotonic; the test covers cancel, double load and unload during load.
 
-#### WP-32 Transitions `[ ]`
+#### WP-32 Transitions `[x]`
 
 should, S. Depends on WP-31, later WP-42 for shader wipes. Stones: `scenes`, `rendering`.
 

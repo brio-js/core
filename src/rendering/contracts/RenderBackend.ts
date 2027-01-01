@@ -165,6 +165,8 @@ export interface SpriteDraw {
      * `parameters` apply. Plain sprite when omitted, or when the backend cannot use the shader.
      */
     material?: BrioMaterial | undefined;
+    /** Whether `drawSprite()` refuses the sprite, instead of drawing it plain, when the shader of `material` cannot be used. */
+    needsShader?: boolean;
     /** Columns of cells the sprite is drawn with, for a shader that bends it (`1` when omitted). Needs a `material`. */
     columns?: number;
     /** Rows of cells, like `columns`. */

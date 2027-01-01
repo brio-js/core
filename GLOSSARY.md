@@ -41,7 +41,7 @@ A scene opened over the others by `game.scenes.push()`, such as a pause menu. It
 _Avoid_: Modal, Popup Scene
 
 **Scene Transition (`BrioSceneTransition`)**:
-A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`).
+A change of scene hidden by a cover that closes over the canvas and opens again on the new scene (`game.scenes.transition()`): a fade, a wipe, an iris, a dissolve, or one drawn by the game or its shader.
 _Avoid_: Transition (alone, which is a way between animation states), Screen Wipe, Crossfade (the two scenes are never mixed)
 
 **Loading Scene**:

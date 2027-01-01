@@ -77,7 +77,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes are open | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
@@ -1714,10 +1714,14 @@ Done on 2026-12-31: `src/game/BrioSceneManager.ts` and `src/game/BrioSceneLoad.t
 
 P2, S. Depends on C-02, R-06. Design: WP-32. Accept: as in WP-32.
 
-Done on 2026-12-31, without shader wipes: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
+Done on 2026-12-31: `src/game/BrioSceneTransition.ts` and `game.scenes.transition()`. Tests: `tests/game/SceneTransition.test.ts` (time by `game.step`, input held back by option) and `e2e/scene-transition.spec.ts`. Decisions taken while building it:
 
-- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader stay with R-06, as one more `type`.
+- The cover is drawn on the 2D canvas above everything but the FPS overlay, so it works the same on every backend and did not have to wait for R-06. Wipes made with a shader came later, as one more `type` (below).
 - The cover waits for the new scene, so a slow load is never seen half done. With `loading`, that scene opens as an overlay, which stops the old one, and the load is held until the canvas is covered again.
+- Added on 2027-01-01, the covers made by a shader: `type: "dissolve"` (`src/game/dissolveMaterial.ts`), and a `BrioMaterial` as `type`. Tests: `e2e/dissolveScene.ts`, on both GPU backends, and `tests/game/SceneTransition.test.ts`.
+  - They use `"canvas"` shaders on one sprite over the finished frame (`BrioCompositor.drawCover()`), not the `"screen"` domain of WP-32: that one changes the picture of a 3D camera, and a transition also covers 2D games and the `"ui"` layers.
+  - The two scenes are not mixed as in `three: RenderTransitionPass`. The old one is gone before the new one is drawn, which keeps one scene in memory and lets a slow load hide behind the cover.
+  - A shader that cannot run gives a fade, never an uncovered change of scene.
 - The time is that of the game, after its clamp of long frames: a frame that took long does not jump over the transition.
 - Holding input back works on actions (`game.input`). Raw devices and DOM interfaces still answer. A key held through the transition counts as down afterwards, and not as pressed again.
 - Another change of scene ends the transition with `done` as `false`; a new transition goes on from what is covered.
