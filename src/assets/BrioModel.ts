@@ -612,7 +612,7 @@ export class BrioModel {
             if (animator && node.bone !== undefined) animator.bindNode(object, node.bone);
         }
 
-        root.addCollider3D("box", "solid", this.#boundingBox.center, this.#boundingBox.size);
+        root.addCollider3D("box", "solid", this.#boundingBox.min, this.#boundingBox.size);
         return root;
     }
 
@@ -648,7 +648,7 @@ export class BrioModel {
             const targets = this.#meshes.get(part.mesh)?.morphTargets ?? [];
             if (targets.length > 0) part.useMorphs(targets);
         }
-        root.addCollider3D("box", "solid", this.#boundingBox.center, this.#boundingBox.size);
+        root.addCollider3D("box", "solid", this.#boundingBox.min, this.#boundingBox.size);
         return root;
     }
 

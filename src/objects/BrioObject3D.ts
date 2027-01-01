@@ -122,7 +122,7 @@ function pairParts(
  * ```ts
  * const crate = new BrioObject3D("obj_crate", "mesh_box", "mat_wood");
  * crate.transform.position = { x: 0, y: 1, z: -5 };
- * crate.addCollider3D("box", "solid", { x: 0, y: 0, z: 0 }, { x: 2, y: 2, z: 2 });
+ * crate.addCollider3D("box", "solid", { x: -1, y: -1, z: -1 }, { x: 2, y: 2, z: 2 });
  * ```
  */
 export class BrioObject3D implements VisualSlotOwner {
@@ -548,7 +548,7 @@ export class BrioObject3D implements VisualSlotOwner {
      * @example
      * ```ts
      * crate.body = new BrioRigidBody({ gravity: { x: 0, y: -9.8, z: 0 }, restitution: 0.2 });
-     * crate.addCollider3D("box", "solid", { x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 1 });
+     * crate.addCollider3D("box", "solid", { x: -0.5, y: -0.5, z: -0.5 }, { x: 1, y: 1, z: 1 });
      * ```
      */
     public get body(): BrioRigidBody | undefined {
@@ -601,12 +601,14 @@ export class BrioObject3D implements VisualSlotOwner {
      *
      * @param shape 3D collider shape (`"box"`, `"sphere"` or `"capsule"`)
      * @param colliderType Interaction mode (`"solid"` or `"trigger"`)
-     * @param pos Local offset `{ x, y, z }` from `transform.position`
+     * @param pos Smallest corner of the shape's box, relative to `transform.position`: minus half of `size` puts the
+     * collider around the middle of a mesh that is centered on its origin, like the ones of `BrioMesh.createBox()`
      * @param size Extents `{ x, y, z }` (diameter on `x` for `"sphere"`; diameter on `x` and height on `y` for
      * `"capsule"`)
      * @example
      * ```ts
-     * sphereObj.addCollider3D("sphere", "trigger", { x: 0, y: 0, z: 0 }, { x: 4, y: 4, z: 4 });
+     * // A sphere with a diameter of 4 around the position of the object
+     * sphereObj.addCollider3D("sphere", "trigger", { x: -2, y: -2, z: -2 }, { x: 4, y: 4, z: 4 });
      * ```
      */
     public addCollider3D(

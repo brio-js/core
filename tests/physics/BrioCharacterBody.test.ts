@@ -328,6 +328,28 @@ describe("BrioCharacterBody3D (P-03)", () => {
         expect(body.isOnFloor).toBe(true);
     });
 
+    it("walks away from a surface that it was put exactly on", () => {
+        const game = game3D();
+        game.addObject(box3D("obj_floor", -10, -1, -10, 20, 1, 20));
+        for (const shape of ["capsule", "box", "sphere"] as const) {
+            const hero = game.addObject(new BrioObject3D(`obj_${shape}`));
+            hero.addCollider3D(shape, "solid", { x: -0.5, y: 0, z: -0.5 }, { x: 1, y: 1, z: 1 });
+            if (shape === "capsule" && hero.collision) hero.collision.size.y = 2;
+            hero.transform.position = { x: 0, y: 0, z: 0 };
+            const body = new BrioCharacterBody3D(hero, game.physics, { groups: 1 });
+            for (let i = 0; i < 30; i++) {
+                body.velocity.x = 4;
+                body.velocity.y -= 20 * DT;
+                body.moveAndSlide(DT);
+            }
+            // A box may spend one step on getting its gap
+            expect(hero.transform.position.x, shape).toBeGreaterThan(1.9);
+            expect(hero.transform.position.y, shape).toBeCloseTo(0.001, 3);
+            expect(body.isOnFloor, shape).toBe(true);
+            game.removeObject(hero);
+        }
+    });
+
     it("moves a sphere and classifies a ceiling", () => {
         const game = game3D();
         game.addObject(box3D("obj_roof", -10, 3, -10, 20, 1, 20));

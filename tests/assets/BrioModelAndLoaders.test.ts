@@ -397,6 +397,9 @@ describe("3D Model Asset Pipeline (OBJLoader, GLBLoader, GLTFLoader, BrioModel)"
             expect(instantiatedRoot.children[0].mesh).toBe("head");
             expect(instantiatedRoot.collision).toBeDefined();
             expect(instantiatedRoot.collision?.shape).toBe("box");
+            // Placed by its smallest corner, so it covers the model
+            expect(instantiatedRoot.collision?.pos).toEqual(multiMeshModel.boundingBox.min);
+            expect(instantiatedRoot.collision?.size).toEqual(multiMeshModel.boundingBox.size);
         });
     });
 });

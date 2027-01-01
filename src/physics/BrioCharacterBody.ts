@@ -372,6 +372,15 @@ abstract class CharacterCore<T, V> {
                 shift.z = uz * travel;
                 this.applyShift();
             }
+            // A game may put the character exactly on a surface. A cast along it would then meet it again at every slide
+            // and the character would not move, so it gets the gap that a move would have left
+            const gap = hit.t * approach;
+            if (gap < margin * 0.1) {
+                shift.x = n.x * (margin - gap);
+                shift.y = n.y * (margin - gap);
+                shift.z = n.z * (margin - gap);
+                this.applyShift();
+            }
             const kind = this.#classifyHit();
             const remaining = length - travel;
             this.#mx = ux * remaining;
