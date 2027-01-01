@@ -1,3 +1,4 @@
+import type { GLTFSampler } from "./gltfSampler";
 import type { AssetFetch } from "../assetFetch";
 import type { ParsedModelLight } from "./gltfLights";
 import type { BrioAnimationClip } from "../../animation/BrioAnimationClip";
@@ -123,6 +124,8 @@ export interface PendingTexture {
     uri?: string;
     /** Image MIME type (`"image/png"`, `"image/jpeg"`, ...). */
     mimeType: string;
+    /** How the model wants the image to be sampled. */
+    sampler?: GLTFSampler | undefined;
 }
 
 /**

@@ -129,6 +129,15 @@ import { Canvas2DBackend } from "./rendering/Canvas2DBackend";
 import { WebGL2Backend } from "./rendering/WebGL2Backend";
 import { RenderSubmission } from "./rendering/gpu/RenderSubmission";
 import { BrioRenderTarget } from "./rendering/BrioRenderTarget";
+import {
+    BrioBloom,
+    BrioColorGrading,
+    BrioFXAA,
+    BrioDither,
+    BrioPixelate,
+    BrioScreenEffect,
+    BrioVignette,
+} from "./rendering/effects/index";
 export type { WebGL2PresentationTarget } from "./rendering/WebGL2Backend";
 import { BrioConsole as Console } from "./debugging/BrioConsole";
 import { BrioDebugger as Debugger } from "./debugging/BrioDebugger";
@@ -174,6 +183,7 @@ export type { TextureFilter, TextureWrap } from "./assets/BrioTexture";
 export type {
     BrioShaderDomain,
     BrioShaderHooks,
+    BrioShaderInclude,
     BrioShaderOptions,
     BrioShaderVariant,
     BrioShaderCompileResult,
@@ -497,6 +507,8 @@ export type {
     SpriteDraw,
     SpriteImage,
     UpscaleFilter,
+    AntialiasMode,
+    RenderBackendOptions,
     RenderMemory,
 } from "./rendering/contracts/RenderBackend";
 export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
@@ -526,6 +538,17 @@ export type {
 export type { AssetFetch, AssetFiles } from "./assets/assetFetch";
 export type { SubmittedDraw, SubmittedInstances } from "./rendering/gpu/RenderSubmission";
 export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBatch";
+export type {
+    BrioBloomOptions,
+    BrioColorGradingOptions,
+    BrioFXAAOptions,
+    BrioEffect,
+    BrioEffectStage,
+    BrioDitherOptions,
+    BrioPixelateOptions,
+    BrioScreenEffectOptions,
+    BrioVignetteOptions,
+} from "./rendering/effects/index";
 export type {
     BrioRenderTargetOptions,
     RenderTargetColorFormat,
@@ -687,6 +710,13 @@ export {
     WebGL2Backend,
     RenderSubmission,
     BrioRenderTarget,
+    BrioBloom,
+    BrioColorGrading,
+    BrioFXAA,
+    BrioDither,
+    BrioPixelate,
+    BrioScreenEffect,
+    BrioVignette,
     Console as BrioConsole,
     Debugger as BrioDebugger,
     BrioProfiler,
@@ -823,6 +853,13 @@ const Brio = {
     WebGL2Backend,
     RenderSubmission,
     RenderTarget: BrioRenderTarget,
+    Bloom: BrioBloom,
+    ColorGrading: BrioColorGrading,
+    FXAA: BrioFXAA,
+    Dither: BrioDither,
+    Pixelate: BrioPixelate,
+    ScreenEffect: BrioScreenEffect,
+    Vignette: BrioVignette,
     Console,
     Debugger,
     Profiler: BrioProfiler,

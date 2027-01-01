@@ -1,3 +1,4 @@
+import { BrioConsole } from "../debugging/BrioConsole";
 import { BrioLight } from "../objects/BrioLight";
 import { parseCanvasColor, srgbToLinear } from "./color";
 
@@ -12,6 +13,16 @@ export const MAX_PUNCTUAL_LIGHTS = 64;
 
 /** Maximum point and spot lights that light one draw: the strongest of the pass at its place. */
 export const MAX_LIGHTS_PER_DRAW = 8;
+
+/** Maximum shadow maps of a pass: one per cascade of the directional light and per spot light, six per point light. */
+export const MAX_SHADOW_VIEWS = 16;
+/** Maximum cascades of the directional light. */
+export const MAX_SHADOW_CASCADES = 4;
+/**
+ * Numbers per light in `LightingEnvironment.punctualShadows`: its index, how far its shadows reach, resolution, bias,
+ * normal bias, strength, whether it updates by itself, its update requests, and `1` for a spot.
+ */
+export const PUNCTUAL_SHADOW_FLOATS = 9;
 
 /** `punctualColors[i * 4 + 3]` value of a point light. */
 export const PUNCTUAL_POINT = 1;
@@ -43,14 +54,24 @@ export interface LightingEnvironment {
     readonly punctualColors: Float32Array;
     /** Normalized spot direction (`xyz`, where the spot points) and cosine of the outer cone angle. */
     readonly punctualDirections: Float32Array;
-    /** Cosine of the inner cone angle (full intensity inside it) and the distance decay exponent. */
+    /**
+     * Cosine of the inner cone angle (full intensity inside it), the distance decay exponent, and the number of the first
+     * shadow map of the light, from `1` on (`0` without a shadow).
+     */
     readonly punctualCones: Float32Array;
     /** Index (into the directional lights) of the light that casts shadows, or `-1`. */
     shadowLight: number;
     /** Ray direction of the shadow-casting light (not normalized toward the light, unlike `directions`). */
     readonly shadowDirection: Float32Array;
-    /** Shadow settings of that light: size, distance, resolution, bias, normal bias, strength. */
+    /**
+     * Shadow settings of that light: size, distance, resolution, bias, normal bias, strength, cascades, range, whether it
+     * updates by itself, and its update requests.
+     */
     readonly shadowSettings: Float32Array;
+    /** Number of point and spot lights that cast shadows. */
+    punctualShadowCount: number;
+    /** Those lights, `PUNCTUAL_SHADOW_FLOATS` numbers each. */
+    readonly punctualShadows: Float32Array;
     /**
      * Changes whenever the values change (unique across environments), so backends can skip redundant uploads.
      * Replaces the string `key` of BrioJS 0.2, which allocated on every pass.
@@ -85,7 +106,9 @@ export function createLightingEnvironment(): LightingEnvironment {
         punctualCones: new Float32Array(MAX_PUNCTUAL_LIGHTS * 4),
         shadowLight: -1,
         shadowDirection: new Float32Array(3),
-        shadowSettings: new Float32Array(6),
+        shadowSettings: new Float32Array(10),
+        punctualShadowCount: 0,
+        punctualShadows: new Float32Array(MAX_SHADOW_VIEWS * PUNCTUAL_SHADOW_FLOATS),
         version: 0,
         sources: [],
         sourceVersions: [],
@@ -132,7 +155,8 @@ function addScaled(
 /**
  * Reduces `lights` into `out`: enabled lights with a positive intensity only, at most `MAX_DIRECTIONAL_LIGHTS`
  * directional and `MAX_PUNCTUAL_LIGHTS` point and spot lights (extra lights are ignored, in list order). The first
- * directional light with `castShadow` becomes the shadow light. When `lights` holds the same lights with the same
+ * directional light with `castShadow` becomes the shadow light, and point and spot lights get shadow maps in list order
+ * while there are any left (`MAX_SHADOW_VIEWS`). When `lights` holds the same lights with the same
  * versions as the last build, `out` is returned untouched (same `version`).
  *
  * @param lights Lights of the pass
@@ -177,6 +201,7 @@ export function buildLightingEnvironment(
     out.punctualCones.fill(0);
     out.punctualCount = 0;
     out.shadowLight = -1;
+    out.punctualShadowCount = 0;
 
     for (let i = 0; i < lights.length; i++) {
         const light = lights[i];
@@ -213,6 +238,10 @@ export function buildLightingEnvironment(
                     settings[3] = shadow.bias;
                     settings[4] = shadow.normalBias;
                     settings[5] = shadow.strength;
+                    settings[6] = shadow.cascades;
+                    settings[7] = shadow.range;
+                    settings[8] = shadow.autoUpdate ? 1 : 0;
+                    settings[9] = light.shadowRequests;
                 }
                 out.directionalCount++;
                 break;
@@ -241,8 +270,50 @@ export function buildLightingEnvironment(
             }
         }
     }
+    assignPunctualShadows(lights, out);
     out.version = nextEnvironmentVersion++;
     return out;
+}
+
+let warnedShadowViews = false;
+
+/** Gives the point and spot lights of `out` that cast shadows their maps, after those of the directional light. */
+function assignPunctualShadows(lights: readonly BrioLight[], out: LightingEnvironment): void {
+    let views = out.shadowLight < 0 ? 0 : out.shadowSettings[6];
+    let index = 0;
+    for (let i = 0; i < lights.length && index < out.punctualCount; i++) {
+        const light = lights[i];
+        if (!light.enabled || light.intensity <= 0) continue;
+        if (light.type !== "point" && light.type !== "spot") continue;
+        const at = index++;
+        if (!light.castShadow) continue;
+        const spot = light.type === "spot";
+        const needed = spot ? 1 : 6;
+        if (views + needed > MAX_SHADOW_VIEWS) {
+            if (!warnedShadowViews) {
+                warnedShadowViews = true;
+                BrioConsole.report(
+                    "warn",
+                    `BrioLight '${light.name}': a view has at most ${MAX_SHADOW_VIEWS} shadow maps (6 per point light, 1 per spot light and per cascade); the lights after them cast no shadow.`,
+                );
+            }
+            continue;
+        }
+        const shadow = light.shadow;
+        const o = out.punctualShadowCount++ * PUNCTUAL_SHADOW_FLOATS;
+        const values = out.punctualShadows;
+        values[o] = at;
+        values[o + 1] = light.range > 0 ? light.range : shadow.distance;
+        values[o + 2] = shadow.resolution;
+        values[o + 3] = shadow.bias;
+        values[o + 4] = shadow.normalBias;
+        values[o + 5] = shadow.strength;
+        values[o + 6] = shadow.autoUpdate ? 1 : 0;
+        values[o + 7] = light.shadowRequests;
+        values[o + 8] = spot ? 1 : 0;
+        out.punctualCones[at * 4 + 2] = views + 1;
+        views += needed;
+    }
 }
 
 /**

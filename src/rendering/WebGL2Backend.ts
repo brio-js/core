@@ -3,6 +3,7 @@ import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
+import { definesFunction, glslHook } from "../assets/ShaderIncludes";
 import { ViewportRect } from "../core/BrioViewport";
 import type { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
@@ -20,6 +21,7 @@ import {
     type UpscaleFilter,
     type RenderMemory,
     type SpriteImage,
+    type RenderBackendOptions,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -32,7 +34,9 @@ import {
     packLights,
     packPassParameters,
     PASS_ENCODE,
+    PASS_RESOLUTION,
     PASS_FLOATS,
+    PASS_TONE_MAPPING,
     PASS_VIEW_PROJ,
 } from "./gpu/FrameBlocks";
 import {
@@ -53,10 +57,12 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
     FEATURE_TOON,
+    FEATURE_VERTEX_LIGHT,
     secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
 import {
@@ -65,12 +71,16 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
-import { ShadowBox } from "./gpu/ShadowBox";
+import { textureSampling } from "./gpu/TextureSampling";
+import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { GlslCompileError } from "./gpu/ShaderReport";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
+import { SRGB_GLSL, TONE_MAP_GLSL } from "./gpu/ToneMapping";
+import { BrioFXAA } from "./effects/BrioFXAA";
+import { WebGL2Effects } from "./WebGL2Effects";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
 import { WebGL2PlaneRenderer } from "./WebGL2PlaneRenderer";
@@ -83,6 +93,8 @@ import {
     MAX_DIRECTIONAL_LIGHTS,
     MAX_LIGHTS_PER_DRAW,
     MAX_PUNCTUAL_LIGHTS,
+    MAX_SHADOW_CASCADES,
+    MAX_SHADOW_VIEWS,
 } from "./lighting";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -91,6 +103,11 @@ type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 const LIGHTS_BINDING = 0;
 /** Uniform buffer binding point of the `BrioPass` block (camera position, fog, tone mapping, exposure). */
 const PASS_BINDING = 1;
+/** WebGL names of the wrap modes. */
+const GL_WRAPS = { repeat: "REPEAT", mirror: "MIRRORED_REPEAT", clamp: "CLAMP_TO_EDGE" } as const;
+
+/** Uniform buffer binding point of the `BrioShadows` block. */
+const SHADOWS_BINDING = 2;
 /** Capabilities before `init()` reads the device limits (WebGL2 guarantees 4 color attachments). */
 const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     gpu: true,
@@ -104,6 +121,7 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     floatRenderTargets: false,
     sprites2D: true,
     renderScale: true,
+    effects: true,
 });
 
 /** Clear value of the extra color attachments of a render target. */
@@ -188,13 +206,20 @@ export function buildShaderSources(
     if (features & FEATURE_ALPHA_TEST) defines.push("#define USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.push("#define STANDARD_SHADING");
     if (features & FEATURE_TOON) defines.push("#define TOON_SHADING");
+    if (features & FEATURE_VERTEX_LIGHT) defines.push("#define VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
+    if (features & FEATURE_SHADOW_ATLAS) defines.push("#define SHADOW_ATLAS");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
+    if (features & FEATURE_VERTEX_LIGHT) {
+        vertexDefines.push("#define VERTEX_LIGHT");
+        if (features & FEATURE_SHADOW) vertexDefines.push("#define USE_SHADOW");
+        if (features & FEATURE_SHADOW_ATLAS) vertexDefines.push("#define SHADOW_ATLAS");
+    }
     if (features & FEATURE_PARTICLES) {
         vertexDefines.push("#define USE_PARTICLES");
         defines.push("#define USE_PARTICLES");
@@ -210,15 +235,18 @@ export function buildShaderSources(
     }
     if (hooks?.vertex) {
         vertexDefines.push("#define USE_VERTEX_HOOK");
-        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => `#line 1 1\n${hooks.vertex}\n#line 0 0`);
+        const clips = definesFunction(hooks.vertex, "clip");
+        if (clips) vertexDefines.push("#define CALL_CLIP");
+        // With neither of them, the compiler says what is missing
+        if (!clips || definesFunction(hooks.vertex, "vertex")) {
+            vertexDefines.push("#define CALL_VERTEX");
+        }
+        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => glslHook(hooks.vertex));
     }
     if (hooks?.fragment) {
         defines.push("#define USE_SURFACE_HOOK");
         // Source string 1 holds the hook, so driver errors report lines of the user's code
-        fragment = fragment.replace(
-            SURFACE_HOOK_MARKER,
-            () => `#line 1 1\n${hooks.fragment}\n#line 0 0`,
-        );
+        fragment = fragment.replace(SURFACE_HOOK_MARKER, () => glslHook(hooks.fragment));
     }
     return {
         vertex: `#version 300 es\n${vertexDefines.join("\n")}\n${vertex}`,
@@ -336,6 +364,53 @@ void main() {
 }`,
 };
 
+/** The lights of the pass, and which of them reach the draw. Read by the stage that computes the light. */
+const LIGHTS_GLSL = `layout(std140) uniform BrioLights {
+    vec4 uAmbient;
+    vec4 uSkyColor;
+    vec4 uGroundColor;
+    vec4 uLightCount;
+    vec4 uDirLightDirection[${MAX_DIRECTIONAL_LIGHTS}];
+    vec4 uDirLightColor[${MAX_DIRECTIONAL_LIGHTS}];
+    vec4 uPunctualPosition[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualColor[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualDirection[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualCone[${MAX_PUNCTUAL_LIGHTS}];
+};
+// Indices of the point and spot lights of this draw, -1 after the last one
+uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];`;
+
+/** The shadow maps of a pass that has more than one (`ShadowAtlas.block`). */
+const SHADOWS_GLSL = `layout(std140) uniform BrioShadows {
+    // Index of the directional light that casts shadows, its cascades, size of a texel
+    vec4 uShadowInfo;
+    // From the world to the texture
+    mat4 uShadowViews[${MAX_SHADOW_VIEWS}];
+    // First and last place that a view may read
+    vec4 uShadowRects[${MAX_SHADOW_VIEWS}];
+    // Bias, normal bias, strength, and what the normal bias grows by with the distance to the light
+    vec4 uShadowOffsets[${MAX_SHADOW_VIEWS}];
+};`;
+
+/** Light that arrives from a point or spot light. */
+const ATTENUATION_GLSL = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
+float punctualAttenuation(int i, float dist, vec3 toLight) {
+    float range = uPunctualPosition[i].w;
+    float attenuation = 1.0 / max(pow(dist, uPunctualCone[i].y), 1e-4);
+    if (range > 0.0) {
+        float ratio = dist / range;
+        float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+        attenuation *= window * window;
+    }
+    if (uPunctualColor[i].w > 1.5) {
+        float cosAngle = dot(-toLight, uPunctualDirection[i].xyz);
+        float cosOuter = uPunctualDirection[i].w;
+        float t = clamp((cosAngle - cosOuter) / max(uPunctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
+        attenuation *= t * t;
+    }
+    return attenuation;
+}`;
+
 /** Line replaced by the `BrioShader` vertex hook. */
 const VERTEX_HOOK_MARKER = "// <brio-vertex-hook>";
 /** Line replaced by the `BrioShader` fragment (surface) hook. */
@@ -381,7 +456,49 @@ ${SKINNING_GLSL}
 #ifdef USE_VERTEX_HOOK
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
+#define RESOLUTION uTimeParams.zw
+#define UV aUv
+#define varying out
 ${VERTEX_HOOK_MARKER}
+#endif
+#ifdef VERTEX_LIGHT
+// The light of the vertex, and apart from it that of the light with a shadow, which each pixel may cut off
+out vec3 vLight;
+out vec3 vShadowedLight;
+#ifdef SHADOW_ATLAS
+${SHADOWS_GLSL}
+#elif defined(USE_SHADOW)
+uniform vec4 uShadowParams;
+#endif
+${LIGHTS_GLSL}
+${ATTENUATION_GLSL}
+void lightVertex(vec3 normal) {
+#ifdef SHADOW_ATLAS
+    int shadowLight = int(uShadowInfo.x);
+#elif defined(USE_SHADOW)
+    int shadowLight = int(uShadowParams.w);
+#else
+    int shadowLight = -1;
+#endif
+    int directionalCount = int(uLightCount.x);
+    int punctualCount = int(uLightCount.y);
+    vLight = vec3(0.0);
+    vShadowedLight = vec3(0.0);
+    for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
+        if (i >= directionalCount) break;
+        vec3 light = uDirLightColor[i].rgb * max(dot(normal, uDirLightDirection[i].xyz), 0.0);
+        if (i == shadowLight) vShadowedLight = light;
+        else vLight += light;
+    }
+    for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        int i = int(uLightSet[k >> 2][k & 3]);
+        if (i < 0 || i >= punctualCount) break;
+        vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
+        float dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        vLight += uPunctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+    }
+}
 #endif
 #ifdef USE_PARTICLES
 // The columns of aWorld hold a particle and not a matrix (SubmittedInstances.particles)
@@ -419,7 +536,7 @@ void main() {
 #ifdef USE_SKINNING
     skinVertex(position, normal);
 #endif
-#ifdef USE_VERTEX_HOOK
+#ifdef CALL_VERTEX
     vertex(position, normal);
 #endif
     vec4 worldPosition = uWorld * vec4(position, 1.0);
@@ -432,7 +549,14 @@ void main() {
 #ifdef USE_INSTANCING
     vInstanceColor = aInstanceColor;
 #endif
-    gl_Position = uViewProj * worldPosition;
+#ifdef VERTEX_LIGHT
+    lightVertex(normalize(vNormal));
+#endif
+    vec4 clipPosition = uViewProj * worldPosition;
+#ifdef CALL_CLIP
+    clip(clipPosition);
+#endif
+    gl_Position = clipPosition;
 }
 #endif`;
 
@@ -451,6 +575,10 @@ in float vAdditive;
 #ifdef USE_VERTEX_COLORS
 in vec4 vColor;
 #endif
+#ifdef VERTEX_LIGHT
+in vec3 vLight;
+in vec3 vShadowedLight;
+#endif
 uniform vec4 uColor;
 uniform sampler2D uMap;
 uniform float uAlphaCutoff;
@@ -466,10 +594,14 @@ uniform vec2 uDetail;
 #endif
 #ifdef USE_SHADOW
 uniform highp sampler2DShadow uShadowMap;
+#ifdef SHADOW_ATLAS
+${SHADOWS_GLSL}
+#else
 uniform mat4 uShadowMatrix;
 // x: depth bias, y: normal bias (world units), z: texel size, w: index of the shadow-casting directional light
 uniform vec4 uShadowParams;
 uniform float uShadowStrength;
+#endif
 #endif
 layout(std140) uniform BrioPass {
     vec4 uCameraPosition;
@@ -479,28 +611,40 @@ layout(std140) uniform BrioPass {
     mat4 uViewProj;
 };
 #ifdef USE_LIGHTING
-layout(std140) uniform BrioLights {
-    vec4 uAmbient;
-    vec4 uSkyColor;
-    vec4 uGroundColor;
-    vec4 uLightCount;
-    vec4 uDirLightDirection[${MAX_DIRECTIONAL_LIGHTS}];
-    vec4 uDirLightColor[${MAX_DIRECTIONAL_LIGHTS}];
-    vec4 uPunctualPosition[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualColor[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualDirection[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualCone[${MAX_PUNCTUAL_LIGHTS}];
-};
-// Indices of the point and spot lights of this draw, -1 after the last one
-uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];
+${LIGHTS_GLSL}
 #endif
 out vec4 fragColor;
 
 const float PI = 3.141592653589793;
-#define TIME uTimeParams.x
-#define CAMERA_POSITION uCameraPosition.xyz
+
+#ifdef USE_MAP
+// The color map, in linear light and not multiplied by alpha
+vec4 straightMap(vec4 texel) {
+#ifdef PREMULTIPLIED_MAP
+    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
+    texel.rgb /= max(texel.a, 1e-4);
+#endif
+    // SRGB8_ALPHA8 storage: the sampler already returns linear values
+    return texel;
+}
+#endif
 
 #ifdef USE_SURFACE_HOOK
+#define TIME uTimeParams.x
+#define CAMERA_POSITION uCameraPosition.xyz
+#define RESOLUTION uTimeParams.zw
+#define COLOR brio_color
+#define varying in
+vec4 brio_color;
+#ifdef USE_MAP
+#define MAP_SIZE vec2(textureSize(uMap, 0))
+vec4 sampleMap(vec2 uv) { return straightMap(texture(uMap, uv)); }
+vec4 sampleMapLevel(vec2 uv, float level) { return straightMap(textureLod(uMap, uv, level)); }
+#else
+#define MAP_SIZE vec2(1.0)
+vec4 sampleMap(vec2 uv) { return vec4(1.0); }
+vec4 sampleMapLevel(vec2 uv, float level) { return vec4(1.0); }
+#endif
 struct BrioSurface {
     vec3 baseColor;
     float opacity;
@@ -514,29 +658,10 @@ struct BrioSurface {
 ${SURFACE_HOOK_MARKER}
 #endif
 
-vec3 linearToSrgb(vec3 c) {
-    return mix(pow(c, vec3(0.41666)) * 1.055 - vec3(0.055), c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
-}
+${SRGB_GLSL}
 
 #ifdef USE_LIGHTING
-// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
-float punctualAttenuation(int i, float dist, vec3 toLight) {
-    float range = uPunctualPosition[i].w;
-    float attenuation = 1.0 / max(pow(dist, uPunctualCone[i].y), 1e-4);
-    if (range > 0.0) {
-        float ratio = dist / range;
-        float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-        attenuation *= window * window;
-    }
-    if (uPunctualColor[i].w > 1.5) {
-        float cosAngle = dot(-toLight, uPunctualDirection[i].xyz);
-        float cosOuter = uPunctualDirection[i].w;
-        float t = clamp((cosAngle - cosOuter) / max(uPunctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
-        attenuation *= t * t;
-    }
-    return attenuation;
-}
-
+${ATTENUATION_GLSL}
 #ifdef STANDARD_SHADING
 float distributionGGX(float NoH, float alpha) {
     float a2 = alpha * alpha;
@@ -591,7 +716,62 @@ float toonLight(float light, float steps, float edge) {
 }
 #endif
 
-#ifdef USE_SHADOW
+#ifdef SHADOW_ATLAS
+// 3x3 percentage-closer filtering of view v around p, a place in the texture. Samples stay inside the view
+float viewShadow(int v, vec3 p, float bias) {
+    vec4 rect = uShadowRects[v];
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            vec2 at = clamp(p.xy + vec2(float(x), float(y)) * uShadowInfo.z, rect.xy, rect.zw);
+            sum += texture(uShadowMap, vec3(at, p.z - bias));
+        }
+    }
+    return sum / 9.0;
+}
+// Fraction of the directional light that arrives: the first cascade that holds the place, mixed with the next one near
+// its border. The last one fades out
+float shadowFactor(vec3 normal) {
+    int cascades = int(uShadowInfo.y);
+    float light = 0.0;
+    float left = 1.0;
+    for (int v = 0; v < ${MAX_SHADOW_CASCADES}; v++) {
+        if (v >= cascades || left <= 0.0) break;
+        vec4 offsets = uShadowOffsets[v];
+        vec3 p = (uShadowViews[v] * vec4(vWorldPosition + normal * offsets.y, 1.0)).xyz;
+        vec4 rect = uShadowRects[v];
+        vec2 inside = min(p.xy - rect.xy, rect.zw - p.xy) / (rect.z - rect.x);
+        float share = left * clamp(min(inside.x, inside.y) * 12.0, 0.0, 1.0);
+        if (share <= 0.0 || p.z >= 1.0) continue;
+        light += share * mix(1.0, viewShadow(v, p, offsets.x), offsets.z);
+        left -= share;
+    }
+    return light + left;
+}
+// Fraction of point or spot light i that arrives. A point light has six views, one per side of a cube around it
+float punctualShadow(int i, float dist, vec3 toLight, vec3 normal) {
+    int v = int(uPunctualCone[i].z) - 1;
+    if (v < 0) return 1.0;
+    // The same for the six views
+    vec4 offsets = uShadowOffsets[v];
+    vec3 position = vWorldPosition + normal * (offsets.y + offsets.w * dist) + toLight * offsets.x;
+    if (uPunctualColor[i].w < 1.5) {
+        // The side of the moved position: the surface itself may be on the side next to it
+        vec3 ray = position - uPunctualPosition[i].xyz;
+        vec3 side = abs(ray);
+        if (side.x >= side.y && side.x >= side.z) v += ray.x > 0.0 ? 0 : 1;
+        else if (side.y >= side.z) v += ray.y > 0.0 ? 2 : 3;
+        else v += ray.z > 0.0 ? 4 : 5;
+    }
+    vec4 p = uShadowViews[v] * vec4(position, 1.0);
+    vec4 rect = uShadowRects[v];
+    if (p.w <= 0.0) return 1.0;
+    p.xyz /= p.w;
+    vec2 margin = vec2(uShadowInfo.z * 2.0);
+    if (any(lessThan(p.xy, rect.xy - margin)) || any(greaterThan(p.xy, rect.zw + margin))) return 1.0;
+    return mix(1.0, viewShadow(v, p.xyz, 0.0), offsets.z);
+}
+#elif defined(USE_SHADOW)
 // Fraction of light reaching this fragment from the shadow-casting light: 3x3 percentage-closer filtering on top of
 // the hardware 2x2 comparison (LINEAR + COMPARE_REF_TO_TEXTURE), so edges stay soft
 float shadowFactor(vec3 normal) {
@@ -613,39 +793,7 @@ float shadowFactor(vec3 normal) {
 }
 #endif
 
-vec3 toneMap(vec3 color, float mode) {
-    if (mode < 0.5) return color;
-    if (mode < 1.5) return color / (1.0 + color);
-    if (mode < 2.5) {
-        // ACES filmic fitted curve (Narkowicz)
-        color *= 0.6;
-        return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
-    }
-    if (mode < 3.5) {
-        // AgX base contrast approximation (sigmoid fit of the AgX transform)
-        const mat3 agxIn = mat3(0.842479, 0.0423304, 0.0423738, 0.0784336, 0.878468, 0.0784336, 0.0792237, 0.0791661, 0.879142);
-        const mat3 agxOut = mat3(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.15190, -0.0980435, -0.0990297, -0.0989612, 1.15107);
-        vec3 x = agxIn * max(color, vec3(1e-10));
-        x = clamp((log2(x) + 12.47393) / 16.5, 0.0, 1.0);
-        vec3 x2 = x * x;
-        vec3 x4 = x2 * x2;
-        x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-        return clamp(pow(max(agxOut * x, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
-    }
-    // Khronos PBR Neutral
-    const float startCompression = 0.8 - 0.04;
-    const float desaturation = 0.15;
-    float x = min(color.r, min(color.g, color.b));
-    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
-    color -= offset;
-    float peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) return color;
-    float d = 1.0 - startCompression;
-    float newPeak = 1.0 - d * d / (peak + d - startCompression);
-    color *= newPeak / peak;
-    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return mix(color, vec3(newPeak), g);
-}
+${TONE_MAP_GLSL}
 
 #ifdef USE_DETAIL_MAPS
 // Adapted from three.js src/renderers/shaders/ShaderChunk/normalmap_pars_fragment.glsl.js @ r170 (MIT), after
@@ -680,14 +828,11 @@ void main() {
 #ifdef USE_PARTICLES
     base *= vParticle;
 #endif
-#ifdef USE_MAP
-    // SRGB8_ALPHA8 storage: the sampler already returns linear values
-    vec4 texel = texture(uMap, vUv);
-#ifdef PREMULTIPLIED_MAP
-    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
-    texel.rgb /= max(texel.a, 1e-4);
+#ifdef USE_SURFACE_HOOK
+    brio_color = base;
 #endif
-    base *= texel;
+#ifdef USE_MAP
+    base *= straightMap(texture(uMap, vUv));
 #endif
 #ifdef FLAT_SHADED
     vec3 normal = normalize(cross(dFdx(vWorldPosition), dFdy(vWorldPosition)));
@@ -733,11 +878,16 @@ void main() {
     int punctualCount = int(uLightCount.y);
 #ifdef USE_SHADOW
 #ifdef USE_DETAIL_MAPS
-    float shadow = shadowFactor(meshNormal);
+#define SHADOW_NORMAL meshNormal
 #else
-    float shadow = shadowFactor(normal);
+#define SHADOW_NORMAL normal
 #endif
+    float shadow = shadowFactor(SHADOW_NORMAL);
+#ifdef SHADOW_ATLAS
+    int shadowLight = int(uShadowInfo.x);
+#else
     int shadowLight = int(uShadowParams.w);
+#endif
 #else
     float shadow = 1.0;
     int shadowLight = -1;
@@ -765,11 +915,17 @@ void main() {
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
         vec3 radiance = uPunctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+#ifdef SHADOW_ATLAS
+        radiance *= punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+#endif
         lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
     }
     color = lit;
 #else
     vec3 irradiance = ambient;
+#ifdef VERTEX_LIGHT
+    irradiance += vLight + vShadowedLight * shadow;
+#else
 #ifdef TOON_SHADING
     float toonEdge = length(fwidth(normal));
 #define DIFFUSE(light) toonLight(light, toonSteps, toonEdge)
@@ -788,8 +944,12 @@ void main() {
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
         float lambert = DIFFUSE(max(dot(normal, toLight), 0.0));
+#ifdef SHADOW_ATLAS
+        lambert *= punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+#endif
         irradiance += uPunctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
+#endif
     color *= irradiance;
 #endif
 #endif
@@ -932,7 +1092,7 @@ interface DepthProgramInfo {
     program: WebGLProgram;
     uLightViewProj: WebGLUniformLocation | null;
     uWorld: WebGLUniformLocation | null;
-    /** Shadow map version (`#shadowVersion`) whose light matrix the program holds. */
+    /** Value of `#shadowVersion` when the program got its light matrix. */
     version: number;
 }
 
@@ -1030,6 +1190,7 @@ export interface WebGL2PresentationTarget {
 export class WebGL2Backend implements RenderBackend {
     public readonly backendType: RenderBackendType = "webgl2";
     #surface?: HTMLCanvasElement | OffscreenCanvas;
+    readonly #antialias: boolean;
     #ctx2d: Context2D | null = null;
     #glCanvas?: HTMLCanvasElement | OffscreenCanvas;
     #gl: WebGL2RenderingContext | null = null;
@@ -1077,6 +1238,19 @@ export class WebGL2Backend implements RenderBackend {
     readonly #scaled = new WebGL2ScaledTarget();
     /** Whether the current pass draws into `#scaled`; its rectangle on the canvas is `#viewX` to `#viewH`. */
     #reduced: boolean = false;
+    /** Whether that smaller image (or one of the same size) belongs to `#effects`, which draws it into the canvas. */
+    #effected: boolean = false;
+    /** Where `#effects` draws, rewritten by every pass that has some. */
+    readonly #effectOutput = {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        over: false,
+        upscale: "linear" as UpscaleFilter,
+        toneMapping: 0,
+        time: 0,
+    };
     #upscale: UpscaleFilter = "linear";
     /** Whether the current pass draws over what is under its viewport. */
     #keep: boolean = false;
@@ -1166,7 +1340,7 @@ export class WebGL2Backend implements RenderBackend {
     readonly #boundTextures: (WebGLTexture | null | undefined)[] = new Array<undefined>(
         TEXTURE_UNITS,
     ).fill(undefined);
-    /** Bumped each time the shadow map is rendered (its matrix may have moved), see `ProgramInfo.shadowVersion`. */
+    /** Bumped each time a shadow map is rendered or the lights change, see `ProgramInfo.shadowVersion`. */
     #shadowVersion = 0;
 
     /** `BrioLights` uniform buffer and its CPU copy (std140). */
@@ -1191,8 +1365,13 @@ export class WebGL2Backend implements RenderBackend {
     readonly #lastPrograms = new Map<number, ProgramInfo>();
     readonly #emissiveScratch = new Float32Array(3);
 
-    // Directional shadow (one map per pass, from the first shadow-casting directional light)
-    readonly #shadow = new ShadowBox();
+    /** Shadow maps of the pass, as tiles of one depth texture. */
+    readonly #shadow = new ShadowAtlas();
+    /** `BrioShadows` uniform buffer, made on first need, and what it holds. */
+    #shadowUbo: WebGLBuffer | null = null;
+    readonly #shadowUploaded = new Float32Array(SHADOW_BLOCK_FLOATS);
+    /** Tile being drawn. */
+    #shadowView = 0;
     readonly #shadowParameters = new Float32Array(5);
     #shadowTexture: WebGLTexture | null = null;
     #shadowFramebuffer: WebGLFramebuffer | null = null;
@@ -1223,6 +1402,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #memory = new GpuMemory();
     readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
     readonly #planes = new WebGL2PlaneRenderer();
+    /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
+    readonly #effects: WebGL2Effects;
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
     /** Canvas rectangle of the open sprite run and what was drawn in it. */
@@ -1238,7 +1419,18 @@ export class WebGL2Backend implements RenderBackend {
         instancedDraws: 0,
     };
 
-    constructor() {
+    /** @param options How edges are smoothed (`antialias`, `"msaa"` by default) */
+    constructor(options: RenderBackendOptions = {}) {
+        const { antialias = "msaa" } = options;
+        this.#antialias = antialias === "msaa";
+        this.#effects = new WebGL2Effects({
+            imageOf: (image) => this.#textureFor(image, true),
+            white: (gl) => this.#whiteTexture(gl),
+            linear: this.#linearColor,
+            srgb: (color) => this.#colors.srgb(color),
+            always: antialias === "fxaa" ? new BrioFXAA() : undefined,
+            memory: this.#memory,
+        });
         // Exposure 1 until a pass sets its parameters
         this.#passData[3] = 1;
         // Output encoding flag (uTimeParams.y): the canvas takes sRGB-encoded values
@@ -1260,6 +1452,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowMapValid = false;
         packLights(this.#lightData, environment);
         this.#shadow.configure(environment);
+        this.#shadowVersion++;
         this.#lightsDirty = true;
     }
 
@@ -1313,7 +1506,7 @@ export class WebGL2Backend implements RenderBackend {
 
         const gl = glCanvas.getContext("webgl2", {
             alpha: true,
-            antialias: true,
+            antialias: this.#antialias,
             depth: true,
             premultipliedAlpha: true,
             preserveDrawingBuffer: false,
@@ -1476,6 +1669,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
         this.#upscale = pass.upscale ?? "linear";
+        this.#effects.chain.collect(pass.effects, !pass.target && !this.presentationTarget);
         this.#beginPassCore(
             pass.viewport,
             pass.clearColor,
@@ -1484,6 +1678,12 @@ export class WebGL2Backend implements RenderBackend {
             pass.renderScale,
         );
         this.setPassParameters(pass.parameters);
+        if (this.#effected) {
+            this.#effectOutput.toneMapping = this.#passData[PASS_TONE_MAPPING];
+            this.#effectOutput.time = pass.parameters.time;
+            // The materials write the light as it is, and the chain maps it
+            if (this.#effects.linear) this.#passData[PASS_TONE_MAPPING] = 0;
+        }
         this.#passData.set(pass.viewProjection, PASS_VIEW_PROJ);
         this.#viewProjPending = false;
         this.#passDirty = true;
@@ -1497,7 +1697,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public submit(submission: RenderSubmission): void {
         if (!this.#gl || this.#contextLost || this.#skipPass) return;
-        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, this.#shadow.light >= 0);
+        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, this.#shadowFeatures());
     }
 
     /**
@@ -1519,7 +1719,8 @@ export class WebGL2Backend implements RenderBackend {
             return;
         }
         this.#drawPass(gl);
-        if (this.#reduced) this.#presentReduced(gl);
+        if (this.#effected) this.#presentEffects(gl);
+        else if (this.#reduced) this.#presentReduced(gl);
         if (!this.#target && !this.#passTarget)
             this.#passes.add(this.#px, this.#py, this.#pw, this.#ph, this.#clearOn2D);
     }
@@ -1681,6 +1882,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public present(): void {
         if (this.#passes.present(this.#ctx2d, this.#glCanvas)) this.#canvasStale = true;
+        if (this.#gl && !this.#contextLost) this.#effects.sweep(this.#gl);
     }
 
     /**
@@ -1882,12 +2084,18 @@ export class WebGL2Backend implements RenderBackend {
             shadowFlags,
             this.#passData,
             PASS_VIEW_PROJ,
-            this.#shadow.light >= 0,
+            this.#shadowFeatures(),
         );
     }
 
+    /** `FEATURE_*` bits of surfaces that receive shadows with the lights of the pass, `0` when none casts any. */
+    #shadowFeatures(): number {
+        if (this.#shadow.viewCount === 0 || this.#shadowsUnsupported) return 0;
+        return this.#shadow.multiple ? FEATURE_SHADOW | FEATURE_SHADOW_ATLAS : FEATURE_SHADOW;
+    }
+
     /**
-     * Queues `mesh` for the shadow map of the pass only. Ignored while no directional light casts shadows.
+     * Queues `mesh` for the shadow map of the pass only. Ignored while no light casts shadows.
      *
      * @param mesh Geometry drawn into the shadow map
      * @param material Surface of the mesh (wireframe materials do not cast)
@@ -1895,7 +2103,8 @@ export class WebGL2Backend implements RenderBackend {
      * @deprecated Since 0.3: record the draw with `shadowOnly` in a `RenderSubmission` and call `submit()`.
      */
     public renderShadowCaster3D(mesh: BrioMesh, material: BrioMaterial, worldMatrix: Mat4): void {
-        if (!this.#gl || this.#contextLost || this.#skipPass || this.#shadow.light < 0) return;
+        if (!this.#gl || this.#contextLost || this.#skipPass) return;
+        if (this.#shadowFeatures() === 0) return;
         this.#queue.addCaster(mesh, material, worldMatrix);
     }
 
@@ -1922,6 +2131,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#queue.reset();
         this.#skipPass = false;
         this.#reduced = false;
+        this.#effected = false;
         this.#passTarget = renderTarget;
         const gl = this.#gl;
         if (!gl || !this.#surface || !this.#glCanvas || this.#contextLost) return;
@@ -1949,12 +2159,6 @@ export class WebGL2Backend implements RenderBackend {
             this.#passFramebuffer = target ? target.framebuffer : null;
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
-        // Shaders encode sRGB for the canvas and write linear values into render targets
-        const encode = renderTarget ? 0 : 1;
-        if (this.#passData[PASS_ENCODE] !== encode) {
-            this.#passData[PASS_ENCODE] = encode;
-            this.#passDirty = true;
-        }
 
         this.#px = Math.round(viewport.x * w);
         this.#py = Math.round(viewport.y * h);
@@ -1976,8 +2180,26 @@ export class WebGL2Backend implements RenderBackend {
                 gl.clear(gl.COLOR_BUFFER_BIT);
             }
         }
-        if (!target && !renderTarget && isReduced(renderScale)) {
+        if (!target && !renderTarget && this.#effects.chain.active) {
+            this.#beginEffects(gl, renderScale ?? 1, w, h);
+        }
+        if (!target && !renderTarget && !this.#effected && isReduced(renderScale)) {
             this.#beginReduced(gl, renderScale, w, h);
+        }
+        // Shaders encode sRGB for the canvas, and write linear values into render targets and for the effects
+        const linear = renderTarget !== undefined || (this.#effected && this.#effects.linear);
+        const encode = linear ? 0 : 1;
+        if (this.#passData[PASS_ENCODE] !== encode) {
+            this.#passData[PASS_ENCODE] = encode;
+            this.#passDirty = true;
+        }
+        if (
+            this.#passData[PASS_RESOLUTION] !== this.#pw ||
+            this.#passData[PASS_RESOLUTION + 1] !== this.#ph
+        ) {
+            this.#passData[PASS_RESOLUTION] = this.#pw;
+            this.#passData[PASS_RESOLUTION + 1] = this.#ph;
+            this.#passDirty = true;
         }
         gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
         gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
@@ -1988,7 +2210,6 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#reduced) gl.clearColor(0, 0, 0, 0);
         } else if (clearColor) {
             const clear = this.#clearValue;
-            const linear = renderTarget !== undefined;
             this.#clearOn2D = !this.#colors.clearValue(clear, clearColor, linear);
             gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
         } else {
@@ -2023,6 +2244,31 @@ export class WebGL2Backend implements RenderBackend {
         const width = scaledSize(this.#pw, scale, canvasWidth);
         const height = scaledSize(this.#ph, scale, canvasHeight);
         const framebuffer = this.#scaled.framebuffer(gl, width, height);
+        this.#enterImage(gl, framebuffer, width, height);
+    }
+
+    /** Moves the pass into the image that its effects start from, unless the context cannot provide one. */
+    #beginEffects(
+        gl: WebGL2RenderingContext,
+        scale: number,
+        canvasWidth: number,
+        canvasHeight: number,
+    ): void {
+        if (this.#pw <= 0 || this.#ph <= 0) return;
+        const width = scaledSize(this.#pw, scale, canvasWidth);
+        const height = scaledSize(this.#ph, scale, canvasHeight);
+        const framebuffer = this.#effects.begin(gl, width, height);
+        this.#effected = framebuffer !== undefined;
+        this.#enterImage(gl, framebuffer, width, height);
+    }
+
+    /** Makes `framebuffer` the target of the pass, which covers it, or stays on the canvas without one. */
+    #enterImage(
+        gl: WebGL2RenderingContext,
+        framebuffer: WebGLFramebuffer | undefined,
+        width: number,
+        height: number,
+    ): void {
         this.#forgetBindings();
         this.#reduced = framebuffer !== undefined;
         if (framebuffer) {
@@ -2056,6 +2302,31 @@ export class WebGL2Backend implements RenderBackend {
             this.#viewW,
             this.#viewH,
         );
+        this.#leaveImage(gl, y);
+    }
+
+    /** Runs the effects of the pass that ended, the last of them into its viewport on the canvas. */
+    #presentEffects(gl: WebGL2RenderingContext): void {
+        const canvas = this.#glCanvas;
+        if (!canvas) return;
+        const out = this.#effectOutput;
+        out.x = this.#viewX;
+        out.y = canvas.height - this.#viewY - this.#viewH;
+        out.width = this.#viewW;
+        out.height = this.#viewH;
+        out.over = this.#keep;
+        out.upscale = this.#upscale;
+        // The chain binds its textures itself, and asks for images that may be uploaded now
+        this.#forgetBindings();
+        this.#effects.end(gl, out);
+        this.#effected = false;
+        gl.enable(gl.SCISSOR_TEST);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this.#leaveImage(gl, out.y);
+    }
+
+    /** Goes back to the canvas after a pass into an image; `y` is the lower edge of its viewport. */
+    #leaveImage(gl: WebGL2RenderingContext, y: number): void {
         gl.enable(gl.DEPTH_TEST);
         this.#forgetBindings();
         this.#cullEnabled = null;
@@ -2140,10 +2411,10 @@ export class WebGL2Backend implements RenderBackend {
         const list = queue.list;
         list.sort();
 
-        if (this.#shadow.light >= 0) {
-            // Another view of the same camera this frame: same light box, same casters, same map
+        if (this.#shadowFeatures() !== 0) {
+            // Another view of the same camera this frame: same lights, same casters, same maps
             if (this.#reuseShadowMap && this.#shadowMapValid) this.#shadowReady = true;
-            else this.#renderShadowMap(gl);
+            else this.#renderShadowMaps(gl);
         }
         this.#reuseShadowMap = false;
 
@@ -2257,6 +2528,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
+            if (this.#shadowUbo) gl.deleteBuffer(this.#shadowUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
             if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
             if (this.#depthProgram) gl.deleteProgram(this.#depthProgram.program);
@@ -2268,6 +2540,7 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#activeQuery) gl.deleteQuery(this.#activeQuery);
             this.#sprites.dispose(gl);
             this.#scaled.release(gl);
+            this.#effects.release(gl);
             this.#planes.dispose(gl);
         }
         this.#resetResources();
@@ -2349,7 +2622,9 @@ export class WebGL2Backend implements RenderBackend {
         this.#failedTargets = new WeakMap();
         this.#passFramebuffer = null;
         this.#scaled.forget();
+        this.#effects.forget();
         this.#reduced = false;
+        this.#effected = false;
         this.#sprites.reset();
         this.#planes.reset();
         this.#spriteRunOpen = false;
@@ -2361,6 +2636,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#passDirty = true;
         this.#failedPrograms.clear();
         this.#shaderVersions.clear();
+        this.#shadowUbo = null;
         this.#shadowTexture = null;
         this.#shadowFramebuffer = null;
         this.#shadowResolution = 0;
@@ -2776,7 +3052,7 @@ export class WebGL2Backend implements RenderBackend {
         // Without a shadow map this pass (no depth texture support, nothing cast), draw the unshadowed variant
         const features =
             (item.features & FEATURE_SHADOW) !== 0 && !this.#shadowReady
-                ? item.features & ~FEATURE_SHADOW
+                ? item.features & ~(FEATURE_SHADOW | FEATURE_SHADOW_ATLAS)
                 : item.features;
         const info = this.#programFor(gl, features | extraFeatures, item.shader);
         if (!info) return undefined;
@@ -2832,10 +3108,13 @@ export class WebGL2Backend implements RenderBackend {
         }
         if ((features & FEATURE_SHADOW) !== 0) {
             this.#bindTexture(gl, 1, this.#shadowTexture);
-            if (info.shadowVersion !== this.#shadowVersion) {
+            if (
+                (features & FEATURE_SHADOW_ATLAS) === 0 &&
+                info.shadowVersion !== this.#shadowVersion
+            ) {
                 const shadow = this.#shadowParameters;
                 this.#shadow.packParameters(shadow, 0);
-                gl.uniformMatrix4fv(info.uShadowMatrix, false, this.#shadow.matrix);
+                gl.uniformMatrix4fv(info.uShadowMatrix, false, this.#shadow.matrices[0]);
                 gl.uniform4f(info.uShadowParams, shadow[0], shadow[1], shadow[2], shadow[3]);
                 gl.uniform1f(info.uShadowStrength, shadow[4]);
                 info.shadowVersion = this.#shadowVersion;
@@ -3124,25 +3403,22 @@ export class WebGL2Backend implements RenderBackend {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-        // "nearest" textures (pixel art) keep a single level: mipmaps would blur them when minified
-        const nearest = texture.filter === "nearest";
-        const levels = nearest
-            ? 1
-            : Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1;
+        const { magLinear, minLinear, mipmaps, anisotropic, wrapU, wrapV } =
+            textureSampling(texture);
+        const levels = mipmaps
+            ? Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1
+            : 1;
         const format = linear ? gl.RGBA8 : gl.SRGB8_ALPHA8;
         gl.texStorage2D(gl.TEXTURE_2D, levels, format, texture.width, texture.height);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        if (!nearest) gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(
-            gl.TEXTURE_2D,
-            gl.TEXTURE_MIN_FILTER,
-            nearest ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR,
-        );
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, nearest ? gl.NEAREST : gl.LINEAR);
-        const wrap = texture.wrap === "clamp" ? gl.CLAMP_TO_EDGE : gl.REPEAT;
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
-        if (this.#anisotropy && !nearest) {
+        if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+        const smaller = minLinear ? gl.LINEAR : gl.NEAREST;
+        const levelled = minLinear ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_LINEAR;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? levelled : smaller);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magLinear ? gl.LINEAR : gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl[GL_WRAPS[wrapU]]);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl[GL_WRAPS[wrapV]]);
+        if (this.#anisotropy && anisotropic) {
             gl.texParameterf(
                 gl.TEXTURE_2D,
                 this.#anisotropy.ext.TEXTURE_MAX_ANISOTROPY_EXT,
@@ -3150,7 +3426,7 @@ export class WebGL2Backend implements RenderBackend {
             );
         }
         copies.set(texture, handle);
-        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, !nearest));
+        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, mipmaps));
         return handle;
     }
 
@@ -3286,6 +3562,12 @@ export class WebGL2Backend implements RenderBackend {
         if (typeof passIndex === "number" && passIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, passIndex, PASS_BINDING);
         }
+        if (info.uShadowMap && !info.uShadowMatrix) {
+            const shadowsIndex = gl.getUniformBlockIndex(program, "BrioShadows");
+            if (typeof shadowsIndex === "number" && shadowsIndex !== INVALID_INDEX) {
+                gl.uniformBlockBinding(program, shadowsIndex, SHADOWS_BINDING);
+            }
+        }
         // Sampler units never change, so they are set once per program instead of once per draw
         gl.useProgram(program);
         this.#currentProgram = program;
@@ -3347,42 +3629,78 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
-     * Renders the depth of every shadow-casting opaque item of the pass, seen from the shadow-casting light, into
-     * the shadow map. The light's orthographic box (`size` half-width, `distance` deep) is centered on the camera
-     * target and snapped to whole texels in light space, so shadow edges do not shimmer when the camera moves.
+     * Brings the shadow maps of the pass up to date: each tile of the atlas whose casters or light changed since it was
+     * drawn gets the depth of the casters that reach it, seen from its light.
      */
-    #renderShadowMap(gl: WebGL2RenderingContext): void {
+    #renderShadowMaps(gl: WebGL2RenderingContext): void {
         this.#shadowMapValid = false;
-        const queue = this.#queue;
-        const list = queue.list;
-        if (!queue.hasCasters || this.#shadowsUnsupported || !this.#ensureShadowResources(gl))
-            return;
+        const shadow = this.#shadow;
+        if (!shadow.collect(this.#queue) || !this.#ensureShadowResources(gl)) return;
+        shadow.fit(this.#passData, PASS_VIEW_PROJ, false);
+        shadow.plan();
+        if (shadow.multiple) this.#uploadShadowBlock(gl);
+        let drawing = false;
+        for (let v = 0; v < shadow.viewCount; v++) {
+            if (!shadow.stale[v]) continue;
+            if (!drawing) {
+                drawing = true;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.#shadowFramebuffer);
+                this.#setDepthMask(true);
+                this.#setBlend(false);
+                // Slope-scaled depth offset against shadow acne
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(1.5, 2);
+            }
+            this.#renderShadowView(gl, v);
+        }
+        if (drawing) {
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
+            gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
+            gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
+        }
+        this.#shadowReady = true;
+        this.#shadowMapValid = true;
+    }
 
-        this.#shadow.fit(false);
-        const resolution = this.#shadowResolution;
+    /** Uploads the `BrioShadows` block when its values changed. */
+    #uploadShadowBlock(gl: WebGL2RenderingContext): void {
+        const { block } = this.#shadow;
+        const uploaded = this.#shadowUploaded;
+        let i = 0;
+        if (!this.#shadowUbo) {
+            this.#shadowUbo = gl.createBuffer();
+            gl.bindBuffer(gl.UNIFORM_BUFFER, this.#shadowUbo);
+            gl.bufferData(gl.UNIFORM_BUFFER, block, gl.DYNAMIC_DRAW);
+            gl.bindBufferBase(gl.UNIFORM_BUFFER, SHADOWS_BINDING, this.#shadowUbo);
+        } else {
+            while (i < SHADOW_BLOCK_FLOATS && block[i] === uploaded[i]) i++;
+            if (i === SHADOW_BLOCK_FLOATS) return;
+            gl.bindBuffer(gl.UNIFORM_BUFFER, this.#shadowUbo);
+            gl.bufferSubData(gl.UNIFORM_BUFFER, 0, block);
+        }
+        uploaded.set(block);
+    }
+
+    /** Draws the casters of tile `v` into the bound shadow framebuffer. */
+    #renderShadowView(gl: WebGL2RenderingContext, v: number): void {
         const depth = this.#depthProgram;
         if (!depth) return;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#shadowFramebuffer);
-        gl.viewport(0, 0, resolution, resolution);
-        gl.scissor(0, 0, resolution, resolution);
-        this.#setDepthMask(true);
-        this.#setBlend(false);
+        const shadow = this.#shadow;
+        const { tiles } = shadow;
+        const size = tiles[v * 3 + 2];
+        gl.viewport(tiles[v * 3], tiles[v * 3 + 1], size, size);
+        gl.scissor(tiles[v * 3], tiles[v * 3 + 1], size, size);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.useProgram(depth.program);
         this.#currentProgram = depth.program;
-        gl.uniformMatrix4fv(depth.uLightViewProj, false, this.#shadow.matrix);
+        gl.uniformMatrix4fv(depth.uLightViewProj, false, shadow.matrices[v]);
         this.#shadowVersion++;
-        // Slope-scaled depth offset against shadow acne
-        gl.enable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(1.5, 2);
-        const opaque = list.opaque;
-        const opaqueCount = list.opaqueCount;
-        for (let i = 0; i < opaqueCount; ) {
-            const item = opaque[i];
-            if (!item.castsShadow || item.material.wireframe) {
-                i++;
-                continue;
-            }
+        this.#shadowView = v;
+        const casters = shadow.selected;
+        const count = shadow.select(v);
+        for (let i = 0; i < count; ) {
+            const item = casters[i];
             const doubleSided = item.material.doubleSided;
             if (item.instances) {
                 this.#setCull(!doubleSided);
@@ -3390,7 +3708,7 @@ export class WebGL2Backend implements RenderBackend {
                 i++;
                 continue;
             }
-            const end = queue.casterRunEnd(i);
+            const end = this.#queue.casterRunEnd(casters, i, count);
             const geometry = this.#geometryFor(gl, item.mesh);
             this.#setCull(!doubleSided);
             const skinned = item.skinBase >= 0 ? DEPTH_SKINNED : 0;
@@ -3399,7 +3717,7 @@ export class WebGL2Backend implements RenderBackend {
                 this.#bindDepthVariant(gl, DEPTH_INSTANCED | skinned)
             ) {
                 this.#bindVao(gl, this.#instanceVaoFor(gl, geometry));
-                this.#drawInstances(gl, opaque, i, end, geometry);
+                this.#drawInstances(gl, casters, i, end, geometry);
             } else {
                 // A skinned caster without its program throws the shadow of its modeled pose
                 const single = (skinned && this.#bindDepthVariant(gl, DEPTH_SKINNED)) || depth;
@@ -3409,10 +3727,10 @@ export class WebGL2Backend implements RenderBackend {
                 }
                 this.#bindVao(gl, geometry.vao);
                 for (let k = i; k < end; k++) {
-                    const world = opaque[k].world;
+                    const world = casters[k].world;
                     this.#setFrontFaceCW(computeNormalMatrix(this.#normalMatrix, world));
                     gl.uniformMatrix4fv(single.uWorld, false, world);
-                    if (skinned) this.#setSkinBase(gl, opaque[k].skinBase);
+                    if (skinned) this.#setSkinBase(gl, casters[k].skinBase);
                     gl.drawElements(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0);
                     this.#drawCalls++;
                     this.#trianglesRendered += item.mesh.triangleCount;
@@ -3420,12 +3738,6 @@ export class WebGL2Backend implements RenderBackend {
             }
             i = end;
         }
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
-        gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
-        gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
-        this.#shadowReady = true;
-        this.#shadowMapValid = true;
     }
 
     /**
@@ -3470,7 +3782,11 @@ export class WebGL2Backend implements RenderBackend {
             this.#currentProgram = info.program;
         }
         if (info.version !== this.#shadowVersion) {
-            gl.uniformMatrix4fv(info.uLightViewProj, false, this.#shadow.matrix);
+            gl.uniformMatrix4fv(
+                info.uLightViewProj,
+                false,
+                this.#shadow.matrices[this.#shadowView],
+            );
             info.version = this.#shadowVersion;
         }
         return info;
@@ -3528,7 +3844,7 @@ export class WebGL2Backend implements RenderBackend {
 
     /** Creates (or resizes) the depth texture, framebuffer and depth program; `false` when unsupported. */
     #ensureShadowResources(gl: WebGL2RenderingContext): boolean {
-        const resolution = this.#shadow.resolution;
+        const resolution = this.#shadow.size;
         if (!this.#depthProgram) {
             try {
                 const vs = this.#compile(gl, gl.VERTEX_SHADER, SHADOW_DEPTH_SHADERS.vertex);
@@ -3554,12 +3870,13 @@ export class WebGL2Backend implements RenderBackend {
                     "BrioJS WebGL2Backend: shadow depth program failed; shadows are off.",
                     err,
                 );
-                this.#shadow.light = -1;
+                this.#shadowsUnsupported = true;
                 return false;
             }
         }
         if (this.#shadowTexture && this.#shadowResolution === resolution) return true;
 
+        this.#shadow.invalidate();
         if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
         if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
         const texture = gl.createTexture();
@@ -3587,7 +3904,7 @@ export class WebGL2Backend implements RenderBackend {
                 "error",
                 "BrioJS WebGL2Backend: the shadow framebuffer is incomplete; shadows are off.",
             );
-            this.#shadow.light = -1;
+            this.#shadowsUnsupported = true;
             return false;
         }
         return true;

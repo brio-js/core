@@ -69,21 +69,21 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-15 program cache | Failures no longer throw; no parallel compile, no warm-up, no fallback material | R-04 |
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
-| WP-18 tone mapping | Operators done in the fragment shader; no HDR target, no MSAA control | R-06 |
+| WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
-| WP-20 shadows | One directional map with PCF | R-07 |
-| WP-21, WP-22 shader API | `surface()` and `vertex()` hooks, `TIME`, parameters, hot reload | R-04 |
+| WP-20 shadows | Atlas, cascades, spot and point shadows and caching done (R-07); `vertex()` hooks in the pass and PCSS open | R-07 |
+| WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
 | WP-30 asset manager | Done in C-01 | C-01 |
-| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes wait for R-06 | C-02, C-03, C-05 |
+| WP-31 to WP-34 scenes, storage, saves | Scene manager (C-02), storage v2 (D-15, D-16), state stores (U-01) and saves (C-05) and transitions (C-03) done; shader wipes are open | C-02, C-03, C-05 |
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
 | WP-39, WP-40 2D lights, particles | Done (T-03, T-04) | T-04, T-03 |
 | WP-41 UI | Done (U-02) | U-02 |
-| WP-42 post-processing | Open | R-06 |
+| WP-42 post-processing | Done (R-06, Q-03) | R-06, Q-03 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
 | WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2` and the texture options open)
+#### R-02 Mesh and texture v2 `[~]` (`tangents` and `uvs2` open)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -305,6 +305,14 @@ Done after v0.7.0: `colors`, `markAttributeDirty()`, `computeNormals()`, `create
 - Colliders do not follow a mesh that changes: a collision mesh sorts its triangles once.
 - The capsule and the torus are written here from their formulas, on one lattice function, and not adapted from three.js.
 - `boundingSphere` stays inside the compositor, which measures it again when positions change.
+
+Done (2027-01-01): the texture options (`wrapU`, `wrapV`, `minFilter`, `magFilter`, `mipmaps`, the wrap mode `"mirror"`),
+`BrioTexture.fromData()` and the samplers of glTF, read and written. Decisions:
+- `filter` and `wrap` stay, as the short way to set both directions; the new options are empty until one of them differs.
+  `gpu/TextureSampling.ts` resolves them once for both backends.
+- No `colorSpace`: the slot of the material says whether an image is color or data (see R-03).
+- `fromData()` makes an `ImageBitmap`, like an image from a file, so a texture works in every place that takes one, 2D
+  sprites included. Floating-point data waits for a use.
 
 #### R-03 Standard material maps and alpha blending `[~]` (vertex tangents open)
 
@@ -336,7 +344,7 @@ and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-0
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
-#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material)
+#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material, `clip()`, varyings, texture access, includes)
 
 P1, L. Depends on R-01. Design: WP-15, WP-21, WP-22. Decision DL-02 (confirmed) for the shader variants. Stones: new `shaders`, `rendering`, `assets`.
 
@@ -353,7 +361,20 @@ Accept: as in WP-21, plus a test that a clip hook moves vertices and that a shad
 
 Done (2026-12-31): `shader.onCompile()`, with the hook and line of each error on both GPU backends, and a shader whose new
 source fails keeps drawing with the last one that compiled. Listeners run in a microtask, because WebGL2 compiles in the
-middle of a draw. The error material existed already. Everything else in the list is open.
+middle of a draw. The error material existed already.
+
+Done (2027-01-01), as far as R-13 needed it: the `clip()` hook, `RESOLUTION`, `UV`, varyings, the texture of the material in
+the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and includes. Decisions:
+- `RESOLUTION` is the size of the picture that the camera draws, as in the `"screen"` domain, and there is no `VIEWPORT`:
+  clip space goes over that picture, so a split screen needs no offset.
+- Varyings follow each language: GLSL keeps the word `varying`, and WGSL declares `struct BrioVaryings`, like
+  `BrioParameters`. At most 6, because a compatibility device has 15 locations and the engine uses 9.
+- Included code is placed before the hook as a source of its own, so line numbers of errors stay those of the hook. A name
+  with the prefix `brio_` is accepted only if an include of the hook brings it.
+- Includes come from a registry and not from files: a relative `#include "./file"` would need a second round of loading.
+
+Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
+in the shadow pass: it works in the space of the camera.
 
 #### R-05 Environment lighting and sky `[ ]`
 
@@ -363,7 +384,7 @@ P2, L. Depends on R-03, R-06. Design: WP-19.
 
 Accept: as in WP-19.
 
-#### R-06 HDR target, MSAA and effect chain `[ ]`
+#### R-06 HDR target, MSAA and effect chain `[x]`
 
 P1, L. Depends on R-01, R-04 (for the `screen` domain). Design: WP-18, WP-42. Stones: `rendering`, `shaders`.
 
@@ -375,13 +396,50 @@ P1, L. Depends on R-01, R-04 (for the `screen` domain). Design: WP-18, WP-42. St
 
 Accept: one golden per effect and per tone mapping operator; a disabled chain allocates no target.
 
-#### R-07 Shadows completion `[ ]`
+Done on 2027-01-01: `camera.effects`, `BrioBloom`, `BrioVignette`, `BrioColorGrading`, `BrioPixelate`, `BrioScreenEffect`,
+the `"screen"` shader domain, and MSAA that follows the samples of the canvas, on `EffectChain`, `WebGL2Effects` and `WebGPUEffects`. Tests:
+`tests/rendering/CameraEffects.test.ts`, `e2e/effects.spec.ts` (golden frames, allocation, broken shaders, hard edges,
+contexts without float images) with its WebGPU twin, 14 parity scenes and the heap scenario `effects3d`. Decisions:
+- The chain exists only for a pass whose camera has an enabled effect. Every other pass keeps the tone mapping of its
+  materials and the samples of the canvas, which costs nothing and suits tiled GPUs (XR study).
+- Order: scene, `"scene"` effects and bloom, tone mapping with the sRGB encoding, `"picture"` effects (Q-03), enlarging
+  (Q-01), `"display"` effects.
+  The list orders the effects of one stage only. Q-02 replaces the enlarging step.
+- With effects, translucent objects blend in linear light and `clearColor` takes the tone mapping of the picture, so a
+  camera with them is not identical to one without where those apply. Exposure stays in the materials: a bloom threshold
+  is compared with the exposed light.
+- Images are exactly as large as their pass, come from a pool, and are freed 60 frames after their last use.
+- Without float color buffers (WebGL2 on old phones) the materials map the tones, and the effects before tone mapping
+  are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
+- Cameras with a `renderTarget` and the passes of an XR session ignore effects.
+
+#### R-07 Shadows completion `[~]` (slice 1: `claude/elegant-mendel-olod79`)
 
 P1, L. Depends on R-01. Design: WP-20.
 
 - Shadow atlas; 1 to 4 cascades with the practical split; casters culled per cascade; spot shadows; point shadows with a limit; `autoUpdate` and `needsUpdate` for static scenes; optional PCSS; skinning and `vertex()` hooks in the shadow pass.
 
 Accept: as in WP-20, and a static scene issues no shadow draw after its first frame.
+
+Done (slice 1, 2027-01-01): `ShadowAtlas` (`src/rendering/gpu/`) places up to 16 shadow maps as tiles of one depth texture for
+both GPU backends: 1 to 4 cascades of the directional light, one tile per spot and six per point light.
+
+- **Caching.** Each tile keeps a sum over the casters that reach it (mesh, version, matrix, pose) and its matrix, and is
+  drawn again when either differs. `e2e/shadowMaps.ts` counts it on both backends: a scene at rest draws nothing, an object
+  that moves redraws one of the six maps of a lamp, a lamp that moves all with casters.
+- **`autoUpdate` and `updateShadow()`**, a method and not the `needsUpdate` flag of the design: a flag needs somebody to
+  clear it, and a light can be in several scenes and views.
+- **One directional light without cascades keeps its own shader path**, with the same programs and uniforms as before, so
+  games of 0.10 pay nothing. The `BrioShadows` block exists once a pass has cascades or a lamp with a shadow.
+- **Cascades** split with weight 0.5 between the logarithmic and the uniform split, each in the sphere around its part of the
+  view, snapped to texels; near their borders two are mixed.
+- **Atlas.** 4096 texels at most; it is as large as its tiles need, and the largest are halved until all fit, instead of a
+  fixed size per device.
+- **Front faces are drawn**, with a slope offset, a normal offset and a shift toward a lamp, and not the opposite faces that
+  WP-20 suggests: planes and other open meshes would not cast.
+
+Open (slice 2): `vertex()` hooks in the shadow pass (a surface that bends casts the shadow of its modeled shape) and cut-out
+materials, which cast as solid; a benchmark of the pass on a real GPU; PCSS, which is optional.
 
 #### R-08 Instancing and static batches `[x]` (slice 1: `feat/r-08-instancing`; slice 2: `feat/r-08-instanced-mesh`; slice 3: `feat/r-08-static-batches`; slice 4: `feat/r-08-grid-culling`)
 
@@ -599,7 +657,7 @@ Tests: `tests/game/LightSnapshots.test.ts`. Decisions taken:
 - A save writes lights as JSON with their name, type, settings and object. A missing light is made again without a
   warning, because it has no state besides its settings. The save format stays the same: `lights` is an optional field.
 
-#### R-13 Low-fidelity rendering kit `[ ]`
+#### R-13 Low-fidelity rendering kit `[x]`
 
 P1, S. Depends on R-04, R-06, Q-01. Tier: opt-in module plus recipe. Design: render study section 7.
 
@@ -609,6 +667,14 @@ P1, S. Depends on R-04, R-06, Q-01. Tier: opt-in module plus recipe. Design: ren
 - `examples/3d-retro-room`: original low-polygon content, readable code.
 
 Accept: one golden per technique; the example runs on WebGL2 and degrades on Canvas2D with one warning.
+
+Done on 2027-01-01: `shading: "vertex"`, `<brio/retro>` (`src/assets/ShaderIncludes.ts`), `BrioDither` and
+`examples/3d-retro-room`. Tests: `tests/assets/ShaderIncludes.test.ts`, `e2e/retro.spec.ts` (a golden per technique, the room
+with everything on and off, Canvas2D), 6 parity scenes and the room on WebGPU. Decisions:
+- The lights of `"vertex"` go through two varyings: the light with a shadow is apart, so each pixel can still cut it off.
+  Ambient light stays per pixel, so occlusion maps work.
+- The include is part of the core and not a module of its own: shader code names it in a string, so nothing would import it.
+- Each feature of the GPU backends is reported once on Canvas2D: the room says it about effects and about `renderScale`.
 
 ### Track A: animation, skinning, rigging
 
@@ -1092,13 +1158,22 @@ P2, M. Depends on Q-01, R-06, Q-03. Decision DL-05 (confirmed; ADR 0007, update 
 
 Accept: golden per preset; the effect costs nothing when off; measured gain recorded with F-03.
 
-#### Q-03 Anti-aliasing `[ ]`
+#### Q-03 Anti-aliasing `[x]`
 
 P1, S. Depends on R-06.
 
 - `antialias: "none" | "msaa" | "fxaa"`. FXAA runs after tone mapping. Apply the note of ADR 0007 on the origin of the three.js FXAA port, or write the pass from NVIDIA's paper as original code.
 
 Accept: golden per mode.
+
+Done on 2027-01-01: `BrioGameConfig.antialias`, `BrioFXAA` and the `"picture"` effect stage. Tests: golden per mode in
+`e2e/effects.spec.ts`, parity scenes `effect-fxaa` and `effect-fxaa-scaled`, `tests/rendering/CameraEffects.test.ts`.
+Decisions:
+- FXAA is original code from the description in NVIDIA's white paper (ADR 0007), as a `"screen"` shader like any other.
+- It runs before enlarging, as the render study orders, so Q-02 gets an anti-aliased input.
+- The mode `"fxaa"` adds the pass to every 3D camera on the canvas, before the effects of the camera. It has the samples of
+  `"none"`, so sprites turned by the GPU 2D renderer keep hard edges: 2D has no pass of its own to smooth.
+- `"msaa"` stays the default: it is sharper, and WebGPU and WebGL2 resolve it in tile memory on phones.
 
 #### Q-04 Temporal anti-aliasing and temporal upscaling `[ ]`
 

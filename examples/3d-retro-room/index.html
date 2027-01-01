@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>BrioJS - Retro Room (low-fidelity rendering)</title>
+        <link rel="icon" href="data:," />
+        <style>
+            :root {
+                color-scheme: dark;
+            }
+            body {
+                display: grid;
+                justify-items: center;
+                align-content: start;
+                gap: 16px;
+                margin: 0;
+                min-height: 100vh;
+                box-sizing: border-box;
+                padding: 20px;
+                background: #14110f;
+                color: #efe6da;
+                font:
+                    15px/20px system-ui,
+                    sans-serif;
+            }
+            #game canvas {
+                display: block;
+                max-width: 100%;
+                height: auto !important;
+            }
+            #techniques {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 8px;
+            }
+            button {
+                padding: 6px 12px;
+                border: 1px solid #4a3f35;
+                border-radius: 4px;
+                background: #221c18;
+                color: #b5a794;
+                font: inherit;
+                cursor: pointer;
+            }
+            button[aria-pressed="true"] {
+                border-color: #e8a24a;
+                color: #ffd9a0;
+            }
+            button:focus-visible {
+                outline: 2px solid #e8a24a;
+                outline-offset: 2px;
+            }
+            p {
+                margin: 0;
+                color: #b5a794;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="game"></div>
+        <div id="techniques" role="group" aria-label="Techniques"></div>
+        <p>Keys 1 to 6 switch a technique. Arrow keys look around.</p>
+        <script type="module" src="./main.js"></script>
+    </body>
+</html>

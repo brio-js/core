@@ -148,6 +148,7 @@ describe("WebGL2Backend render contract v2", () => {
             floatRenderTargets: false,
             sprites2D: true,
             renderScale: true,
+            effects: true,
         });
         const submission = new RenderSubmission();
         const mesh = BrioMesh.createBox("m");

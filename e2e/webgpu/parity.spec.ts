@@ -13,11 +13,18 @@ const SCENES = [
     "standard",
     "toon",
     "toon-maps",
+    "vertex-light",
+    "vertex-light-texture",
+    "retro-snap",
+    "retro-affine",
+    "retro-filter",
     "emissive",
     "wireframe",
     "texture",
     "texture-nearest",
     "texture-clamp",
+    "texture-options",
+    "texture-data",
     "alpha-test",
     "transparent",
     "material-maps",
@@ -27,6 +34,10 @@ const SCENES = [
     "double-sided",
     "shadow",
     "shadow-edge",
+    "shadow-spot",
+    "shadow-point",
+    "shadow-mixed",
+    "shadow-vertex",
     "lamps",
     "many-lamps",
     "translucent-clear",
@@ -58,6 +69,23 @@ const SCENES = [
     "tone-aces",
     "tone-agx",
     "tone-neutral",
+    "effect-bloom",
+    "effect-vignette",
+    "effect-grading",
+    "effect-pixelate",
+    "effect-dither",
+    "effect-custom",
+    "effect-scene-stage",
+    "effect-fxaa",
+    "effect-fxaa-scaled",
+    "effect-none",
+    "effect-clear",
+    "effect-split",
+    "effect-layers",
+    "effect-reinhard",
+    "effect-aces",
+    "effect-agx",
+    "effect-neutral",
 ];
 
 type Mode = "aliased" | "antialiased" | "compatibility";
@@ -124,7 +152,17 @@ for (const scene of SCENES) {
     });
 }
 
-for (const scene of ["standard", "texture", "shadow", "instances", "skinning", "custom-shader"]) {
+for (const scene of [
+    "standard",
+    "texture",
+    "shadow",
+    "instances",
+    "skinning",
+    "custom-shader",
+    "vertex-light",
+    "retro-affine",
+    "effect-bloom",
+]) {
     test(`${scene}: a compatibility-level device draws the same`, async ({ page }, info) => {
         const result = await compareScene(page, info, scene, "compatibility");
         expect(result.off8 / result.pixels).toBeLessThan(0.025);

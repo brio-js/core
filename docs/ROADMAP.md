@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2026-12-31 (v0.9.0).
+Last updated: 2027-01-01 (v0.10.0).
 
 ## Known issues
 
@@ -57,13 +57,26 @@ Last updated: 2026-12-31 (v0.9.0).
 
 ## Later
 
-- Image-based lighting, cascaded shadow maps and shadows from point and spot lights.
+- Image-based lighting and a sky.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
 - Joints between bodies.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
+
+## Done in v0.10.0
+
+The details are under `[0.10.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
+
+- Camera effects (R-06): bloom, vignette, color grading, pixelation and custom screen shaders over a float image with
+  tone mapping in one pass.
+- Anti-aliasing modes (Q-03): `antialias: "msaa" | "fxaa" | "none"`.
+- Low-fidelity rendering kit (R-13): `shading: "vertex"`, `BrioDither`, the include `<brio/retro>` and an example, on top
+  of a `clip()` hook, varyings, texture access and includes for surface shaders (part of R-04).
+- Shadows of point and spot lights, cascades for directional lights, and shadow maps that are drawn only when something in
+  them changes (R-07, without the `vertex()` hooks in the shadow pass and without PCSS).
+- Texture options per axis and per filter, textures from pixels, and the samplers of glTF models (R-02).
 
 ## Done in v0.9.0
 

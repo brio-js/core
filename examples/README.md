@@ -18,6 +18,7 @@ original work under the repository's MIT license.
 | [`3d-sector-museum`](./3d-sector-museum/)         | Nine rooms with sliding doors, of which only the ones in sight are drawn: `BrioSectors` with volumes, `connect` / `disconnect` as doors move, a map that follows the visitor's sector (`camera.sector`), `layerCullDistances` for small plates, and lamps moved to the rooms in sight                                                                                                 |
 | [`3d-uneven-steps`](./3d-uneven-steps/)           | A robot walks over blocks of different heights and slopes: `BrioTwoBoneIK` puts its feet on them, `BrioLookAt` turns its head to a light, `BrioSpringBones` swings its antenna and a `BrioSpring` moves its body with the ground; each can be turned off                                                                                                                              |
 | [`3d-shader-lab`](./3d-shader-lab/)               | Shader editor: the hooks of a `BrioShader` in GLSL and WGSL, compiled while you type, errors with the line of the hook (`shader.onCompile()`), the last good source kept on screen, and controls for the parameters made from comments (`@range`, `@color`); `?backend=` changes the language in use                                                                                  |
+| [`3d-retro-room`](./3d-retro-room/)               | The look of old consoles, with a switch for each technique: a surface shader with a `clip()` hook, a varying and the `<brio/retro>` include (vertex snapping, textures without perspective, three-point filtering), `shading: "vertex"`, `renderScale` with `upscale: "nearest"`, and `BrioDither`                                                                                    |
 
 The WebXR example is in [`brio-js/xr`](https://github.com/brio-js/xr/tree/main/examples/3d-vr-gallery).
 
@@ -44,6 +45,7 @@ Then open:
 - http://localhost:8080/examples/3d-sector-museum/
 - http://localhost:8080/examples/3d-uneven-steps/
 - http://localhost:8080/examples/3d-shader-lab/
+- http://localhost:8080/examples/3d-retro-room/
 
 Browsers keep audio muted until the first click or key press (autoplay policy); `BrioAudioMixer` resumes it
 automatically on that first interaction.

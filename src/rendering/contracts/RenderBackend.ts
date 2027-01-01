@@ -8,6 +8,7 @@ import { Mat4 } from "../../math/mat4";
 import { LightingEnvironment } from "../lighting";
 import type { RenderSubmission, SubmittedInstances } from "../gpu/RenderSubmission";
 import type { BrioRenderTarget } from "../BrioRenderTarget";
+import type { BrioEffect } from "../effects/index";
 
 /** `renderMesh3D` shadow flag: the mesh casts shadows. */
 export const SHADOW_CAST = 1;
@@ -90,10 +91,21 @@ export interface RenderCapabilities {
     readonly sprites2D: boolean;
     /** Whether passes with `RenderPassDescriptor.renderScale` below `1` draw fewer pixels (`false` when omitted). */
     readonly renderScale?: boolean;
+    /** Whether passes draw `RenderPassDescriptor.effects` (`false` when omitted). */
+    readonly effects?: boolean;
 }
 
 /** Smallest `RenderPassDescriptor.renderScale`. */
 export const MIN_RENDER_SCALE = 0.25;
+
+/** How jagged edges are smoothed (see `BrioGameConfig.antialias`). */
+export type AntialiasMode = "none" | "msaa" | "fxaa";
+
+/** Settings of the game that `BrioRenderer` passes to the factory of a backend. */
+export interface RenderBackendOptions {
+    /** How the edges of 3D objects are smoothed (defaults to `"msaa"`). */
+    antialias?: AntialiasMode;
+}
 
 /**
  * How a 3D pass drawn at a lower resolution is enlarged to its viewport:
@@ -256,6 +268,12 @@ export interface RenderPassDescriptor {
     renderScale?: number;
     /** How a pass with a `renderScale` below `1` is enlarged (`"linear"` when omitted). */
     upscale?: UpscaleFilter;
+    /**
+     * Effects over the picture of the pass, in order (`BrioCamera3D.effects`). With one enabled, the pass is drawn into a
+     * float image, and tone mapping becomes a step of its own. Ignored by passes into a render target or a presentation
+     * target.
+     */
+    effects?: readonly BrioEffect[] | undefined;
     /** View-projection matrix of the pass camera, shared by every draw of the pass (uploaded once per pass). */
     viewProjection: Mat4;
     /** Camera position, fog, tone mapping, exposure and shadow reuse of the pass. */

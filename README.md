@@ -111,7 +111,7 @@ Safari) and works with any bundler (Vite, esbuild, webpack, Rollup) or directly 
 
 ```html
 <script type="module">
-    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.9/dist/index.js";
+    import { BrioGame } from "https://cdn.jsdelivr.net/npm/@brio-js/core@0.10/dist/index.js";
 </script>
 ```
 
@@ -199,6 +199,7 @@ The [`examples/`](./examples/README.md) folder has five complete, runnable proje
 | **Orbit Gallery** | 3D | Procedural meshes, lights, an orbit camera, and mouse picking; add `?backend=webgpu`, `webgl2` or `canvas2d` to choose the renderer. |
 | **Lantern Courtyard** | 3D | Physically based materials, point and spot lights, shadows, fog, tone mapping, and a water pool written as a custom shader in GLSL and WGSL. |
 | **Shader Lab** | 3D | A shader editor: change the GLSL or the WGSL of a `BrioShader` and see it while you type, with the lines of the errors. |
+| **Retro Room** | 3D | The look of old consoles with a switch for each technique: snapped vertices, textures without perspective, light per vertex, three-point filtering, low resolution, and dithering. |
 
 To run them locally:
 
@@ -244,6 +245,7 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | **Screen** | `pixelRatio` keeps the game sharp on high-DPI screens; `game.useFullScreen("fit")` scales a fixed logical resolution to the window. Since v0.7, `"integer"` keeps pixel art even, and `game.rendering.renderScale` draws 3D with fewer pixels under a sharp interface. |
 | **Layers and cameras** | `BrioLayer` planes (`static` cached, `parallax`, `dynamic` culled, `ui` in screen space); one pass per `BrioCamera2D` / `BrioCamera3D` viewport for split-screen and minimaps. |
 | **Rendering backends** | The cascade picks WebGPU when available, then WebGL2, and moves to the next backend if one fails to initialize, ending with the Canvas2D rasterizer. `renderBackend` chooses where it starts. |
+| **Camera effects** | Since v0.10, `camera.effects` adds bloom, vignette, color grading, pixelation, dithering and your own screen shaders to a 3D camera, and `antialias` chooses between MSAA, FXAA and hard edges. |
 | **Lights** | `BrioLight` (`directional`, `ambient`, `hemisphere`, `point` and `spot`) per game or scene; without lights a default sky-and-sun rig is used. |
 | **Models** | `BrioModel` loads GLB, glTF, and OBJ/MTL with textures; names are namespaced as `"<model>/<name>"`. |
 
@@ -264,7 +266,7 @@ API reference with `npm run doc`.
 
 ## Status
 
-BrioJS is at **v0.9**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
+BrioJS is at **v0.10**, a preview for simple 2D and 3D games: the API is usable but may still change between minor
 versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 
 | Area | Status |
@@ -278,7 +280,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | 2D on the GPU | Sprites draw as instanced quads on WebGPU or WebGL2; text, tile maps and static layers join the same batches in v0.5, with raster planes (`BrioRasterPlane`) and layer scaling |
 | Particles | 2D emitters (`BrioParticleEmitter2D`) with values over life, bursts and additive blending, since v0.6; 3D emitters (`BrioParticleEmitter3D`) since v0.8 |
 | Text, tile maps (Tiled JSON / CSV), input map, high-DPI and fit-to-window | New in v0.2 |
-| Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3); toon shading since v0.8 |
+| Lights | Directional, ambient, hemisphere, point and spot lights (64 per view since v0.5), metallic-roughness shading, and directional shadows (since v0.3); toon shading since v0.8; cascades and shadows of point and spot lights since v0.10 |
 | glTF / GLB / OBJ | Static meshes, textures and the scene tree; `KHR_mesh_quantization` and extension decoders (`BrioModel.registerExtension`) since v0.3, meshoptimizer compression (`@brio-js/core/meshopt`) in v0.4; skeletons, skinning and animation clips (`BrioAnimator`) in v0.5; writing `.glb` files (`model.toGLB()`), rigs made in code, normal, metallic-roughness, occlusion and emissive maps and blended textures since v0.7; vertex colors, morph targets and meshes that change while they are drawn since v0.8 |
 | Web Audio | Buses (custom too), autoplay unlock, positional 2D and 3D sound with directional cones, music crossfades and ducking, a voice budget with virtual voices (since v0.3); reverb zones and sounds muffled behind walls since v0.7 |
 | WebGPU backend | Implemented and compared with WebGL2 pixel by pixel in Chromium with a software GPU; still to be measured on hardware and in Firefox and Safari |

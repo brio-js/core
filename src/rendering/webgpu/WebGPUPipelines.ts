@@ -14,6 +14,7 @@ import {
     DEPTH_WGSL,
     ERROR_MATERIAL_WGSL,
     FEATURE_TINT,
+    CLEAR_DEPTH_WGSL,
     FILL_WGSL,
     parameterLayout,
     SKINNED_DEPTH_WGSL,
@@ -148,7 +149,7 @@ function uniform(binding: number, visibility: GPUShaderStageFlags): GPUBindGroup
  * @internal
  */
 export class WebGPUPipelines {
-    /** Pass uniforms, lights, shadow map and its sampler. */
+    /** Pass uniforms, lights, shadow maps, their sampler and their uniforms. */
     public readonly frameLayout: GPUBindGroupLayout;
     /** Material uniforms, map and its sampler, parameters of the fragment and vertex hooks. */
     public readonly materialLayout: GPUBindGroupLayout;
@@ -171,6 +172,7 @@ export class WebGPUPipelines {
     readonly #lastVariants = new Map<number, ShaderVariant>();
     readonly #shaderVersions = new Map<number, number>();
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
+    #clearDepth: GPURenderPipeline | undefined;
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
     #errorVariant: ShaderVariant | undefined;
     #count: number = 0;
@@ -187,13 +189,14 @@ export class WebGPUPipelines {
         this.frameLayout = device.createBindGroupLayout({
             entries: [
                 uniform(0, VERTEX | FRAGMENT),
-                uniform(1, FRAGMENT),
+                uniform(1, VERTEX | FRAGMENT),
                 { binding: 2, visibility: FRAGMENT, texture: { sampleType: "depth" } },
                 { binding: 3, visibility: FRAGMENT, sampler: { type: "comparison" } },
+                uniform(4, VERTEX | FRAGMENT),
             ],
         });
         const materialEntries: GPUBindGroupLayoutEntry[] = [
-            uniform(0, FRAGMENT),
+            uniform(0, VERTEX | FRAGMENT),
             { binding: 1, visibility: FRAGMENT, texture: {} },
             { binding: 2, visibility: FRAGMENT, sampler: {} },
             uniform(3, FRAGMENT),
@@ -268,20 +271,22 @@ export class WebGPUPipelines {
 
     #createVariant(features: number, shader: BrioShader | undefined): ShaderVariant {
         const hooks = shader?.wgsl;
-        let sources = buildWgslSources(features, hooks);
+        let sources: WgslSources | undefined;
         let vertexParameters: readonly ParameterField[] = [];
         let fragmentParameters: readonly ParameterField[] = [];
         let failed = false;
         try {
+            sources = buildWgslSources(features, hooks);
             vertexParameters = parameterLayout(hooks?.vertex);
             fragmentParameters = parameterLayout(hooks?.fragment);
         } catch (err) {
             failed = true;
-            // Never drawn, but its modules must exist
-            sources = buildWgslSources(features);
+            sources = undefined;
             const message = err instanceof Error ? err.message : String(err);
             this.#report(features, shader, shader?.version ?? 0, [{ message }]);
         }
+        // The modules of a failed variant are never drawn with, but must exist
+        sources ??= buildWgslSources(features);
         const device = this.#device;
         const variant: ShaderVariant = {
             features,
@@ -436,6 +441,19 @@ export class WebGPUPipelines {
                 : `BrioJS WebGPUBackend: shader variant (features ${features}) failed; its meshes are drawn with the magenta error material.`,
             describeErrors(errors),
         );
+    }
+
+    /** Clears the depth of one tile of the shadow maps, while the others stay. */
+    public clearDepthPipeline(): GPURenderPipeline {
+        return (this.#clearDepth ??= this.#device.createRenderPipeline({
+            layout: this.#uniformPipelineLayout,
+            vertex: { module: this.#device.createShaderModule({ code: CLEAR_DEPTH_WGSL }) },
+            depthStencil: {
+                format: SHADOW_FORMAT,
+                depthCompare: "always",
+                depthWriteEnabled: true,
+            },
+        }));
     }
 
     /**

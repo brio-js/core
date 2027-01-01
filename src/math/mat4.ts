@@ -448,7 +448,8 @@ export function lookAt(out: Mat4, eye: Vec3, target: Vec3, up: Vec3): Mat4 {
     let zy = eye.y - target.y;
     let zz = eye.z - target.z;
 
-    let len = Math.hypot(zx, zy, zz);
+    // Not `Math.hypot`, which allocates
+    let len = Math.sqrt(zx * zx + zy * zy + zz * zz);
     if (len === 0) {
         return identity(out);
     }
@@ -459,7 +460,7 @@ export function lookAt(out: Mat4, eye: Vec3, target: Vec3, up: Vec3): Mat4 {
     let xx = up.y * zz - up.z * zy;
     let xy = up.z * zx - up.x * zz;
     let xz = up.x * zy - up.y * zx;
-    len = Math.hypot(xx, xy, xz);
+    len = Math.sqrt(xx * xx + xy * xy + xz * xz);
     if (len === 0) {
         xx = 0;
         xy = 0;

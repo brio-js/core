@@ -1,6 +1,8 @@
 import { spriteLightsWgsl } from "../gpu/SpriteLights";
 import { ADDITIVE_SLOT, NORMAL_SLOT, SPRITE_TEXTURE_SLOTS } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
+import { definesFunction } from "../../assets/ShaderIncludes";
+import { insertHook, preprocessWgsl } from "../gpu/WgslSource";
 import {
     FEATURE_ALPHA_TEST,
     FEATURE_DETAIL_MAPS,
@@ -10,13 +12,21 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
+    FEATURE_VERTEX_LIGHT,
     FEATURE_STANDARD,
     FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
-import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
+import { SRGB_WGSL, TONE_MAP_WGSL } from "../gpu/ToneMapping";
+import {
+    MAX_DIRECTIONAL_LIGHTS,
+    MAX_LIGHTS_PER_DRAW,
+    MAX_PUNCTUAL_LIGHTS,
+    MAX_SHADOW_VIEWS,
+} from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
 // the same uniform layouts (`gpu/FrameBlocks.ts`): a change to one shading formula goes into both files, and the
@@ -35,7 +45,7 @@ struct BrioPass {
     cameraPosition: vec4f, // w: exposure
     fogColor: vec4f,       // w: mode
     fogParams: vec4f,      // near, far, density, tone mapping
-    timeParams: vec4f,     // time, encode sRGB
+    timeParams: vec4f,     // time, encode sRGB, size of the picture in pixels
     viewProj: mat4x4f,
     shadowMatrix: mat4x4f,
     shadowParams: vec4f,   // depth bias, normal bias, texel, light index
@@ -44,6 +54,7 @@ struct BrioPass {
 @group(0) @binding(0) var<uniform> frame: BrioPass;
 var<private> TIME: f32;
 var<private> CAMERA_POSITION: vec3f;
+var<private> RESOLUTION: vec2f;
 `;
 
 /**
@@ -73,15 +84,115 @@ fn skinVertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>, join
 }`;
 }
 
+/** Uniforms of the material. */
+const MATERIAL = `struct Material {
+    color: vec4f,
+    emissive: vec4f,  // w: alpha cutoff
+    surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
+    // Indices of the point and spot lights of this draw, -1 after the last one
+    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
+};
+@group(1) @binding(0) var<uniform> material: Material;`;
+
+/** The lights of the pass. */
+const LIGHTS = `struct BrioLights {
+    ambient: vec4f, sky: vec4f, ground: vec4f, count: vec4f,
+    dirDirection: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>, dirColor: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>,
+    punctualPosition: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualColor: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
+    punctualDirection: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualCone: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
+};
+@group(0) @binding(1) var<uniform> lights: BrioLights;`;
+
+/** The shadow maps of a pass that has more than one (`ShadowAtlas.block`). */
+const SHADOWS = `struct BrioShadows {
+    // Index of the directional light that casts shadows, its cascades, size of a texel
+    info: vec4f,
+    // From the world to the texture
+    views: array<mat4x4f, ${MAX_SHADOW_VIEWS}>,
+    // First and last place that a view may read
+    rects: array<vec4f, ${MAX_SHADOW_VIEWS}>,
+    // Bias, normal bias, strength, and what the normal bias grows by with the distance to the light
+    offsets: array<vec4f, ${MAX_SHADOW_VIEWS}>,
+};
+@group(0) @binding(4) var<uniform> shadows: BrioShadows;`;
+
+/** Light that arrives from a point or spot light. */
+const ATTENUATION = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
+fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
+    let range = lights.punctualPosition[i].w;
+    var attenuation = 1.0 / max(pow(dist, lights.punctualCone[i].y), 1e-4);
+    if (range > 0.0) {
+        let ratio = dist / range;
+        let window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+        attenuation *= window * window;
+    }
+    if (lights.punctualColor[i].w > 1.5) {
+        let cosAngle = dot(-toLight, lights.punctualDirection[i].xyz);
+        let cosOuter = lights.punctualDirection[i].w;
+        let t = clamp((cosAngle - cosOuter) / max(lights.punctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
+        attenuation *= t * t;
+    }
+    return attenuation;
+}`;
+
+/** Lines replaced by the fields of the `BrioVaryings` of a hook. */
+const VARYINGS_MARKER = "//<brio-varyings>";
+const VARYINGS_OUT_MARKER = "//<brio-varyings-out>";
+const VARYINGS_IN_MARKER = "//<brio-varyings-in>";
+/** First location of the varyings of hooks, and how many there can be (a compatibility device has 15 locations). */
+const VARYINGS_LOCATION = 9;
+const MAX_VARYINGS = 6;
+
 const VERTEX = `${PASS}
 #ifdef USE_SKINNING
 ${skinning(2)}
 #endif
 #ifdef USE_VERTEX_HOOK
+var<private> UV: vec2f;
 ${VERTEX_HOOK_MARKER}
 #ifdef VERTEX_PARAMETERS
 @group(1) @binding(4) var<uniform> parameters: BrioParameters;
 #endif
+#ifdef USE_VARYINGS
+var<private> varyings: BrioVaryings;
+#endif
+#endif
+#ifdef VERTEX_LIGHT
+${MATERIAL}
+${LIGHTS}
+${ATTENUATION}
+#ifdef SHADOW_ATLAS
+${SHADOWS}
+#endif
+// Light of a vertex, and apart from it that of the light with a shadow (see the GLSL twin)
+struct VertexLight { light: vec3f, shadowed: vec3f };
+fn lightVertex(normal: vec3f, worldPosition: vec3f) -> VertexLight {
+#ifdef SHADOW_ATLAS
+    let shadowLight = i32(shadows.info.x);
+#else
+#ifdef USE_SHADOW
+    let shadowLight = i32(frame.shadowParams.w);
+#else
+    let shadowLight = -1;
+#endif
+#endif
+    let directionalCount = i32(lights.count.x);
+    let punctualCount = i32(lights.count.y);
+    var out: VertexLight;
+    for (var i = 0; i < directionalCount; i++) {
+        let light = lights.dirColor[i].rgb * max(dot(normal, lights.dirDirection[i].xyz), 0.0);
+        if (i == shadowLight) { out.shadowed = light; } else { out.light += light; }
+    }
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
+        var toLight = lights.punctualPosition[i].xyz - worldPosition;
+        let dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        out.light += lights.punctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+    }
+    return out;
+}
 #endif
 struct VertexIn {
     @location(0) position: vec3f,
@@ -113,6 +224,10 @@ struct Varyings {
 #ifdef USE_VERTEX_COLORS
     @location(6) color: vec4f,
 #endif
+#ifdef VERTEX_LIGHT
+    @location(7) light: vec3f, @location(8) shadowedLight: vec3f,
+#endif
+${VARYINGS_MARKER}
 };
 #ifdef USE_PARTICLES
 // The columns of the instance hold a particle and not a matrix (SubmittedInstances.particles, see the GLSL twin)
@@ -147,12 +262,16 @@ struct Varyings {
 @vertex fn vs(in: VertexIn) -> Varyings {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
+    RESOLUTION = frame.timeParams.zw;
     var position = in.position;
     var normal = in.normal;
 #ifdef USE_SKINNING
     skinVertex(&position, &normal, in.joints, in.weights, in.skinBase);
 #endif
 #ifdef USE_VERTEX_HOOK
+    UV = in.uv;
+#endif
+#ifdef CALL_VERTEX
     vertex(&position, &normal);
 #endif
     let world = mat4x4f(in.w0, in.w1, in.w2, in.w3) * vec4f(position, 1.0);
@@ -166,20 +285,23 @@ struct Varyings {
 #ifdef USE_VERTEX_COLORS
     out.color = in.color;
 #endif
-    out.clip = frame.viewProj * world;
+#ifdef VERTEX_LIGHT
+    let light = lightVertex(normalize(out.normal), world.xyz);
+    out.light = light.light;
+    out.shadowedLight = light.shadowed;
+#endif
+    var clipPosition = frame.viewProj * world;
+#ifdef CALL_CLIP
+    clip(&clipPosition);
+#endif
+${VARYINGS_OUT_MARKER}
+    out.clip = clipPosition;
     return out;
 }
 #endif`;
 
 const FRAGMENT = `${PASS}
-struct Material {
-    color: vec4f,
-    emissive: vec4f,  // w: alpha cutoff
-    surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
-    // Indices of the point and spot lights of this draw, -1 after the last one
-    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
-};
-@group(1) @binding(0) var<uniform> material: Material;
+${MATERIAL}
 #ifdef USE_MAP
 @group(1) @binding(1) var map: texture_2d<f32>;
 @group(1) @binding(2) var mapSampler: sampler;
@@ -195,50 +317,62 @@ struct Material {
 @group(1) @binding(12) var emissiveSampler: sampler;
 #endif
 #ifdef USE_LIGHTING
-struct BrioLights {
-    ambient: vec4f, sky: vec4f, ground: vec4f, count: vec4f,
-    dirDirection: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>, dirColor: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>,
-    punctualPosition: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualColor: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
-    punctualDirection: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualCone: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
-};
-@group(0) @binding(1) var<uniform> lights: BrioLights;
+${LIGHTS}
 #endif
 #ifdef USE_SHADOW
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
 @group(0) @binding(3) var shadowSampler: sampler_comparison;
+#ifdef SHADOW_ATLAS
+${SHADOWS}
+#endif
 #endif
 const PI = 3.141592653589793;
 struct BrioSurface {
     baseColor: vec3f, opacity: f32, normal: vec3f, emissive: vec3f,
     roughness: f32, metalness: f32, worldPosition: vec3f, uv: vec2f,
 };
+#ifdef USE_MAP
+// Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
+fn mapAt(uv: vec2f) -> vec2f {
+#ifdef PREMULTIPLIED_MAP
+    return vec2f(uv.x, 1.0 - uv.y);
+#else
+    return uv;
+#endif
+}
+// The color map, in linear light and not multiplied by alpha
+fn straightMap(texel: vec4f) -> vec4f {
+#ifdef PREMULTIPLIED_MAP
+    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
+    return vec4f(texel.rgb / max(texel.a, 1e-4), texel.a);
+#else
+    return texel;
+#endif
+}
+#endif
 #ifdef USE_SURFACE_HOOK
+var<private> COLOR: vec4f;
+var<private> MAP_SIZE: vec2f = vec2f(1.0);
+#ifdef USE_MAP
+fn sampleMap(uv: vec2f) -> vec4f { return straightMap(textureSample(map, mapSampler, mapAt(uv))); }
+fn sampleMapLevel(uv: vec2f, level: f32) -> vec4f {
+    return straightMap(textureSampleLevel(map, mapSampler, mapAt(uv), level));
+}
+#else
+fn sampleMap(uv: vec2f) -> vec4f { return vec4f(1.0); }
+fn sampleMapLevel(uv: vec2f, level: f32) -> vec4f { return vec4f(1.0); }
+#endif
 ${SURFACE_HOOK_MARKER}
 #ifdef FRAGMENT_PARAMETERS
 @group(1) @binding(3) var<uniform> parameters: BrioParameters;
 #endif
+#ifdef USE_VARYINGS
+var<private> varyings: BrioVaryings;
 #endif
-fn linearToSrgb(c: vec3f) -> vec3f {
-    return select(pow(c, vec3f(0.41666)) * 1.055 - vec3f(0.055), c * 12.92, c <= vec3f(0.0031308));
-}
+#endif
+${SRGB_WGSL}
 #ifdef USE_LIGHTING
-// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
-fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
-    let range = lights.punctualPosition[i].w;
-    var attenuation = 1.0 / max(pow(dist, lights.punctualCone[i].y), 1e-4);
-    if (range > 0.0) {
-        let ratio = dist / range;
-        let window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-        attenuation *= window * window;
-    }
-    if (lights.punctualColor[i].w > 1.5) {
-        let cosAngle = dot(-toLight, lights.punctualDirection[i].xyz);
-        let cosOuter = lights.punctualDirection[i].w;
-        let t = clamp((cosAngle - cosOuter) / max(lights.punctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
-        attenuation *= t * t;
-    }
-    return attenuation;
-}
+${ATTENUATION}
 #ifdef STANDARD_SHADING
 fn distributionGGX(NoH: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
@@ -280,6 +414,62 @@ fn toonLight(light: f32, steps: f32, edge: f32) -> f32 {
     return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
 }
 #endif
+#ifdef SHADOW_ATLAS
+// Percentage-closer filtering of view v around p, a place in the texture (see the GLSL twin)
+fn viewShadow(v: i32, p: vec3f, bias: f32) -> f32 {
+    let rect = shadows.rects[v];
+    var sum = 0.0;
+    for (var x = -1; x <= 1; x++) {
+        for (var y = -1; y <= 1; y++) {
+            let at = clamp(p.xy + vec2f(f32(x), f32(y)) * shadows.info.z, rect.xy, rect.zw);
+            sum += textureSampleCompareLevel(shadowMap, shadowSampler, at, p.z - bias);
+        }
+    }
+    return sum / 9.0;
+}
+// Fraction of the directional light that arrives: the first cascade that holds the place, mixed with the next one near
+// its border. The last one fades out
+fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
+    let cascades = i32(shadows.info.y);
+    var light = 0.0;
+    var left = 1.0;
+    for (var v = 0; v < cascades; v++) {
+        if (left <= 0.0) { break; }
+        let offsets = shadows.offsets[v];
+        let p = (shadows.views[v] * vec4f(worldPosition + normal * offsets.y, 1.0)).xyz;
+        let rect = shadows.rects[v];
+        let inside = min(p.xy - rect.xy, rect.zw - p.xy) / (rect.z - rect.x);
+        let share = left * saturate(min(inside.x, inside.y) * 12.0);
+        if (share <= 0.0 || p.z >= 1.0) { continue; }
+        light += share * mix(1.0, viewShadow(v, p, offsets.x), offsets.z);
+        left -= share;
+    }
+    return light + left;
+}
+// Fraction of point or spot light i that arrives. A point light has six views, one per side of a cube around it
+fn punctualShadow(i: i32, dist: f32, toLight: vec3f, normal: vec3f, worldPosition: vec3f) -> f32 {
+    var v = i32(lights.punctualCone[i].z) - 1;
+    if (v < 0) { return 1.0; }
+    // The same for the six views
+    let offsets = shadows.offsets[v];
+    let position = worldPosition + normal * (offsets.y + offsets.w * dist) + toLight * offsets.x;
+    if (lights.punctualColor[i].w < 1.5) {
+        // The side of the moved position: the surface itself may be on the side next to it
+        let ray = position - lights.punctualPosition[i].xyz;
+        let side = abs(ray);
+        if (side.x >= side.y && side.x >= side.z) { v += select(1, 0, ray.x > 0.0); }
+        else if (side.y >= side.z) { v += select(3, 2, ray.y > 0.0); }
+        else { v += select(5, 4, ray.z > 0.0); }
+    }
+    let clip = shadows.views[v] * vec4f(position, 1.0);
+    let rect = shadows.rects[v];
+    if (clip.w <= 0.0) { return 1.0; }
+    let p = clip.xyz / clip.w;
+    let margin = shadows.info.z * 2.0;
+    if (any(p.xy < rect.xy - margin) || any(p.xy > rect.zw + margin)) { return 1.0; }
+    return mix(1.0, viewShadow(v, p, 0.0), offsets.z);
+}
+#else
 #ifdef USE_SHADOW
 // 3x3 percentage-closer filtering on top of the hardware 2x2 comparison, so edges stay soft
 fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
@@ -302,40 +492,8 @@ fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
     return mix(1.0, sum / 9.0, frame.shadowStrength.x * fade);
 }
 #endif
-fn toneMap(input: vec3f, mode: f32) -> vec3f {
-    var color = input;
-    if (mode < 0.5) { return color; }
-    if (mode < 1.5) { return color / (1.0 + color); }
-    if (mode < 2.5) {
-        // ACES filmic fitted curve (Narkowicz)
-        color *= 0.6;
-        return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
-    }
-    if (mode < 3.5) {
-        // AgX base contrast approximation (sigmoid fit of the AgX transform)
-        const agxIn = mat3x3f(0.842479, 0.0423304, 0.0423738, 0.0784336, 0.878468, 0.0784336, 0.0792237, 0.0791661, 0.879142);
-        const agxOut = mat3x3f(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.15190, -0.0980435, -0.0990297, -0.0989612, 1.15107);
-        var x = agxIn * max(color, vec3f(1e-10));
-        x = clamp((log2(x) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
-        let x2 = x * x;
-        let x4 = x2 * x2;
-        x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-        return clamp(pow(max(agxOut * x, vec3f(0.0)), vec3f(2.2)), vec3f(0.0), vec3f(1.0));
-    }
-    // Khronos PBR Neutral
-    const startCompression = 0.8 - 0.04;
-    const desaturation = 0.15;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color -= offset;
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) { return color; }
-    let d = 1.0 - startCompression;
-    let newPeak = 1.0 - d * d / (peak + d - startCompression);
-    color *= newPeak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return mix(color, vec3f(newPeak), g);
-}
+#endif
+${TONE_MAP_WGSL}
 struct FragmentIn {
     @builtin(front_facing) frontFacing: bool,
     @location(0) normal: vec3f,
@@ -350,6 +508,10 @@ struct FragmentIn {
 #ifdef USE_VERTEX_COLORS
     @location(6) color: vec4f,
 #endif
+#ifdef VERTEX_LIGHT
+    @location(7) light: vec3f, @location(8) shadowedLight: vec3f,
+#endif
+${VARYINGS_MARKER}
 };
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
@@ -373,6 +535,7 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 @fragment fn fs(in: FragmentIn) -> @location(0) vec4f {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
+    RESOLUTION = frame.timeParams.zw;
     var base = material.color;
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
@@ -383,16 +546,15 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 #ifdef USE_PARTICLES
     base *= in.particle;
 #endif
-#ifdef USE_MAP
-#ifdef PREMULTIPLIED_MAP
-    // Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
-    var texel = textureSample(map, mapSampler, vec2f(in.uv.x, 1.0 - in.uv.y));
-    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
-    texel = vec4f(texel.rgb / max(texel.a, 1e-4), texel.a);
-#else
-    let texel = textureSample(map, mapSampler, in.uv);
+#ifdef USE_SURFACE_HOOK
+    COLOR = base;
+${VARYINGS_IN_MARKER}
 #endif
-    base *= texel;
+#ifdef USE_MAP
+#ifdef USE_SURFACE_HOOK
+    MAP_SIZE = vec2f(textureDimensions(map));
+#endif
+    base *= straightMap(textureSample(map, mapSampler, mapAt(in.uv)));
 #endif
 #ifdef FLAT_SHADED
     // Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy: the operands swap
@@ -439,11 +601,16 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     let punctualCount = i32(lights.count.y);
 #ifdef USE_SHADOW
 #ifdef USE_DETAIL_MAPS
-    let shadow = shadowFactor(meshNormal, in.worldPosition);
+    let shadowNormal = meshNormal;
 #else
-    let shadow = shadowFactor(normal, in.worldPosition);
+    let shadowNormal = normal;
 #endif
+    let shadow = shadowFactor(shadowNormal, in.worldPosition);
+#ifdef SHADOW_ATLAS
+    let shadowLight = i32(shadows.info.x);
+#else
     let shadowLight = i32(frame.shadowParams.w);
+#endif
 #else
     let shadow = 1.0;
     let shadowLight = -1;
@@ -469,11 +636,18 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        lit += shadeStandard(normal, V, toLight, lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight), diffuseColor, f0, alpha);
+        var radiance = lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+#ifdef SHADOW_ATLAS
+        radiance *= punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
+#endif
+        lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
     }
     color = lit;
 #else
     var irradiance = ambient;
+#ifdef VERTEX_LIGHT
+    irradiance += in.light + in.shadowedLight * shadow;
+#else
 #ifdef TOON_SHADING
     let toonEdge = length(fwidth(normal));
 #endif
@@ -495,8 +669,12 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 #ifdef TOON_SHADING
         lambert = toonLight(lambert, toonSteps, toonEdge);
 #endif
+#ifdef SHADOW_ATLAS
+        lambert *= punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
+#endif
         irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
+#endif
     color *= irradiance;
 #endif
 #endif
@@ -566,6 +744,12 @@ export const FILL_WGSL = `
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn fs() -> @location(0) vec4f { return color; }`;
+
+/** Clears the depth of the viewport, for a pass that keeps the rest of its texture. @internal */
+export const CLEAR_DEPTH_WGSL = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0);
+}`;
 
 /** Draws one mip level from the level above it. @internal */
 export const MIPMAP_WGSL = `
@@ -793,19 +977,23 @@ ${SURFACE_HOOK_MARKER}
  * @param hooks WGSL hooks
  */
 export function buildCanvasWgsl(hooks: BrioShaderHooks): WgslSources {
-    const stage = (source: string, hook: string | undefined): string => {
+    const build = (
+        source: string,
+        marker: string,
+        hook: string | undefined,
+    ): { code: string; hookOffset: number } => {
         const defines = new Set<string>();
         if (hook) defines.add("USE_HOOK");
         if (hook && PARAMETERS_STRUCT.test(hook)) defines.add("HOOK_PARAMETERS");
-        return preprocessWgsl(source, defines);
+        return insertHook(preprocessWgsl(source, defines), marker, hook, defines);
     };
-    const vertex = stage(CANVAS_VERTEX, hooks.vertex);
-    const fragment = stage(CANVAS_FRAGMENT, hooks.fragment);
+    const vertex = build(CANVAS_VERTEX, VERTEX_HOOK_MARKER, hooks.vertex);
+    const fragment = build(CANVAS_FRAGMENT, SURFACE_HOOK_MARKER, hooks.fragment);
     return {
-        vertex: vertex.replace(VERTEX_HOOK_MARKER, () => hooks.vertex ?? ""),
-        fragment: fragment.replace(SURFACE_HOOK_MARKER, () => hooks.fragment ?? ""),
-        vertexHookOffset: vertex.split("\n").indexOf(VERTEX_HOOK_MARKER),
-        fragmentHookOffset: fragment.split("\n").indexOf(SURFACE_HOOK_MARKER),
+        vertex: vertex.code,
+        fragment: fragment.code,
+        vertexHookOffset: vertex.hookOffset,
+        fragmentHookOffset: fragment.hookOffset,
     };
 }
 
@@ -855,29 +1043,6 @@ struct V {
     return vec4f(faded, color.a) * min(look.x, 1.0) * v.fog.a;
 }`;
 
-/**
- * Selects the lines of `source` for a set of names: `#ifdef X`, `#ifndef X`, `#else` and `#endif`, each on its own line
- * (GLSL variants use the driver's preprocessor, and WGSL has none).
- *
- * @internal
- * @param source WGSL with directives
- * @param defines Names that are defined
- * @returns The WGSL that is left
- */
-export function preprocessWgsl(source: string, defines: ReadonlySet<string>): string {
-    const out: string[] = [];
-    const stack: boolean[] = [];
-    for (const line of source.split("\n")) {
-        const directive = /^\s*#(ifdef|ifndef|else|endif)\b\s*(\w*)/.exec(line);
-        if (!directive) {
-            if (!stack.includes(false)) out.push(line);
-        } else if (directive[1] === "else") stack.push(!stack.pop());
-        else if (directive[1] === "endif") stack.pop();
-        else stack.push(defines.has(directive[2]) === (directive[1] === "ifdef"));
-    }
-    return out.join("\n");
-}
-
 /** WGSL modules of one shader variant, and where the user's hooks start in them. @internal */
 export interface WgslSources {
     vertex: string;
@@ -904,29 +1069,98 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_ALPHA_TEST) defines.add("USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
     if (features & FEATURE_TOON) defines.add("TOON_SHADING");
+    if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
+    if (features & FEATURE_SHADOW_ATLAS) defines.add("SHADOW_ATLAS");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");
     if (features & FEATURE_VERTEX_COLORS) defines.add("USE_VERTEX_COLORS");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
-    if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
+    if (hooks?.vertex) {
+        defines.add("USE_VERTEX_HOOK");
+        const clips = definesFunction(hooks.vertex, "clip");
+        if (clips) defines.add("CALL_CLIP");
+        // With neither of them, the compiler says what is missing
+        if (!clips || definesFunction(hooks.vertex, "vertex")) defines.add("CALL_VERTEX");
+    }
     if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
-    if (hooks?.vertex && PARAMETERS_STRUCT.test(hooks.vertex)) defines.add("VERTEX_PARAMETERS");
-    if (hooks?.fragment && PARAMETERS_STRUCT.test(hooks.fragment))
-        defines.add("FRAGMENT_PARAMETERS");
-    const vertex = preprocessWgsl(VERTEX, defines);
-    const fragment = preprocessWgsl(FRAGMENT, defines);
+    const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, hooks?.vertex, "VERTEX", defines);
+    const fragment = stage(FRAGMENT, SURFACE_HOOK_MARKER, hooks?.fragment, "FRAGMENT", defines);
     return {
-        vertex: vertex.replace(VERTEX_HOOK_MARKER, () => hooks?.vertex ?? ""),
-        fragment: fragment.replace(SURFACE_HOOK_MARKER, () => hooks?.fragment ?? ""),
-        vertexHookOffset: vertex.split("\n").indexOf(VERTEX_HOOK_MARKER),
-        fragmentHookOffset: fragment.split("\n").indexOf(SURFACE_HOOK_MARKER),
+        vertex: vertex.code,
+        fragment: fragment.code,
+        vertexHookOffset: vertex.hookOffset,
+        fragmentHookOffset: fragment.hookOffset,
     };
 }
 
+/** One stage of a surface shader, with its hook and the varyings that the hook declares. */
+function stage(
+    source: string,
+    marker: string,
+    hook: string | undefined,
+    name: "VERTEX" | "FRAGMENT",
+    shared: ReadonlySet<string>,
+): { code: string; hookOffset: number } {
+    const defines = new Set(shared);
+    // An include tests this name for what only the fragment stage can read, as the GLSL stages do
+    if (name === "VERTEX") defines.delete("USE_SURFACE_HOOK");
+    if (hook && PARAMETERS_STRUCT.test(hook)) defines.add(`${name}_PARAMETERS`);
+    const varyings = varyingFields(hook);
+    if (varyings.length > 0) defines.add("USE_VARYINGS");
+    const fields = varyings.map(
+        ({ type }, i) => `    @location(${VARYINGS_LOCATION + i}) brio_${i}: ${type},`,
+    );
+    const writes = varyings.map(({ name: field }, i) => `    out.brio_${i} = varyings.${field};`);
+    const reads = varyings.map(({ name: field }, i) => `    varyings.${field} = in.brio_${i};`);
+    const built = insertHook(preprocessWgsl(source, defines), marker, hook, defines);
+    built.code = built.code
+        .replace(VARYINGS_MARKER, () => fields.join("\n"))
+        .replace(VARYINGS_OUT_MARKER, () => writes.join("\n"))
+        .replace(VARYINGS_IN_MARKER, () => reads.join("\n"));
+    return built;
+}
+
+const VARYINGS_STRUCT = /\bstruct\s+BrioVaryings\s*\{([^}]*)\}/;
 const PARAMETERS_STRUCT = /\bstruct\s+BrioParameters\s*\{([^}]*)\}/;
+
+/** Name, type and floats of each field of a struct that a WGSL hook declares for the engine to fill or to carry. */
+function structFields(
+    source: string | undefined,
+    pattern: RegExp,
+    struct: string,
+): { name: string; type: string; size: number }[] {
+    const fields: { name: string; type: string; size: number }[] = [];
+    const code = (source ?? "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const body = pattern.exec(code)?.[1];
+    if (body === undefined) return fields;
+    for (const field of body.split(",")) {
+        const text = field.trim();
+        if (text === "") continue;
+        const match = /^(\w+)\s*:\s*(?:(f32)|vec([234])(?:f|\s*<\s*f32\s*>))$/.exec(text);
+        if (!match) {
+            throw new Error(
+                `${struct} field '${text}' is not supported: use f32, vec2f, vec3f or vec4f.`,
+            );
+        }
+        const size = match[2] ? 1 : Number(match[3]);
+        fields.push({ name: match[1], type: size === 1 ? "f32" : `vec${size}f`, size });
+    }
+    return fields;
+}
+
+/** Fields of the `struct BrioVaryings { ... }` of a hook: what goes from the vertex hook to the fragment hook. */
+function varyingFields(source: string | undefined): { name: string; type: string }[] {
+    const fields = structFields(source, VARYINGS_STRUCT, "BrioVaryings");
+    if (fields.length > MAX_VARYINGS) {
+        throw new Error(
+            `BrioVaryings has ${fields.length} fields, more than the limit of ${MAX_VARYINGS}.`,
+        );
+    }
+    return fields;
+}
 
 /** One field of a hook's `BrioParameters` struct. @internal */
 export interface ParameterField {
@@ -951,24 +1185,12 @@ export const MAX_PARAMETER_FLOATS = 64;
  */
 export function parameterLayout(source: string | undefined): readonly ParameterField[] {
     const fields: ParameterField[] = [];
-    const code = (source ?? "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-    const body = PARAMETERS_STRUCT.exec(code)?.[1];
-    if (body === undefined) return fields;
     let offset = 0;
-    for (const field of body.split(",")) {
-        const text = field.trim();
-        if (text === "") continue;
-        const match = /^(\w+)\s*:\s*(?:(f32)|vec([234])(?:f|\s*<\s*f32\s*>))$/.exec(text);
-        if (!match) {
-            throw new Error(
-                `BrioParameters field '${text}' is not supported: use f32, vec2f, vec3f or vec4f.`,
-            );
-        }
-        const size = match[2] ? 1 : Number(match[3]);
+    for (const { name, size } of structFields(source, PARAMETERS_STRUCT, "BrioParameters")) {
         // A vec3f aligns like a vec4f, and the next f32 may use its fourth component
         const align = size === 3 ? 4 : size;
         offset = Math.ceil(offset / align) * align;
-        fields.push({ name: match[1], size, offset });
+        fields.push({ name, size, offset });
         offset += size;
     }
     if (offset > MAX_PARAMETER_FLOATS) {

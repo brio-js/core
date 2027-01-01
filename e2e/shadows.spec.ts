@@ -1,4 +1,6 @@
 import { expect, test } from "./fixtures";
+import { countShadowDraws, SHADOW_DRAWS } from "./shadowMaps";
+import type { ParityPage } from "./webgpu/page";
 
 // Directional shadows in a real WebGL2 context: a caster outside the camera frustum still darkens the visible floor.
 // Before the fix the compositor dropped culled meshes before the shadow pass, so the shadow of anything just past
@@ -71,4 +73,22 @@ test("a caster outside the view still shadows the visible floor", async ({ page 
     expect(result.shadowOnly).toBe(1);
     // Its shadow darkens the image compared with the same frame where it casts nothing
     expect(result.lit - result.shadowed).toBeGreaterThan(5);
+});
+
+// `webgpu/parity.spec.ts` compares these pictures with WebGPU
+for (const name of ["shadow-spot", "shadow-point", "shadow-mixed"]) {
+    test(`${name} matches its golden frame`, async ({ page }) => {
+        await page.goto("/e2e/pages/blank.html");
+        await page.evaluate(async (scene) => {
+            const parity = (await import("/e2e/pages/parity.js" as string)) as ParityPage;
+            await parity.start(parity.scenes[scene], "webgl2");
+        }, name);
+        await expect(page.locator("canvas")).toHaveScreenshot(`${name}.png`);
+    });
+}
+
+test("a scene at rest draws no shadow after its first frame, and a moving object only its maps", async ({
+    page,
+}) => {
+    expect(await countShadowDraws(page, "webgl2")).toEqual(SHADOW_DRAWS);
 });

@@ -2,6 +2,7 @@ import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioVec3, Mat4, Matrix4, Vec3, Vector3 } from "../math/index";
 import { ScratchVec3 } from "../math/scratch";
 import type { BrioObject3D } from "../objects/BrioObject3D";
+import type { BrioEffect } from "../rendering/effects/index";
 import type { BrioRenderTarget } from "../rendering/BrioRenderTarget";
 import type { UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import type { BrioCamera2D } from "./BrioCamera2D";
@@ -119,6 +120,8 @@ export interface BrioCamera3DOptions {
     renderScale?: number;
     /** How a lower resolution is enlarged (see `BrioCamera3D.upscale`). */
     upscale?: UpscaleFilter;
+    /** Effects over the picture of the camera (see `BrioCamera3D.effects`). */
+    effects?: readonly BrioEffect[];
     /** Image that the camera draws into instead of the canvas (see `BrioCamera3D.renderTarget`). */
     renderTarget?: BrioRenderTarget;
     /** Place of the camera among the 2D layers (see `BrioCamera3D.layerOrder`). */
@@ -218,9 +221,26 @@ export class BrioCamera3D {
     /** How a `renderScale` below `1` is enlarged; `undefined` (the default) follows `game.rendering.upscale`. */
     public upscale?: UpscaleFilter;
     /**
+     * Effects over the picture of this camera, drawn in order: `BrioBloom`, `BrioVignette`, `BrioColorGrading`,
+     * `BrioPixelate`, or your own shader in a `BrioScreenEffect`. Effects of the `"scene"` stage and the bloom run before
+     * tone mapping, whatever their place in the list, and the others after it. 2D layers and the UI are not affected.
+     *
+     * With an effect enabled, the camera is drawn into an image of float numbers first, which costs memory and time; with
+     * none, nothing is allocated. The image keeps light brighter than white until tone mapping, which then also covers
+     * `clearColor` and blends translucent objects in linear light, so both can look different from a camera without
+     * effects. Needs WebGPU or WebGL2, and does not apply to a camera with a `renderTarget` or in a headset.
+     *
+     * @example
+     * ```ts
+     * camera.toneMapping = "aces";
+     * camera.effects.push(new BrioBloom(), new BrioVignette({ strength: 0.4 }));
+     * ```
+     */
+    public effects: BrioEffect[] = [];
+    /**
      * Image that the camera draws into instead of the canvas, for a minimap, a mirror or a security screen: a material
      * shows it with `renderTarget.texture()`. These cameras draw first in each frame, `viewport` is a part of the
-     * image, and `renderScale`, `layerOrder` and `pixelCamera` do not apply. They are never the camera that hears sounds
+     * image, and `renderScale`, `effects`, `layerOrder` and `pixelCamera` do not apply. They are never the camera that hears sounds
      * or that `game.pick()` uses by default. The image is upright on the meshes that the engine makes, and upside down on
      * those of glTF files, whose V goes down. Needs WebGPU or WebGL2.
      *
@@ -335,6 +355,7 @@ export class BrioCamera3D {
         this.cullingMask = options.cullingMask ?? -1;
         this.renderScale = options.renderScale ?? 1;
         this.upscale = options.upscale;
+        if (options.effects) this.effects.push(...options.effects);
         this.renderTarget = options.renderTarget;
         this.layerOrder = options.layerOrder;
         this.pixelCamera = options.pixelCamera;

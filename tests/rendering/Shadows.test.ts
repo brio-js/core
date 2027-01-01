@@ -190,8 +190,11 @@ describe("directional shadows", () => {
         const fragments = fake.callsOf("shaderSource").map((a) => String(a[1]));
         expect(fragments.some((src) => src.includes("#define USE_SHADOW"))).toBe(true);
 
-        // A pass without reuse renders its own map
+        // A pass without reuse looks at its casters: the same ones keep the map, one that moved renders it
         fake.clear();
+        pass(false, true);
+        expect(shadowPrograms()).toBe(0);
+        world[12] = 1;
         pass(false, true);
         expect(shadowPrograms()).toBe(1);
 
@@ -205,6 +208,7 @@ describe("directional shadows", () => {
         // A pass that rendered no map (no casters) leaves nothing to reuse
         fake.clear();
         pass(false, false);
+        world[12] = 2;
         pass(true, true);
         expect(shadowPrograms()).toBe(1);
     });

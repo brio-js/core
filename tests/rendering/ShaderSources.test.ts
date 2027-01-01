@@ -61,6 +61,31 @@ void surface(inout BrioSurface s) {
                     sources: buildShaderSources(features, hooks),
                 });
             }
+            // Every built-in and include of the surface domain
+            const retro = {
+                vertex: `#include <brio/retro>
+varying vec3 vAffine;
+varying float vHeat;
+void vertex(inout vec3 position, inout vec3 normal) { vHeat = position.y + UV.x; }
+void clip(inout vec4 position) {
+    position = brio_snap(position, RESOLUTION * 0.5);
+    vAffine = brio_affine(UV, position.w);
+}`,
+                fragment: `#include <brio/retro>
+varying vec3 vAffine;
+varying float vHeat;
+void surface(inout BrioSurface s) {
+    vec2 uv = brio_affineUv(vAffine);
+    s.baseColor = COLOR.rgb * (brio_threePoint(uv) + sampleMap(uv / MAP_SIZE)).rgb * vHeat;
+    s.opacity = sampleMapLevel(gl_FragCoord.xy / RESOLUTION, 1.0).a;
+}`,
+            };
+            for (const features of SHADER_FEATURE_COMBINATIONS) {
+                variants.push({
+                    name: `retro ${features}`,
+                    sources: buildShaderSources(features, retro),
+                });
+            }
             const canvasVertex = `uniform vec2 uMove;
 void vertex(inout vec2 position) { position += uMove * sin(TIME) / RESOLUTION; }`;
             const canvasFragment = `uniform vec3 uTint;

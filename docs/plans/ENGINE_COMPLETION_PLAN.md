@@ -325,7 +325,7 @@ must, L. Depends on WP-13, WP-15, WP-16. Stones: `assets`, `rendering`.
 
 Accept: golden tests with Khronos sample assets in a local fixture folder, license checked per asset.
 
-#### WP-18 Tone mapping and color pipeline `[ ]`
+#### WP-18 Tone mapping and color pipeline `[x]` (R-06 of the current plan)
 
 must, S. Depends on WP-11. Stone: `rendering`.
 
@@ -345,7 +345,7 @@ should, L. Depends on WP-17, WP-18. Stones: `rendering`, `assets`.
 
 Accept: PBR metal sphere reflects the environment in a golden test. PMREM generation runs during loading, not in the frame.
 
-#### WP-20 Shadows `[ ]`
+#### WP-20 Shadows `[~]` (see R-07 of the lifecycle plan)
 
 must, L. Depends on WP-11, WP-12, WP-16. Stones: `rendering`, `cameras`, `objects`.
 
@@ -747,7 +747,7 @@ Accept: pause menu and HUD built in the demos; keyboard-only navigation works.
 
 ### M8 Systems
 
-#### WP-42 Post-processing `[ ]`
+#### WP-42 Post-processing `[x]` (R-06 and Q-03 of the current plan)
 
 must, M. Depends on WP-11, WP-18. Stones: `rendering`, `shaders`.
 

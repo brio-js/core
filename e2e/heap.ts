@@ -22,7 +22,9 @@ export type Scenario =
     | "tilemap"
     | "boxes3d"
     | "scaled3d"
+    | "effects3d"
     | "shadows3d"
+    | "lampshadows3d"
     | "instances3d"
     | "skinned3d"
     | "morphs3d"
@@ -52,7 +54,9 @@ export async function engineBytesPerFrame(
         async ({ scenario, count, backend }) => {
             const B = (await import("/dist/index.js" as string)) as typeof import("../src/index");
             // Boxes with a shadow-casting sun, half of them outside the view: they still reach the shadow map
-            const shadows = scenario === "shadows3d";
+            const shadows = scenario === "shadows3d" || scenario === "lampshadows3d";
+            // The same with cascades, and a lamp and a spot with shadows among the boxes (R-07)
+            const shadowMaps = scenario === "lampshadows3d";
             // One instanced mesh (34 instances, 2 grid cells) per object, all under a parent that moves every frame,
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
             const instanced = scenario === "instances3d";
@@ -75,11 +79,14 @@ export async function engineBytesPerFrame(
             const ground = scenario === "ground3d";
             // Emitters on moving objects, seen by a panning camera (T-03)
             const sparks = scenario === "particles3d";
+            // Every effect on the camera, at half resolution (R-06)
+            const glow = scenario === "effects3d";
             const is3D =
                 props ||
                 sparks ||
                 scenario === "boxes3d" ||
                 scenario === "scaled3d" ||
+                glow ||
                 shadows ||
                 instanced ||
                 skinned ||
@@ -90,11 +97,10 @@ export async function engineBytesPerFrame(
                 encodeURIComponent(
                     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="red"/></svg>`,
                 );
-            // The instanced scene draws hundreds of boxes near the camera, and the mixed one a plane under many
-            // sprites: a small canvas keeps SwiftShader fast
-            // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: the scenes with
-            // the most fragments use a small canvas
-            const tiny = instanced || mixed || skinned || sparks || scenario === "particles";
+            // The software GPU of CI fills pixels slowly, and only the garbage of the engine is measured: 3D scenes, which
+            // show the same on a smaller canvas, and the 2D ones with the most fragments use one. The camera of "props3d"
+            // works in pixels, so it keeps its size
+            const tiny = (is3D && !props) || mixed || scenario === "particles";
             const game = new B.BrioGame({
                 width: tiny ? 160 : 640,
                 height: tiny ? 90 : 360,
@@ -107,7 +113,7 @@ export async function engineBytesPerFrame(
                 pauseWhenHidden: false,
             });
             // Passes drawn into a smaller image and enlarged (Q-01)
-            if (scenario === "scaled3d") game.rendering.renderScale = 0.5;
+            if (scenario === "scaled3d" || glow) game.rendering.renderScale = 0.5;
             const box = B.BrioMesh.createBox("box");
             const bent = new B.BrioMesh(
                 "box",
@@ -277,6 +283,16 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
+                            if (glow) {
+                                const table = new B.BrioTexture(svg(256, 16));
+                                cam.toneMapping = "aces";
+                                cam.effects = [
+                                    new B.BrioBloom({ threshold: 0.5 }),
+                                    new B.BrioColorGrading({ image: table, strength: 0.3 }),
+                                    new B.BrioVignette({ color: "#102030" }),
+                                    new B.BrioPixelate(),
+                                ];
+                            }
                             if (props) {
                                 view2D = new B.BrioCamera2D("cam2d");
                                 cam.pixelCamera = view2D;
@@ -309,9 +325,24 @@ export async function engineBytesPerFrame(
                             out.push(
                                 new B.BrioLight("sun", "directional", {
                                     castShadow: shadows || skinned,
-                                    shadow: { size: 100, distance: 200 },
+                                    shadow: {
+                                        size: 100,
+                                        distance: 200,
+                                        ...(shadowMaps ? { cascades: 3, resolution: 512 } : {}),
+                                    },
                                 }),
                             );
+                            if (shadowMaps) {
+                                const shadow = { resolution: 256, distance: 40 };
+                                out.push(
+                                    new B.BrioLight("lamp", "point", { castShadow: true, shadow }),
+                                    new B.BrioLight("spot", "spot", {
+                                        position: { x: 0, y: 9, z: 0 },
+                                        castShadow: true,
+                                        shadow,
+                                    }),
+                                );
+                            }
                         }
                         const cube = skinned
                             ? character(`b${i}`)
@@ -607,7 +638,14 @@ export async function engineBytesPerFrame(
                 window.__run,
                 "window.__run",
             )(
-                scenario === "physics" || ground || shadows || skinned || levels || props || mixed
+                scenario === "physics" ||
+                    ground ||
+                    shadows ||
+                    skinned ||
+                    levels ||
+                    props ||
+                    mixed ||
+                    glow
                     ? 2400
                     : 1200,
             );

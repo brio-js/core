@@ -40,6 +40,12 @@ test("autoInstancing draws the same image with fewer draw calls", async ({ page 
             new B.BrioMaterial("mat_glass", { color: "#40c070", opacity: 0.5 }),
             wave,
         ]);
+        const sun = new B.BrioLight("sun", "directional", {
+            intensity: 1.8,
+            direction: { x: 0.6, y: -1, z: -0.4 },
+            castShadow: true,
+            shadow: { size: 12, resolution: 1024 },
+        });
         game.load(() => {
             const out: ReturnType<Parameters<typeof game.load>[0]> = [
                 new B.BrioCamera3D("cam", {
@@ -47,12 +53,7 @@ test("autoInstancing draws the same image with fewer draw calls", async ({ page 
                     target: { x: 0, y: 0, z: 0 },
                     clearColor: "#101418",
                 }),
-                new B.BrioLight("sun", "directional", {
-                    intensity: 1.8,
-                    direction: { x: 0.6, y: -1, z: -0.4 },
-                    castShadow: true,
-                    shadow: { size: 12, resolution: 1024 },
-                }),
+                sun,
                 new B.BrioLight("fill", "ambient", { intensity: 0.25 }),
                 new B.BrioObject3D("floor", "mesh_floor", "mat_floor"),
             ];
@@ -81,6 +82,8 @@ test("autoInstancing draws the same image with fewer draw calls", async ({ page 
         const canvas = window.__must(container.querySelector("canvas"), "game canvas");
         const frame = (instancing: boolean) => {
             game.rendering.autoInstancing = instancing;
+            // Otherwise the second frame keeps the shadow map of the first
+            sun.updateShadow();
             game.renderFrame();
             const ctx = window.__must(canvas.getContext("2d"), "2d context");
             const pixels = Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
