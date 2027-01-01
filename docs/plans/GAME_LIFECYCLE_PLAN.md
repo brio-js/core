@@ -791,7 +791,7 @@ Done: `BrioAnimationClip`, `BrioAnimator` (cross-fades, override and additive la
 bone attachments, reduced updates out of view), glTF animations with step, linear and cubic keys, `maxAnimationChannels`
 and `maxKeyframes`. Morph target tracks came with A-06.
 
-#### A-05 State machine, blend spaces, root motion, attachments, update rate `[~]`
+#### A-05 State machine, blend spaces, root motion, attachments, update rate `[x]`
 
 P1, M. Depends on A-04. Design: WP-27. The state machine also drives sprite clips (T-06). Accept: as in WP-27.
 
@@ -813,7 +813,17 @@ the option `blend` of a state, and idle, walk, run and jump by a state machine i
 - `updateRate` delays the pose only: clocks, events, fades and root motion advance in every update, and animators spread
   their evaluations over the frames.
 
-Open: turning by root motion, 2D blend spaces, and a rate chosen by distance.
+Slice 3 done on 2027-01-01: clips placed by two values in `addBlendSpace()`, `turn` of `setRootMotion()` with `rootTurn`, and
+`updateRates`. Decisions:
+- The clips of a space with two values are joined into Delaunay triangles, as the design asks, by trying every three points:
+  the tens of clips of a space need nothing faster. Points on one circle (every grid) allow several triangles, and the first
+  that overlaps no other is taken, so the mix has no jump anywhere. A value outside plays the nearest mix of the border.
+- The heading of the character is the part of the bone's turn from its rest pose that is about the up axis, so leaning stays
+  in the pose. A step is the place of the character after it seen from the place before, with whole rounds of a loop
+  composed in between: one large step ends where many small ones do. Tests compare the hips in the world with and without
+  root motion.
+- The rate is chosen by the size on screen, not by distance: it is the measure of `BrioLOD`, which also follows the field of
+  view, the quality setting and the size of the character.
 
 #### A-06 Morph targets `[x]`
 

@@ -293,6 +293,14 @@ export class BrioPose {
     #version: number = 1;
     #worldVersion: number = 0;
     #seen: boolean = true;
+    /** Frame `screenSize` belongs to. */
+    #sizeFrame: number = -1;
+    /**
+     * Part of the height of the view that the character covered when it was last drawn.
+     *
+     * @internal
+     */
+    public readonly screenSize: Float64Array = new Float64Array(1);
     readonly #skins = new Map<BrioSkin, PosedSkin>();
 
     /**
@@ -325,6 +333,20 @@ export class BrioPose {
     /** Tells the pose that `local` was written, so matrices are computed again. */
     public markChanged(): void {
         this.#version++;
+    }
+
+    /**
+     * Records the size of a mesh that was drawn with this pose. The largest of a frame counts.
+     *
+     * @param size Part of the height of the view, in the first element
+     * @param frame Number of the frame
+     * @internal
+     */
+    public reportSize(size: Float64Array, frame: number): void {
+        if (frame !== this.#sizeFrame || size[0] > this.screenSize[0]) {
+            this.screenSize[0] = size[0];
+        }
+        this.#sizeFrame = frame;
     }
 
     /**

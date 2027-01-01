@@ -57,7 +57,6 @@ Last updated: 2027-01-01 (v0.11.0).
 
 ## Later
 
-- 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
 - Joints between bodies.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
@@ -71,6 +70,7 @@ Last updated: 2027-01-01 (v0.11.0).
   textures of their own (most of R-04).
 - Four reference examples, each played by a test from start to end and replayed: a 3D platform game, a dense 3D level, a 2D
   action game and a visual novel (X-04).
+- Blend spaces of two values, characters turned by their clips, and poses computed less often for small characters (A-05).
 
 ## Done in v0.11.0
 

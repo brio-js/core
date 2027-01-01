@@ -526,6 +526,8 @@ export class BrioCompositor {
     public lodMaxLevel: number = 0;
     /** Size on screen of the object or cell being tested, in an array so it is never boxed. */
     readonly #screenSize = new Float64Array(1);
+    /** Counts the frames, so that a pose knows which sizes were measured in the same one. */
+    #frame: number = 0;
     /** Eye of the pass, and what turns radius (over distance, unless orthographic) into size on screen. */
     readonly #eye = new Float64Array(5);
     /** Index of the camera being drawn, which picks its levels of detail and packed instances. */
@@ -801,6 +803,7 @@ export class BrioCompositor {
         stats.objects3DMasked = 0;
         stats.objects3DHiddenBySector = 0;
         stats.lodLevels.fill(0);
+        this.#frame++;
         stats.drawCalls3D = 0;
         stats.triangles3D = 0;
         stats.instances3D = 0;
@@ -2347,6 +2350,10 @@ export class BrioCompositor {
                     const picker = this.#lightPicker;
                     // The visibility test left the bounding sphere there
                     if (picker.active) picker.pick(this.#sphere);
+                    if (obj instanceof BrioSkinnedMesh) {
+                        this.#measure();
+                        obj.pose.reportSize(this.#screenSize, this.#frame);
+                    }
                     this.#submission.add(
                         drawn,
                         this.#drawMaterial(obj),

@@ -406,11 +406,12 @@ A collider mode that enforces physical obstruction by calculating the minimum tr
 _Avoid_: Blocker, HardCollider, Wall
 
 **Blend Space (`animator.addBlendSpace()`)**:
-Clips placed along one value, such as a speed; the two around the value play mixed.
+Clips placed along one value, such as a speed, or by two, such as a direction; those around the value play mixed.
 _Avoid_: Blend Tree, Mixer
 
 **Root Motion (`animator.setRootMotion()`)**:
-Movement of a character that comes from its clip: a bone's movement is taken from the pose and moves the object.
+Movement of a character that comes from its clip: a bone's movement, and its turning if asked, is taken from the pose and
+moves the object.
 _Avoid_: Baked Movement
 
 **Post-Pose Edit (`animator.postPose()`)**:

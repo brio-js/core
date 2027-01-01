@@ -21,8 +21,8 @@ export type AnimationCondition =
 export interface AnimationState {
     /** Name of the clip, or of a blend space of the animator. */
     readonly clip: string;
-    /** Number parameter that drives the blend space called `clip`. */
-    readonly blend?: string;
+    /** Number parameter that drives the blend space called `clip`, or two for a space whose clips are placed by two values. */
+    readonly blend?: string | readonly [string, string];
     /** Whether the clip repeats (defaults to the clip's own `loop`). A sprite clip always follows its own. */
     readonly loop?: boolean;
     /** Playback rate, above 0 (defaults to `1`). */
@@ -87,8 +87,9 @@ export interface AnimationStatePlayer {
      *
      * @param clip Name of the blend space
      * @param value New value
+     * @param second New second value, for states that blend by two
      */
-    setBlend?(clip: string, value: number): void;
+    setBlend?(clip: string, value: number, second: number): void;
 }
 
 /** A condition with its parameter resolved: the value lies in `[low, high]`, or strictly inside when `open`. */
@@ -165,7 +166,7 @@ export class BrioAnimationStateMachine implements BrioSystem {
     readonly #states: readonly AnimationState[];
     /** Length of each state in seconds at its own speed. */
     readonly #lengths: Float64Array;
-    /** Parameter that drives the blend space of each state, `-1` without one. */
+    /** The two parameters that drive the blend space of each state, `-1` for none. */
     readonly #blends: Int32Array;
     readonly #parameters = new Map<string, number>();
     readonly #kinds: readonly ("number" | "boolean" | "trigger")[];
@@ -206,13 +207,18 @@ export class BrioAnimationStateMachine implements BrioSystem {
         this.#values = Float64Array.from(parameters, ([, value]) =>
             value === "trigger" ? 0 : Number(value),
         );
-        this.#blends = Int32Array.from(this.#states, ({ blend }, i) => {
-            if (blend === undefined) return -1;
-            const index = this.#parameterIndex(blend);
-            if (this.#kinds[index] === "number" && this.#player.setBlend) return index;
-            throw new Error(
-                `BrioAnimationStateMachine: state '${this.#names[i]}' needs a number to blend by and an animator with blend spaces.`,
-            );
+        this.#blends = new Int32Array(this.#states.length * 2).fill(-1);
+        this.#states.forEach(({ blend = [] }, i) => {
+            const names = typeof blend === "string" ? [blend] : blend;
+            names.forEach((name, k) => {
+                const index = this.#parameterIndex(name);
+                if (this.#kinds[index] !== "number" || !this.#player.setBlend) {
+                    throw new Error(
+                        `BrioAnimationStateMachine: state '${this.#names[i]}' needs a number to blend by and an animator with blend spaces.`,
+                    );
+                }
+                this.#blends[i * 2 + k] = index;
+            });
         });
         this.#ways = this.#compile(definition.transitions);
         this.#current = this.#stateIndex(definition.initial, "initial");
@@ -400,9 +406,14 @@ export class BrioAnimationStateMachine implements BrioSystem {
     /** Hands the parameter of the current state to its blend space. */
     #blend(): void {
         this.#changed = false;
-        const parameter = this.#blends[this.#current];
+        const parameter = this.#blends[this.#current * 2];
         if (parameter < 0) return;
-        this.#player.setBlend?.(this.#states[this.#current].clip, this.#values[parameter]);
+        const second = this.#blends[this.#current * 2 + 1];
+        this.#player.setBlend?.(
+            this.#states[this.#current].clip,
+            this.#values[parameter],
+            second < 0 ? 0 : this.#values[second],
+        );
     }
 
     #allows(checks: readonly Check[]): boolean {
@@ -502,7 +513,7 @@ export class BrioAnimationStateMachine implements BrioSystem {
 function skeletalPlayer(animator: BrioAnimator): AnimationStatePlayer {
     return {
         lengthOf: (clip) => animator.duration(clip),
-        setBlend: (clip, value) => void animator.setBlend(clip, value),
+        setBlend: (clip, value, second) => void animator.setBlend(clip, value, second),
         play({ clip, loop, speed }, fade, time) {
             animator.crossFade(clip, fade, { loop, speed, time, restart: true });
         },

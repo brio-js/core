@@ -7,6 +7,7 @@ import {
     type BrioAnimationClip,
     type BrioClipEvent,
 } from "./BrioAnimationClip";
+import { blendTriangles } from "./blendTriangles";
 import { BONE_FLOATS, BrioPose, type BrioSkeleton } from "./BrioSkeleton";
 
 /** Offsets of translation, rotation and scale inside the 10 floats of a bone. */
@@ -49,8 +50,19 @@ export interface BrioAnimatorLayerOptions {
 export interface BrioBlendSpacePoint {
     /** Name of the clip. */
     readonly clip: string;
-    /** Value of the blend space at which only this clip plays, such as a speed in units per second. */
-    readonly at: number;
+    /**
+     * Value of the blend space at which only this clip plays, such as a speed in units per second, or two values, such as
+     * the speed to the side and the speed forward.
+     */
+    readonly at: number | readonly [number, number];
+}
+
+/** One step of `BrioAnimator.updateRates`. */
+export interface BrioAnimatorRate {
+    /** Part of the height of the view (`1` is all of it) that the character covers less than, for this rate to apply. */
+    readonly below: number;
+    /** Times per second the pose is computed (`0` computes it in every update). */
+    readonly rate: number;
 }
 
 /** Options of `BrioAnimator.setRootMotion()`. */
@@ -60,8 +72,13 @@ export interface BrioRootMotionOptions {
     /** Axes taken from the clip, in the space of the character (defaults to `"xz"`, the ground). */
     readonly axes?: "x" | "y" | "z" | "xy" | "xz" | "yz" | "xyz";
     /**
+     * Whether the turning of the bone about the up axis of the character turns the character too (defaults to `false`:
+     * the bone keeps its rotation in the pose). For clips that turn around or walk along a curve.
+     */
+    readonly turn?: boolean;
+    /**
      * Whether the animator moves the character object itself (defaults to `true`). With `false`, read `rootDelta` after
-     * each update, for example to turn it into the velocity of a body.
+     * each update, for example to turn it into the velocity of a body, and `rootTurn`.
      */
     readonly apply?: boolean;
 }
@@ -69,8 +86,10 @@ export interface BrioRootMotionOptions {
 /** Playback captured by `BrioAnimator.captureState()`. */
 export interface BrioAnimatorState {
     readonly speed: number;
-    /** Value of each blend space by name; omitted without blend spaces. */
+    /** Value of each blend space by name (the first one, if it has two); omitted without blend spaces. */
     readonly blends?: Readonly<Record<string, number>>;
+    /** Second value of the blend spaces that have two; omitted without them. */
+    readonly blendsY?: Readonly<Record<string, number>>;
     readonly layers: readonly {
         readonly name: string;
         readonly weight: number;
@@ -98,23 +117,30 @@ interface BoundClip {
     readonly reference: Float32Array;
 }
 
-/** Clips along one value; the two around it play mixed, at the same part of their length. */
+/** Clips along one or two values; the ones around the value play mixed, at the same part of their length. */
 interface BlendSpace {
     readonly clips: readonly BrioAnimationClip[];
-    readonly at: Float64Array;
+    readonly x: Float64Array;
+    /** Second value of each clip, `undefined` in a space with one value. */
+    readonly y: Float64Array | undefined;
+    /** Clips at the corners of each triangle of a space with two values. */
+    readonly triangles: Int32Array;
     /**
-     * The value, the share of the upper clip, the length of the mix at this value, and the length the time of an action is
-     * counted in, which is the one of the longest clip (`BLEND_*`). In an array, so none of them is boxed.
+     * The value, the length of the mix at this value, the length the time of an action is counted in, which is the one of
+     * the longest clip, and the share of each clip of `active` (`BLEND_*`). In an array, so none of them is boxed.
      */
     readonly mix: Float64Array;
-    /** Clip below the value; the next one, if any, is above it. */
-    lower: number;
+    /** Clips that play at this value. Those with a share of `0` stand for nothing. */
+    readonly active: Int32Array;
 }
 
-const BLEND_VALUE = 0;
-const BLEND_SHARE = 1;
+const BLEND_X = 0;
+const BLEND_Y = 1;
 const BLEND_LENGTH = 2;
 const BLEND_TOTAL = 3;
+const BLEND_SHARES = 4;
+/** Most clips of a blend space that play at once. */
+const BLEND_PARTS = 3;
 
 /** One clip, or one blend space, playing on a layer. */
 interface Action {
@@ -148,6 +174,12 @@ interface RootMotion {
     /** `1` for each axis of the character the clips move it along. */
     readonly axes: readonly [number, number, number];
     readonly apply: boolean;
+    readonly turn: boolean;
+    /** Rest position of the bone in the space of the character, and the one of the bone above it. */
+    readonly rest: Float64Array;
+    readonly origin: Float64Array;
+    /** Up axis of the character in the space of the bone's rotation. */
+    readonly up: Float64Array;
     /** Column-major 3x3 from the space of the bone's translation to the space of the character, and back. */
     readonly toModel: Float64Array;
     readonly toBone: Float64Array;
@@ -163,6 +195,13 @@ const ROUNDS = 2;
 /** Slots of `#travel` for the length an action counts in and the length of what it plays at this moment. */
 const LENGTH = 3;
 const MIXED = 4;
+/** Places of the character in `#rootPlaces` (x, y, z and heading each): before and after the step, and at both ends. */
+const PLACE_FROM = 0;
+const PLACE_TO = 4;
+const PLACE_START = 8;
+const PLACE_END = 12;
+/** Most rounds of a clip whose way is added up in one update. */
+const MAX_ROUNDS = 1000;
 /** Spreads the evaluations of animators with an `updateRate` over the frames (golden ratio). */
 let spread = 0;
 
@@ -245,9 +284,11 @@ export class BrioAnimator {
     readonly #spaces = new Map<string, BlendSpace>();
     #rootMotion: RootMotion | undefined;
     readonly #travel = new Float64Array(5);
-    readonly #rootCursors = new Uint32Array(4);
-    /** Samples of the root bone at the start and end of the step and of the clip (4 floats each). */
-    readonly #rootSamples = new Float32Array(16);
+    readonly #rootCursors = new Uint32Array(8);
+    /** Local translation and rotation of the root bone at one time (the 7 first floats of a bone). */
+    readonly #rootSample = new Float32Array(8);
+    readonly #rootPlaces = new Float64Array(16);
+    readonly #rootTurn = new Float64Array(1);
     /** Part of the wait for the next evaluation that has passed (`updateRate`). */
     readonly #wait = new Float64Array(1);
     /** Whether the next update computes the pose whatever `updateRate` says. */
@@ -285,6 +326,21 @@ export class BrioAnimator {
      * and animators with a rate share the work over different frames. The pose does not move between evaluations.
      */
     public updateRate: number = 0;
+    /**
+     * Rates by the size of the character on screen: the one with the smallest `below` above its size replaces
+     * `updateRate`. The size is the one that levels of detail use (`BrioLOD`), with the bias of the game's settings, in the
+     * largest view that drew the character last. Out of view it keeps its last size.
+     *
+     * @example
+     * ```ts
+     * // Every frame up close, 30 times per second from a quarter of the view, 10 in the distance
+     * animator.updateRates = [
+     *     { below: 0.25, rate: 30 },
+     *     { below: 0.06, rate: 10 },
+     * ];
+     * ```
+     */
+    public updateRates: readonly BrioAnimatorRate[] = [];
 
     /**
      * Creates an animator.
@@ -302,6 +358,14 @@ export class BrioAnimator {
         this.#animated = new Uint8Array(bones);
         for (const clip of clips) this.#clips.set(clip.name, clip);
         this.#wait[0] = (spread += 0.6180339887498949) % 1;
+    }
+
+    /**
+     * Angle in radians the root bone turned in the last update, about the up axis of the character, when `setRootMotion()`
+     * is on with `turn`. Positive turns to the left.
+     */
+    public get rootTurn(): number {
+        return this.#rootTurn[0];
     }
 
     /** Pose the clips move. Edit it from `postPose()`, or freely while no clip plays. */
@@ -455,10 +519,14 @@ export class BrioAnimator {
      * name like a clip, and `setBlend()` moves the value. The two clips around the value are mixed at the same part of
      * their length, so the feet of a walk and a run stay together when both start with the same foot.
      *
+     * Clips placed by two values, such as walking in every direction, are joined into triangles, and the three clips around
+     * the value are mixed. Values outside play the nearest mix at the border.
+     *
      * Only the clip with the larger share reports its events. The time of a blend space counts in its longest clip.
      *
      * @param name Name for `play()`, `crossFade()` and `setBlend()`
-     * @param points At least two clips, each with its own value, in any order
+     * @param points At least two clips, each with its own value, in any order; with two values, at least three clips that
+     * are not on one line
      * @returns This animator
      * @throws {Error} When the name is taken, a clip does not exist, or two clips share a value
      * @example
@@ -472,6 +540,16 @@ export class BrioAnimator {
      *     .play("Move");
      * // Every frame
      * animator.setBlend("Move", speed);
+     *
+     * // Two values: to the side and forward
+     * animator.addBlendSpace("Strafe", [
+     *     { clip: "Idle", at: [0, 0] },
+     *     { clip: "Walk", at: [0, 1] },
+     *     { clip: "WalkBack", at: [0, -1] },
+     *     { clip: "StepLeft", at: [-1, 0] },
+     *     { clip: "StepRight", at: [1, 0] },
+     * ]);
+     * animator.setBlend("Strafe", side, forward);
      * ```
      */
     public addBlendSpace(name: string, points: readonly BrioBlendSpacePoint[]): this {
@@ -479,16 +557,43 @@ export class BrioAnimator {
         if (this.#spaces.has(name) || this.#clips.has(name)) {
             throw new Error(`${where}: the name is already used.`);
         }
-        const sorted = [...points].sort((a, b) => a.at - b.at);
-        if (sorted.length < 2 || sorted.some(({ at }, i) => !(i === 0 || at > sorted[i - 1].at))) {
+        const isPlane = points.every(({ at }) => typeof at !== "number");
+        if (!isPlane && points.some(({ at }) => typeof at !== "number")) {
+            throw new Error(`${where} has clips at one value and clips at two.`);
+        }
+        const places = points.map(({ clip, at }) => ({
+            clip: this.#clipOrThrow(clip),
+            x: typeof at === "number" ? at : at[0],
+            y: typeof at === "number" ? 0 : at[1],
+        }));
+        if (!isPlane) places.sort((a, b) => a.x - b.x);
+        if (
+            places.length < 2 ||
+            places.some(
+                (a, i) =>
+                    !Number.isFinite(a.x + a.y) ||
+                    places.some((b, k) => k < i && a.x === b.x && a.y === b.y),
+            )
+        ) {
             throw new Error(`${where} needs two or more clips, each at a value of its own.`);
         }
-        const clips = sorted.map(({ clip }) => this.#clipOrThrow(clip));
+        const clips = places.map(({ clip }) => clip);
+        const x = Float64Array.from(places, (place) => place.x);
+        const y = isPlane ? Float64Array.from(places, (place) => place.y) : undefined;
+        const triangles = y ? blendTriangles(x, y) : new Int32Array(0);
+        if (y && triangles.length === 0) {
+            throw new Error(
+                `${where} has every clip on one line: place them by one value, or add a clip beside the line.`,
+            );
+        }
+        const longest = Math.max(...clips.map((clip) => clip.duration));
         const space: BlendSpace = {
             clips,
-            at: Float64Array.from(sorted, ({ at }) => at),
-            mix: Float64Array.of(sorted[0].at, 0, 0, Math.max(...clips.map((c) => c.duration))),
-            lower: 0,
+            x,
+            y,
+            triangles,
+            mix: Float64Array.of(y ? 0 : x[0], 0, 0, longest, 0, 0, 0),
+            active: new Int32Array(BLEND_PARTS),
         };
         locate(space);
         this.#spaces.set(name, space);
@@ -500,16 +605,18 @@ export class BrioAnimator {
      *
      * @param name Name of the blend space
      * @param value New value
+     * @param second New second value, for a space whose clips are placed by two (defaults to `0`)
      * @returns This animator
      * @throws {Error} When the animator has no such blend space
      */
-    public setBlend(name: string, value: number): this {
+    public setBlend(name: string, value: number, second: number = 0): this {
         const space = this.#spaces.get(name);
         if (!space) {
             throw new Error(`BrioAnimator of '${this.#root.name}' has no blend space '${name}'.`);
         }
-        if (space.mix[BLEND_VALUE] === value) return this;
-        space.mix[BLEND_VALUE] = value;
+        if (space.mix[BLEND_X] === value && space.mix[BLEND_Y] === second) return this;
+        space.mix[BLEND_X] = value;
+        space.mix[BLEND_Y] = second;
         locate(space);
         return this;
     }
@@ -517,9 +624,9 @@ export class BrioAnimator {
     /**
      * Lets the clips move the character (root motion): the movement of one bone is taken out of the pose and moves the
      * object instead, so the feet do not slide and a lunge ends where the clip puts it. The clips of the base layer
-     * count, by their weights. Turning is not taken: the bone keeps its rotation in the pose.
+     * count, by their weights. With `turn`, the character also turns with the bone.
      *
-     * The bone stays at its rest position along the taken axes. The bones above it are expected not to move.
+     * The bone stays at its rest position along the taken axes, and with `turn` it faces the way it does at rest. The bones above it are expected not to move.
      *
      * @param options Bone, axes and who moves the object; `undefined` turns root motion off
      * @returns This animator
@@ -527,23 +634,31 @@ export class BrioAnimator {
      * @example
      * ```ts
      * animator.setRootMotion({ bone: "Hips" }).play("Walk");
+     * // A clip that turns around leaves the character facing the other way
+     * animator.setRootMotion({ bone: "Hips", turn: true }).play("TurnBack", { loop: false });
      * ```
      */
     public setRootMotion(options: BrioRootMotionOptions | undefined): this {
         this.rootDelta.fill(0);
+        this.#rootTurn[0] = 0;
         this.#rootMotion = undefined;
         if (!options) return this;
         const bone = this.#boneOrThrow(options.bone);
         const axes = options.axes ?? "xz";
         const parent = this.skeleton.parents[bone];
         const toModel = Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        const pose = new BrioPose(this.skeleton);
+        pose.updateWorld();
+        const origin = new Float64Array(3);
         if (parent >= 0) {
-            const rest = new BrioPose(this.skeleton);
-            rest.updateWorld();
-            for (let i = 0; i < 9; i++) {
-                toModel[i] = rest.world[parent * 16 + ((i / 3) | 0) * 4 + (i % 3)];
-            }
+            const at = parent * 16;
+            for (let i = 0; i < 9; i++) toModel[i] = pose.world[at + ((i / 3) | 0) * 4 + (i % 3)];
+            origin.set(pose.world.subarray(at + 12, at + 15));
         }
+        // The rotation above the bone, turned back, takes the up axis of the character to this row
+        const up = Float64Array.of(toModel[1], toModel[4], toModel[7]);
+        const length = Math.sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+        for (let c = 0; c < 3; c++) up[c] /= length;
         this.#rootMotion = {
             bone,
             axes: [
@@ -552,6 +667,10 @@ export class BrioAnimator {
                 Number(axes.includes("z")),
             ],
             apply: options.apply ?? true,
+            turn: options.turn ?? false,
+            rest: Float64Array.from(pose.world.subarray(bone * 16 + 12, bone * 16 + 15)),
+            origin,
+            up,
             toModel,
             toBone: invert3(toModel),
         };
@@ -763,6 +882,7 @@ export class BrioAnimator {
         this.#step[0] = deltaTime * this.speed;
         this.#sinceEdit[0] += Math.abs(this.#step[0]);
         this.rootDelta.fill(0);
+        this.#rootTurn[0] = 0;
         const layers = this.#layers;
         let playing = false;
         for (let l = 0; l < layers.length; l++) {
@@ -801,10 +921,15 @@ export class BrioAnimator {
      */
     public captureState(): BrioAnimatorState {
         const blends: Record<string, number> = {};
-        for (const [name, space] of this.#spaces) blends[name] = space.mix[BLEND_VALUE];
+        const blendsY: Record<string, number> = {};
+        for (const [name, { mix, y }] of this.#spaces) {
+            blends[name] = mix[BLEND_X];
+            if (y) blendsY[name] = mix[BLEND_Y];
+        }
         return {
             speed: this.speed,
             ...(this.#spaces.size > 0 && { blends }),
+            ...(Object.keys(blendsY).length > 0 && { blendsY }),
             layers: this.#layers.map((layer) => ({
                 name: layer.name,
                 weight: layer.weight,
@@ -831,7 +956,7 @@ export class BrioAnimator {
     public restoreState(state: BrioAnimatorState): void {
         this.speed = state.speed;
         for (const [name, value] of Object.entries(state.blends ?? {})) {
-            if (this.#spaces.has(name)) this.setBlend(name, value);
+            if (this.#spaces.has(name)) this.setBlend(name, value, state.blendsY?.[name]);
         }
         for (const layer of this.#layers) {
             layer.actions.length = 0;
@@ -880,9 +1005,14 @@ export class BrioAnimator {
         copy.updateMode = this.updateMode;
         copy.updateOffscreen = this.updateOffscreen;
         copy.updateRate = this.updateRate;
+        copy.updateRates = this.updateRates;
         copy.#rootMotion = this.#rootMotion;
         for (const [name, space] of this.#spaces) {
-            copy.#spaces.set(name, { ...space, mix: space.mix.slice() });
+            copy.#spaces.set(name, {
+                ...space,
+                mix: space.mix.slice(),
+                active: space.active.slice(),
+            });
         }
         for (const layer of this.#layers.slice(1)) {
             copy.addLayer(layer.name, {
@@ -930,11 +1060,20 @@ export class BrioAnimator {
         };
     }
 
-    /** Whether this update computes the pose, under `updateRate`. */
+    /** Whether this update computes the pose, under `updateRate` and `updateRates`. */
     #isDue(deltaTime: number): boolean {
         const wait = this.#wait;
-        if (this.updateRate > 0) {
-            wait[0] += Math.abs(deltaTime) * this.updateRate;
+        const size = this.#pose.screenSize;
+        let rate = this.updateRate;
+        let nearest = Infinity;
+        for (let i = 0; i < this.updateRates.length; i++) {
+            const step = this.updateRates[i];
+            if (size[0] >= step.below || step.below >= nearest) continue;
+            nearest = step.below;
+            rate = step.rate;
+        }
+        if (rate > 0) {
+            wait[0] += Math.abs(deltaTime) * rate;
             // A little early rather than a frame late when the frames add up to just under the wait
             if (wait[0] < 1 - 1e-6 && !this.#fresh) return false;
             wait[0] = Math.max(0, wait[0] - Math.floor(wait[0] + 1e-6));
@@ -1010,6 +1149,7 @@ export class BrioAnimator {
         }
         // The weights of three clips fading at once can add up to more than one, and the pose averages them too
         if (motion && total > 1) {
+            this.#rootTurn[0] /= total;
             for (let c = 0; c < 3; c++) this.rootDelta[c] /= total;
         }
         if (kept < actions.length) actions.length = kept;
@@ -1018,8 +1158,15 @@ export class BrioAnimator {
     #advanceClock(layer: Layer, action: Action): void {
         const space = action.space;
         // A blend space counts in its longest clip and runs faster when the mix of this moment is shorter
-        const heavier =
-            space && space.mix[BLEND_SHARE] > 0.5 ? space.lower + 1 : (space?.lower ?? 0);
+        let heavier = 0;
+        if (space) {
+            const { mix, active } = space;
+            let part = 0;
+            for (let i = 1; i < BLEND_PARTS; i++) {
+                if (mix[BLEND_SHARES + i] > mix[BLEND_SHARES + part]) part = i;
+            }
+            heavier = active[part];
+        }
         const clip = action.bounds[heavier].clip;
         const travel = this.#travel;
         // Through the array: a value that is a field on one path and an array element on the other gets boxed
@@ -1076,42 +1223,89 @@ export class BrioAnimator {
         const { space, bounds } = action;
         const clock = this.#clock;
         const travel = this.#travel;
-        const samples = this.#rootSamples;
-        const cursors = this.#rootCursors;
-        const lower = space ? space.lower : 0;
-        const share = space ? space.mix[BLEND_SHARE] : 0;
-        for (let part = 0; part < 2; part++) {
-            const weight = (part === 0 ? 1 - share : share) * action.weight;
+        const places = this.#rootPlaces;
+        for (let part = 0; part < BLEND_PARTS; part++) {
+            const weight = space
+                ? space.mix[BLEND_SHARES + part] * action.weight
+                : part === 0
+                  ? action.weight
+                  : 0;
             if (weight <= 0) continue;
-            const bound = bounds[lower + part];
-            const at = rootTrack(bound, motion.bone);
-            if (at < 0) continue;
-            const track = bound.clip.tracks[at];
+            const bound = bounds[space ? space.active[part] : 0];
+            const moves = rootTrack(bound, motion.bone, "translation");
+            const turns = motion.turn ? rootTrack(bound, motion.bone, "rotation") : -1;
+            if (moves < 0 && turns < 0) continue;
             const length = bound.clip.duration;
             const scale = space ? length / space.mix[BLEND_TOTAL] : 1;
             clock[0] = travel[FROM] * scale;
-            sampleTrack(track, clock, cursors, 0, samples, 0);
+            this.#placeRoot(bound, motion, moves, turns, PLACE_FROM);
             clock[0] = travel[TO] * scale;
-            sampleTrack(track, clock, cursors, 1, samples, 4);
+            this.#placeRoot(bound, motion, moves, turns, PLACE_TO);
             clock[0] = 0;
-            sampleTrack(track, clock, cursors, 2, samples, 8);
+            this.#placeRoot(bound, motion, moves, turns, PLACE_START);
             clock[0] = length;
-            sampleTrack(track, clock, cursors, 3, samples, 12);
-            const m = motion.toModel;
-            for (let c = 0; c < 3; c++) {
-                const moved =
-                    samples[4 + c] -
-                    samples[c] +
-                    travel[ROUNDS] * (samples[12 + c] - samples[8 + c]);
-                for (let r = 0; r < 3; r++) {
-                    this.rootDelta[r] += m[c * 3 + r] * moved * weight * motion.axes[r];
-                }
+            this.#placeRoot(bound, motion, moves, turns, PLACE_END);
+            // Each round begins where the one before ended, so the place after the step follows from whole rounds
+            const rounds = Math.min(MAX_ROUNDS, Math.abs(travel[ROUNDS]));
+            const first = travel[ROUNDS] > 0 ? PLACE_START : PLACE_END;
+            const last = travel[ROUNDS] > 0 ? PLACE_END : PLACE_START;
+            for (let i = 0; i < rounds; i++) {
+                relativeTo(places, first, PLACE_TO);
+                placeIn(places, last, PLACE_TO);
             }
+            relativeTo(places, PLACE_FROM, PLACE_TO);
+            for (let c = 0; c < 3; c++) {
+                this.rootDelta[c] += places[PLACE_TO + c] * weight * motion.axes[c];
+            }
+            const turn = places[PLACE_TO + 3];
+            this.#rootTurn[0] += (turn - Math.round(turn / TURN) * TURN) * weight;
         }
     }
 
-    /** Moves the character object by `rootDelta`, turned and scaled like the object. */
+    /** Writes into `#rootPlaces` where the clip puts the character at the time in `#clock`. */
+    #placeRoot(
+        bound: BoundClip,
+        motion: RootMotion,
+        moves: number,
+        turns: number,
+        at: number,
+    ): void {
+        const sample = this.#rootSample;
+        const rest = this.skeleton.rest;
+        const o = motion.bone * BONE_FLOATS;
+        const cursor = at >> 1;
+        const tracks = bound.clip.tracks;
+        for (let c = 0; c < 7; c++) sample[c] = rest[o + c];
+        if (moves >= 0) {
+            sampleTrack(tracks[moves], this.#clock, this.#rootCursors, cursor, sample, 0);
+            sample[3] = rest[o + 3];
+        }
+        if (turns >= 0) {
+            sampleTrack(tracks[turns], this.#clock, this.#rootCursors, cursor + 1, sample, 3);
+        }
+        characterPlace(motion, sample, 0, rest, this.#rootPlaces, at);
+    }
+
+    /** Moves the character object by `rootDelta`, turned and scaled like the object, and turns it by `rootTurn`. */
     #moveRoot(): void {
+        this.#shiftRoot();
+        const turn = this.#rootTurn[0];
+        if (turn === 0) return;
+        const transform = this.#root.transform;
+        const q = transform.quaternion;
+        const s = Math.sin(turn / 2);
+        const c = Math.cos(turn / 2);
+        const { x, y, z, w } = q;
+        // Scaled back to length 1, or the error of thousands of small turns would add up
+        const k = 1 / Math.sqrt(x * x + y * y + z * z + w * w);
+        Q.x = (x * c - z * s) * k;
+        Q.y = (y * c + w * s) * k;
+        Q.z = (z * c + x * s) * k;
+        Q.w = (w * c - y * s) * k;
+        transform.quaternion = Q;
+    }
+
+    #shiftRoot(): void {
         const d = this.rootDelta;
         if (d[0] === 0 && d[1] === 0 && d[2] === 0) return;
         const transform = this.#root.transform;
@@ -1133,20 +1327,38 @@ export class BrioAnimator {
         transform.position = T;
     }
 
-    /** Puts the root bone back to its rest position along the axes that move the character. */
+    /** Puts the root bone back to its rest position along the axes that move the character, and to its heading. */
     #holdRoot(motion: RootMotion, local: Float32Array): void {
         const rest = this.skeleton.rest;
-        const { bone, axes, toModel, toBone } = motion;
+        const { bone, axes, toBone, up } = motion;
         const o = bone * BONE_FLOATS;
-        const x = local[o] - rest[o];
-        const y = local[o + 1] - rest[o + 1];
-        const z = local[o + 2] - rest[o + 2];
-        for (let c = 0; c < 3; c++) local[o + c] = rest[o + c];
-        for (let r = 0; r < 3; r++) {
-            if (axes[r] === 1) continue;
-            const kept = toModel[r] * x + toModel[3 + r] * y + toModel[6 + r] * z;
-            for (let c = 0; c < 3; c++) local[o + c] += toBone[r * 3 + c] * kept;
+        const places = this.#rootPlaces;
+        characterPlace(motion, local, o, rest, places, 0);
+        // What the character does not take stays in the pose, seen from the character
+        for (let c = 0; c < 3; c++) if (axes[c] === 1) places[c] = 0;
+        const turn = places[3];
+        const s = Math.sin(turn);
+        const c = Math.cos(turn);
+        const x = places[0] * c - places[2] * s;
+        const y = places[1];
+        const z = places[2] * c + places[0] * s;
+        for (let i = 0; i < 3; i++) {
+            local[o + i] = rest[o + i] + toBone[i] * x + toBone[3 + i] * y + toBone[6 + i] * z;
         }
+        if (turn === 0) return;
+        const k = -Math.sin(turn / 2);
+        const w = Math.cos(turn / 2);
+        const ax = up[0] * k;
+        const ay = up[1] * k;
+        const az = up[2] * k;
+        const bx = local[o + 3];
+        const by = local[o + 4];
+        const bz = local[o + 5];
+        const bw = local[o + 6];
+        local[o + 3] = w * bx + ax * bw + ay * bz - az * by;
+        local[o + 4] = w * by - ax * bz + ay * bw + az * bx;
+        local[o + 5] = w * bz + ax * by - ay * bx + az * bw;
+        local[o + 6] = w * bw - ax * bx - ay * by - az * bz;
     }
 
     /** Records the events crossed between two times: `[from, to)` forward, `(to, from]` backward. */
@@ -1216,11 +1428,10 @@ export class BrioAnimator {
             this.#mixClip(bounds[0], cursors[0], additive);
             return;
         }
-        const share = space.mix[BLEND_SHARE];
-        for (let part = 0; part < 2; part++) {
-            const weight = part === 0 ? 1 - share : share;
+        for (let part = 0; part < BLEND_PARTS; part++) {
+            const weight = space.mix[BLEND_SHARES + part];
             if (weight <= 0) continue;
-            const at = space.lower + part;
+            const at = space.active[part];
             clock[CLIP_TIME] =
                 space.mix[BLEND_TOTAL] > 0
                     ? (action.time / space.mix[BLEND_TOTAL]) * bounds[at].clip.duration
@@ -1350,28 +1561,154 @@ export class BrioAnimator {
     }
 }
 
-/** Finds the clips around the value of a blend space, the share of the upper one and the length of their mix. */
+/** Finds the clips around the value of a blend space, the share of each and the length of their mix. */
 function locate(space: BlendSpace): void {
-    const { at, clips, mix } = space;
-    const value = mix[BLEND_VALUE];
-    let lower = 0;
-    while (lower < at.length - 2 && value >= at[lower + 1]) lower++;
-    const share = Math.min(1, Math.max(0, (value - at[lower]) / (at[lower + 1] - at[lower])));
-    space.lower = lower;
-    mix[BLEND_SHARE] = share;
-    const a = clips[lower].duration;
-    const b = clips[lower + 1].duration;
-    // A clip without a length (a still pose) follows the rhythm of the other
-    mix[BLEND_LENGTH] = a > 0 && b > 0 ? a + (b - a) * share : Math.max(a, b);
+    const { x, y, clips, mix, active } = space;
+    if (y) locateInTriangles(space, x, y);
+    else {
+        const value = mix[BLEND_X];
+        let lower = 0;
+        while (lower < x.length - 2 && value >= x[lower + 1]) lower++;
+        const share = Math.min(1, Math.max(0, (value - x[lower]) / (x[lower + 1] - x[lower])));
+        active[0] = lower;
+        active[1] = active[2] = lower + 1;
+        mix[BLEND_SHARES] = 1 - share;
+        mix[BLEND_SHARES + 1] = share;
+        mix[BLEND_SHARES + 2] = 0;
+    }
+    // A clip without a length (a still pose) follows the rhythm of the others
+    let length = 0;
+    let moving = 0;
+    let longest = 0;
+    for (let part = 0; part < BLEND_PARTS; part++) {
+        const duration = clips[active[part]].duration;
+        if (!(duration > 0)) continue;
+        length += duration * mix[BLEND_SHARES + part];
+        moving += mix[BLEND_SHARES + part];
+        longest = Math.max(longest, duration);
+    }
+    mix[BLEND_LENGTH] = moving > 0 ? length / moving : longest;
 }
 
-/** Track of `bound` that moves `bone`, or `-1`. */
-function rootTrack(bound: BoundClip, bone: number): number {
+/** Finds the triangle around the value of a space with two, or the nearest point of its border. */
+function locateInTriangles(space: BlendSpace, x: Float64Array, y: Float64Array): void {
+    const { triangles, mix, active } = space;
+    const px = mix[BLEND_X];
+    const py = mix[BLEND_Y];
+    let nearest = Infinity;
+    for (let t = 0; t < triangles.length; t += 3) {
+        const a = triangles[t];
+        const b = triangles[t + 1];
+        const c = triangles[t + 2];
+        const ofA = (x[c] - x[b]) * (py - y[b]) - (px - x[b]) * (y[c] - y[b]);
+        const ofB = (x[a] - x[c]) * (py - y[c]) - (px - x[c]) * (y[a] - y[c]);
+        const ofC = (x[b] - x[a]) * (py - y[a]) - (px - x[a]) * (y[b] - y[a]);
+        if (ofA >= 0 && ofB >= 0 && ofC >= 0) {
+            const whole = ofA + ofB + ofC;
+            active[0] = a;
+            active[1] = b;
+            active[2] = c;
+            mix[BLEND_SHARES] = ofA / whole;
+            mix[BLEND_SHARES + 1] = ofB / whole;
+            mix[BLEND_SHARES + 2] = ofC / whole;
+            return;
+        }
+        for (let edge = 0; edge < 3; edge++) {
+            const from = triangles[t + edge];
+            const to = triangles[t + ((edge + 1) % 3)];
+            const dx = x[to] - x[from];
+            const dy = y[to] - y[from];
+            const along = ((px - x[from]) * dx + (py - y[from]) * dy) / (dx * dx + dy * dy);
+            const share = Math.min(1, Math.max(0, along));
+            const offX = px - x[from] - dx * share;
+            const offY = py - y[from] - dy * share;
+            const distance = offX * offX + offY * offY;
+            if (distance >= nearest) continue;
+            nearest = distance;
+            active[0] = from;
+            active[1] = active[2] = to;
+            mix[BLEND_SHARES] = 1 - share;
+            mix[BLEND_SHARES + 1] = share;
+            mix[BLEND_SHARES + 2] = 0;
+        }
+    }
+}
+
+/** Track of `bound` that moves or turns `bone`, or `-1`. */
+function rootTrack(bound: BoundClip, bone: number, path: "translation" | "rotation"): number {
     const { bones, clip } = bound;
     for (let i = 0; i < bones.length; i++) {
-        if (bones[i] === bone && clip.tracks[i].path === "translation") return i;
+        if (bones[i] === bone && clip.tracks[i].path === path) return i;
     }
     return -1;
+}
+
+const TURN = Math.PI * 2;
+
+/**
+ * Where a character stands when its root bone has the translation and rotation at `bones[o]` and is at rest inside of it:
+ * the position (x, y, z) and the heading about the up axis, `0` unless the motion turns.
+ */
+function characterPlace(
+    motion: RootMotion,
+    bones: Float32Array,
+    o: number,
+    restPose: Float32Array,
+    places: Float64Array,
+    at: number,
+): void {
+    const { toModel: m, rest, origin, up } = motion;
+    const x = bones[o];
+    const y = bones[o + 1];
+    const z = bones[o + 2];
+    let heading = 0;
+    if (motion.turn) {
+        const r = motion.bone * BONE_FLOATS + 3;
+        const ax = bones[o + 3];
+        const ay = bones[o + 4];
+        const az = bones[o + 5];
+        const aw = bones[o + 6];
+        const bx = -restPose[r];
+        const by = -restPose[r + 1];
+        const bz = -restPose[r + 2];
+        const bw = restPose[r + 3];
+        // Part of the turn from the rest pose that is about the up axis
+        const about =
+            up[0] * (aw * bx + ax * bw + ay * bz - az * by) +
+            up[1] * (aw * by - ax * bz + ay * bw + az * bx) +
+            up[2] * (aw * bz + ax * by - ay * bx + az * bw);
+        heading = 2 * Math.atan2(about, aw * bw - ax * bx - ay * by - az * bz);
+    }
+    const s = Math.sin(heading);
+    const c = Math.cos(heading);
+    places[at] = origin[0] + m[0] * x + m[3] * y + m[6] * z - (rest[0] * c + rest[2] * s);
+    places[at + 1] = origin[1] + m[1] * x + m[4] * y + m[7] * z - rest[1];
+    places[at + 2] = origin[2] + m[2] * x + m[5] * y + m[8] * z - (rest[2] * c - rest[0] * s);
+    places[at + 3] = heading;
+}
+
+/** Turns the place at `p` into the one seen from the place at `from`. */
+function relativeTo(places: Float64Array, from: number, p: number): void {
+    const x = places[p] - places[from];
+    const z = places[p + 2] - places[from + 2];
+    const s = Math.sin(places[from + 3]);
+    const c = Math.cos(places[from + 3]);
+    places[p] = x * c - z * s;
+    places[p + 1] -= places[from + 1];
+    places[p + 2] = z * c + x * s;
+    places[p + 3] -= places[from + 3];
+}
+
+/** The opposite: the place at `p`, seen from the place at `from`, becomes one in the space of both. */
+function placeIn(places: Float64Array, from: number, p: number): void {
+    const x = places[p];
+    const z = places[p + 2];
+    const s = Math.sin(places[from + 3]);
+    const c = Math.cos(places[from + 3]);
+    places[p] = places[from] + x * c + z * s;
+    places[p + 1] += places[from + 1];
+    places[p + 2] = places[from + 2] + z * c - x * s;
+    places[p + 3] += places[from + 3];
 }
 
 /** Inverse of a column-major 3x3 matrix. */

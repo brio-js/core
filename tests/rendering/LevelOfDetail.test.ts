@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BrioPose, BrioSkeleton, BrioSkin } from "../../src/animation/BrioSkeleton";
 import { BrioLOD } from "../../src/assets/BrioLOD";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioMesh } from "../../src/assets/BrioMesh";
@@ -9,6 +10,7 @@ import type { RenderBackend } from "../../src/index";
 import { Matrix4 } from "../../src/math/index";
 import { BrioInstancedMesh } from "../../src/objects/BrioInstancedMesh";
 import { BrioObject3D } from "../../src/objects/BrioObject3D";
+import { BrioSkinnedMesh } from "../../src/objects/BrioSkinnedMesh";
 import { BrioRenderer } from "../../src/rendering/BrioRenderer";
 import type { LegacyRenderBackend } from "../../src/rendering/contracts/RenderBackend";
 import { stubCanvasContext } from "../helpers/canvas";
@@ -99,6 +101,29 @@ describe("visibility in a game", () => {
         };
         return { game, camera, drawnFrom };
     }
+
+    it("tells a pose how large its character is, by its largest mesh", async () => {
+        const pose = new BrioPose(BrioSkeleton.create("s", [{ name: "root" }]));
+        const skin = new BrioSkin("k", Uint32Array.of(0));
+        const { camera, drawnFrom } = await start(() =>
+            [1, 2, 0.5].map((scale, i) => {
+                const part = new BrioSkinnedMesh(`part${i}`, "mesh_plain", "", pose, skin);
+                part.transform.scale = { x: scale, y: scale, z: scale };
+                return part;
+            }),
+        );
+        drawnFrom(10);
+        const near = pose.screenSize[0];
+        // The sphere around a box of 2 units, 10 units away in a view of 60 degrees or so
+        expect(near).toBeGreaterThan(0.1);
+        expect(near).toBeLessThan(0.5);
+        drawnFrom(20);
+        expect(pose.screenSize[0]).toBeCloseTo(near / 2);
+        // Out of view it keeps its size
+        camera.far = 5;
+        expect(drawnFrom(10)).toEqual([]);
+        expect(pose.screenSize[0]).toBeCloseTo(near / 2);
+    });
 
     it("draws coarser meshes as an object gets smaller, then nothing", async () => {
         const { game, drawnFrom } = await start(() => {

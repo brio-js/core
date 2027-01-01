@@ -143,11 +143,9 @@ export async function engineBytesPerFrame(
             if (morphing) sway.morph("box:grow", [0, 1, 2], [0, 1, 0]);
             // Root motion there and back, mixed with the sway in a blend space (A-05). Posed in every frame: with an
             // `updateRate` the JIT sees half the calls and would need a longer warm-up
-            const step = new B.BrioAnimationClip("step").translation(
-                "root",
-                [0, 0.5, 1],
-                [0, 0, 0, 0, 0, 0.1, 0, 0, 0],
-            );
+            const step = new B.BrioAnimationClip("step")
+                .translation("root", [0, 0.5, 1], [0, 0, 0, 0, 0, 0.1, 0, 0, 0])
+                .rotation("root", [0, 0.5, 1], [0, 0, 0, 1, 0, 0.1, 0, 0.995, 0, 0, 0, 1]);
             const character = (name: string) => {
                 const object = new B.BrioSkinnedMesh(
                     name,
@@ -160,11 +158,14 @@ export async function engineBytesPerFrame(
                 object.animator = animator;
                 if (morphing) animator.bindMorph(object, 2, "grow");
                 animator.addBlendSpace("mix", [
-                    { clip: "sway", at: 0 },
-                    { clip: "step", at: 1 },
+                    { clip: "sway", at: [0, 0] },
+                    { clip: "step", at: [1, 0] },
+                    { clip: "step", at: [0, 1] },
                 ]);
-                animator.setRootMotion({ bone: "root" }).play("mix");
-                animator.setBlend("mix", 0.4);
+                animator.setRootMotion({ bone: "root", turn: true }).play("mix");
+                animator.setBlend("mix", 0.3, 0.3);
+                // High enough to pose every frame
+                animator.updateRates = [{ below: 2, rate: 1000 }];
                 return object;
             };
             const sheet = new B.BrioSpriteSheet("sht", svg(64, 16), 16, 16, 4, 1);

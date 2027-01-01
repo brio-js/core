@@ -452,6 +452,7 @@ export type {
     BrioBlendSpacePoint,
     BrioRootMotionOptions,
     BrioAnimatorPlayOptions,
+    BrioAnimatorRate,
     BrioAnimatorState,
     BrioAnimatorUpdateMode,
 } from "./animation/BrioAnimator";
