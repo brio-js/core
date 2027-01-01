@@ -71,7 +71,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
-| WP-20 shadows | One directional map with PCF | R-07 |
+| WP-20 shadows | Atlas, cascades, spot and point shadows and caching done (R-07); `vertex()` hooks in the pass and PCSS open | R-07 |
 | WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
@@ -405,13 +405,33 @@ contexts without float images) with its WebGPU twin, 14 parity scenes and the he
   are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
 - Cameras with a `renderTarget` and the passes of an XR session ignore effects.
 
-#### R-07 Shadows completion `[ ]`
+#### R-07 Shadows completion `[~]` (slice 1: `claude/elegant-mendel-olod79`)
 
 P1, L. Depends on R-01. Design: WP-20.
 
 - Shadow atlas; 1 to 4 cascades with the practical split; casters culled per cascade; spot shadows; point shadows with a limit; `autoUpdate` and `needsUpdate` for static scenes; optional PCSS; skinning and `vertex()` hooks in the shadow pass.
 
 Accept: as in WP-20, and a static scene issues no shadow draw after its first frame.
+
+Done (slice 1, 2027-01-01): `ShadowAtlas` (`src/rendering/gpu/`) places up to 16 shadow maps as tiles of one depth texture for
+both GPU backends: 1 to 4 cascades of the directional light, one tile per spot and six per point light.
+
+- **Caching.** Each tile keeps a sum over the casters that reach it (mesh, version, matrix, pose) and its matrix, and is
+  drawn again when either differs. `e2e/shadowMaps.ts` counts it on both backends: a scene at rest draws nothing, an object
+  that moves redraws one of the six maps of a lamp, a lamp that moves all with casters.
+- **`autoUpdate` and `updateShadow()`**, a method and not the `needsUpdate` flag of the design: a flag needs somebody to
+  clear it, and a light can be in several scenes and views.
+- **One directional light without cascades keeps its own shader path**, with the same programs and uniforms as before, so
+  games of 0.10 pay nothing. The `BrioShadows` block exists once a pass has cascades or a lamp with a shadow.
+- **Cascades** split with weight 0.5 between the logarithmic and the uniform split, each in the sphere around its part of the
+  view, snapped to texels; near their borders two are mixed.
+- **Atlas.** 4096 texels at most; it is as large as its tiles need, and the largest are halved until all fit, instead of a
+  fixed size per device.
+- **Front faces are drawn**, with a slope offset, a normal offset and a shift toward a lamp, and not the opposite faces that
+  WP-20 suggests: planes and other open meshes would not cast.
+
+Open (slice 2): `vertex()` hooks in the shadow pass (a surface that bends casts the shadow of its modeled shape) and cut-out
+materials, which cast as solid; a benchmark of the pass on a real GPU; PCSS, which is optional.
 
 #### R-08 Instancing and static batches `[x]` (slice 1: `feat/r-08-instancing`; slice 2: `feat/r-08-instanced-mesh`; slice 3: `feat/r-08-static-batches`; slice 4: `feat/r-08-grid-culling`)
 

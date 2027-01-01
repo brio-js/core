@@ -251,8 +251,16 @@ A discrete rendering plane with a defined update policy (`static`, `parallax`, `
 _Avoid_: Z-Index, Depth, Priority
 
 **Light (`BrioLight`)**:
-A light of a scene's 3D passes: `"ambient"`, `"hemisphere"`, `"directional"` (optionally casting shadows), `"point"` or `"spot"`. Without lights, a default rig is used.
+A light of a scene's 3D passes: `"ambient"`, `"hemisphere"`, `"directional"`, `"point"` or `"spot"`; the last three can cast shadows. Without lights, a default rig is used.
 _Avoid_: Lamp, LightSource
+
+**Shadow Map**:
+The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed.
+_Avoid_: Shadow Texture, Shadow Buffer
+
+**Cascade**:
+One of the up to four shadow maps of a directional light (`shadow.cascades`), which covers a stretch of the camera's view; stretches grow with the distance, so near shadows get more detail.
+_Avoid_: Split, Shadow Level
 
 **Viewport**:
 A normalized rectangular region of the screen assigned to a camera, enabling full-screen views, minimaps, or local multiplayer split-screen layouts.

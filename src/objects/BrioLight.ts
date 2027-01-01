@@ -13,22 +13,49 @@ import { CSSColor } from "../tools/base_types";
 export type BrioLightType = "directional" | "ambient" | "hemisphere" | "point" | "spot";
 
 /**
- * Shadow settings of a directional `BrioLight` (`light.shadow`). The shadow covers a square box `size * 2` wide
- * around the target of the camera being rendered, so it follows the player; a smaller box gives sharper shadows.
+ * Shadow settings of a directional, point or spot `BrioLight` (`light.shadow`).
+ *
+ * The shadow of a directional light covers a square box `size * 2` wide around the target of the camera being rendered, so
+ * it follows the player; a smaller box gives sharper shadows. With `cascades`, it covers what the camera sees up to
+ * `range` instead, sharper near the camera, for open worlds.
+ *
+ * Point and spot lights cast shadows as far as their own `range`.
  */
 export interface BrioShadowOptions {
-    /** Half-width of the shadowed square in world units (defaults to `15`). */
+    /** Directional light without cascades: half-width of the shadowed square in world units (defaults to `15`). */
     size?: number;
-    /** Depth of the shadow box along the light, centered on the camera target (defaults to `60`). */
+    /**
+     * Directional light: depth of the shadow box along the light, centered on the camera target (defaults to `60`). Point
+     * and spot lights without a `range`: how far their shadows reach.
+     */
     distance?: number;
-    /** Shadow map width and height in texels (defaults to `2048`). */
+    /**
+     * Width and height of a shadow map in texels: `2048` by default for a directional light (each cascade has one), `1024`
+     * for a spot and `512` for each of the six maps of a point light. When more than one map is in use they share a
+     * texture of 4096 texels: sizes are then powers of two, and the largest are halved until all of them fit.
+     */
     resolution?: number;
-    /** Depth offset against shadow acne, in shadow-map depth units (defaults to `0.0008`). */
+    /** Depth offset against shadow acne, as a part of the depth of the shadow map (defaults to `0.0008`). */
     bias?: number;
-    /** Offset along the surface normal against acne on slopes, in world units (defaults to `0.04`). */
+    /**
+     * Offset along the surface normal against acne on slopes, in world units (defaults to `0.04`, and `0.02` for
+     * point and spot lights).
+     */
     normalBias?: number;
     /** How dark shadows are, from `0` (no shadow) to `1` (full), defaults to `1`. */
     strength?: number;
+    /**
+     * Directional light: shadow maps laid one after the other away from the camera, from `1` (the default: one box around
+     * the camera target) to `4`. Each one covers a longer stretch than the one before it.
+     */
+    cascades?: number;
+    /** Directional light with cascades: distance from the camera where its shadows end (defaults to `80`). */
+    range?: number;
+    /**
+     * Whether the shadow follows what moves (defaults to `true`). Maps in which nothing changed are not drawn again either
+     * way; with `false`, a map that was drawn stays as it is until `light.updateShadow()`.
+     */
+    autoUpdate?: boolean;
 }
 
 /**
@@ -60,9 +87,12 @@ export interface BrioLightOptions {
     angle?: number;
     /** Soft edge of a `"spot"` cone, from `0` (hard) to `1` (fades from the center), defaults to `0.2`. */
     penumbra?: number;
-    /** Whether a `"directional"` light casts shadows (defaults to `false`; one shadow-casting light per pass). */
+    /**
+     * Whether a `"directional"`, `"point"` or `"spot"` light casts shadows (defaults to `false`). A view has shadows from
+     * one directional light and from point and spot lights, as long as they need no more than 16 maps together.
+     */
     castShadow?: boolean;
-    /** Shadow settings of a shadow-casting directional light. */
+    /** Shadow settings of a shadow-casting light. */
     shadow?: BrioShadowOptions;
     /** Whether the light contributes to the scene (defaults to `true`). */
     enabled?: boolean;
@@ -72,14 +102,22 @@ export interface BrioLightOptions {
 export type BrioLightState = Readonly<Required<BrioLightOptions>>;
 
 /** Fills the defaults of `options` and clamps the values. */
-function resolveShadowOptions(options: BrioShadowOptions = {}): Required<BrioShadowOptions> {
+function resolveShadowOptions(
+    type: BrioLightType,
+    options: BrioShadowOptions = {},
+): Required<BrioShadowOptions> {
+    const resolution = type === "point" ? 512 : type === "spot" ? 1024 : 2048;
+    const normalBias = type === "point" || type === "spot" ? 0.02 : 0.04;
     return {
         size: Math.max(0.1, options.size ?? 15),
         distance: Math.max(0.1, options.distance ?? 60),
-        resolution: Math.min(4096, Math.max(256, Math.round(options.resolution ?? 2048))),
+        resolution: Math.min(4096, Math.max(256, Math.round(options.resolution ?? resolution))),
         bias: Math.max(0, options.bias ?? 0.0008),
-        normalBias: Math.max(0, options.normalBias ?? 0.04),
+        normalBias: Math.max(0, options.normalBias ?? normalBias),
         strength: Math.min(1, Math.max(0, options.strength ?? 1)),
+        cascades: Math.min(4, Math.max(1, Math.round(options.cascades ?? 1))),
+        range: Math.max(1, options.range ?? 80),
+        autoUpdate: options.autoUpdate ?? true,
     };
 }
 
@@ -118,6 +156,7 @@ export class BrioLight {
     #penumbra: number = 0;
     #castShadow: boolean;
     #shadow: Required<BrioShadowOptions>;
+    #shadowRequests: number = 0;
     #color: CSSColor;
     #groundColor: CSSColor;
     #intensity: number = 0;
@@ -156,7 +195,7 @@ export class BrioLight {
         this.#angle = Math.min(Math.max(options.angle ?? Math.PI / 6, 1e-3), Math.PI / 2);
         this.#penumbra = Math.min(Math.max(options.penumbra ?? 0.2, 0), 1);
         this.#castShadow = options.castShadow ?? false;
-        this.#shadow = resolveShadowOptions(options.shadow);
+        this.#shadow = resolveShadowOptions(type, options.shadow);
     }
 
     /** Unique identifier of the light. */
@@ -280,14 +319,17 @@ export class BrioLight {
     }
 
     /**
-     * Whether this `"directional"` light casts shadows. Only the first shadow-casting directional light of a pass
-     * casts them (WebGL2; the Canvas2D fallback has no shadows). Objects opt out with `castShadow` /
-     * `receiveShadow`.
+     * Whether this `"directional"`, `"point"` or `"spot"` light casts shadows (WebGPU and WebGL2; the Canvas2D fallback
+     * has none). Of the directional lights of a pass only the first one casts them, and point and spot lights do so in
+     * the order they were added, up to 16 shadow maps per view: a point light takes six. Objects opt out with
+     * `castShadow` / `receiveShadow`. Materials with `shading: "vertex"` show the shadows of the directional light only.
      *
      * @example
      * ```ts
      * sun.castShadow = true;
      * sun.shadow = { size: 12, resolution: 2048 };
+     *
+     * const torch = new BrioLight("light_torch", "spot", { range: 15, castShadow: true });
      * ```
      */
     public get castShadow(): boolean {
@@ -306,8 +348,35 @@ export class BrioLight {
         return this.#shadow;
     }
     public set shadow(value: BrioShadowOptions) {
-        this.#shadow = resolveShadowOptions({ ...this.#shadow, ...value });
+        this.#shadow = resolveShadowOptions(this.#type, { ...this.#shadow, ...value });
         this.#version++;
+    }
+
+    /**
+     * Draws the shadow of this light again in the next frame. Only a light with `shadow.autoUpdate` set to `false` needs
+     * it: the shadow of any other follows what changes.
+     *
+     * @returns This light
+     * @example
+     * ```ts
+     * lamp.shadow = { autoUpdate: false };
+     * door.transform.rotation.y = Math.PI / 2;
+     * lamp.updateShadow();
+     * ```
+     */
+    public updateShadow(): this {
+        this.#shadowRequests++;
+        this.#version++;
+        return this;
+    }
+
+    /**
+     * Calls of `updateShadow()` so far.
+     *
+     * @internal
+     */
+    public get shadowRequests(): number {
+        return this.#shadowRequests;
     }
 
     /**

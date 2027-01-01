@@ -43,6 +43,7 @@ import {
     FEATURE_MAP,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
@@ -54,13 +55,14 @@ import {
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { EffectChain } from "./gpu/EffectChain";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
-import { ShadowBox } from "./gpu/ShadowBox";
+import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import {
     buildLightingEnvironment,
     createLightingEnvironment,
     MAX_LIGHTS_PER_DRAW,
+    MAX_SHADOW_VIEWS,
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
@@ -226,11 +228,11 @@ interface DeviceState {
     readonly uniforms: GpuArena;
     readonly instances: GpuArena;
     readonly compareSampler: GPUSampler;
-    /** Shadow map bound while no light casts. */
+    /** Texture bound while no light casts shadows. */
     readonly noShadow: GPUTextureView;
     shadow: GPUTexture | undefined;
     shadowView: GPUTextureView | undefined;
-    /** Whether `shadow` holds the map of the current lights and casters. */
+    /** Whether `shadow` holds the maps of the current lights and casters. */
     shadowValid: boolean;
     /** Joint matrices of the skinned draws of the pass (`DrawQueue.skins`). */
     bones: GPUTexture | undefined;
@@ -299,7 +301,7 @@ export class WebGPUBackend implements RenderBackend {
     readonly #lightData = new Float32Array(LIGHTS_FLOATS);
     #lightsVersion: number = -1;
     readonly #passData = new Float32Array(PASS_BLOCK_FLOATS);
-    readonly #shadow = new ShadowBox();
+    readonly #shadow = new ShadowAtlas();
     readonly #queue = new DrawQueue({
         mapFeatures: (material) => this.#mapFeatures(material),
         shaderOf: (material) => this.#shaderOf(material, "surface"),
@@ -347,6 +349,9 @@ export class WebGPUBackend implements RenderBackend {
 
     readonly #draws = new CommandList();
     readonly #shadowDraws = new CommandList();
+    /** First command of each shadow map in `#shadowDraws`, and the offset of its matrix in the uniform arena. */
+    readonly #shadowStarts = new Int32Array(MAX_SHADOW_VIEWS + 1);
+    readonly #shadowMatrices = new Uint32Array(MAX_SHADOW_VIEWS);
     /** Material block, parameters and variant of the previous draw, which the next one reuses when it matches. */
     #lastMaterial: BrioMaterial | undefined;
     #lastFeatures: number = -1;
@@ -358,7 +363,7 @@ export class WebGPUBackend implements RenderBackend {
     #lastDetails: GpuDetailImages | undefined;
     readonly #lastOffsets = new Uint32Array(3);
     readonly #materialData = new Float32Array(MATERIAL_FLOATS);
-    readonly #passOffsets = new Uint32Array(2);
+    readonly #passOffsets = new Uint32Array(3);
 
     /** Passes ended since the last `present()`. */
     readonly #passes = new CanvasComposite();
@@ -716,7 +721,10 @@ export class WebGPUBackend implements RenderBackend {
      */
     public submit(submission: Readonly<RenderSubmission>): void {
         if (!this.#open) return;
-        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, this.#shadow.light >= 0);
+        const { viewCount, multiple } = this.#shadow;
+        const shadows =
+            viewCount === 0 ? 0 : FEATURE_SHADOW | (multiple ? FEATURE_SHADOW_ATLAS : 0);
+        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, shadows);
     }
 
     /**
@@ -745,13 +753,13 @@ export class WebGPUBackend implements RenderBackend {
         // 1. Record: matrices and uniforms go to the arenas, draws become commands with offsets
         this.#queue.list.sort();
         const shadowPass = this.#recordShadowPass(state);
-        const matrixOffset = shadowPass ? uniforms.push(this.#shadow.matrix) : 0;
         this.#recordItems(state, passTarget);
         const data = this.#passData;
-        data.set(this.#shadow.matrix, PASS_SHADOW_MATRIX);
+        data.set(this.#shadow.matrices[0], PASS_SHADOW_MATRIX);
         this.#shadow.packParameters(data, PASS_SHADOW_PARAMETERS);
         this.#passOffsets[0] = uniforms.push(data);
         this.#passOffsets[1] = uniforms.push(this.#lightData);
+        this.#passOffsets[2] = this.#shadow.multiple ? uniforms.push(this.#shadow.block) : 0;
         const clearOffset = uniforms.push(this.#clearValue);
 
         // 2. Upload once, 3. encode and submit
@@ -771,7 +779,7 @@ export class WebGPUBackend implements RenderBackend {
         const unsure = state.compiler.compiling;
         if (unsure) device.pushErrorScope("validation");
         const encoder = device.createCommandEncoder();
-        if (shadowPass) this.#encodeShadowPass(state, encoder, matrixOffset);
+        if (shadowPass) this.#encodeShadowPass(state, encoder);
         if (this.#effected) this.#encodeEffects(state, encoder);
         else if (this.#reduced) this.#encodeReduced(state, encoder);
         else this.#encodePass(state, encoder, passTarget, target, clearOffset);
@@ -859,38 +867,47 @@ export class WebGPUBackend implements RenderBackend {
         return entry;
     }
 
-    /** Records the draws of the shadow map; `false` when the pass renders none (no casters, or a map to reuse). */
+    /**
+     * Records the draws of the shadow maps that are out of date, with where each one starts in `#shadowStarts` and its
+     * matrix; `false` when there is nothing to draw.
+     */
     #recordShadowPass(state: DeviceState): boolean {
-        if (this.#shadow.light < 0) return false;
-        // Another view of the same camera this frame: same light box, same casters, same map
+        if (this.#shadow.viewCount === 0) return false;
+        // Another view of the same camera this frame: same lights, same casters, same maps
         if (this.#reuseShadowMap && state.shadowValid) return false;
         state.shadowValid = false;
         const queue = this.#queue;
-        if (!queue.hasCasters) return false;
-        const resolution = this.#shadow.resolution;
-        if (!state.shadow || state.shadow.width !== resolution) {
+        const shadow = this.#shadow;
+        if (!shadow.collect(queue)) return false;
+        if (!state.shadow || state.shadow.width !== shadow.size) {
             state.shadow?.destroy();
             state.shadow = state.device.createTexture({
-                size: [resolution, resolution],
+                size: [shadow.size, shadow.size],
                 format: SHADOW_FORMAT,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
             });
             state.shadowView = state.shadow.createView();
+            shadow.invalidate();
         }
-        this.#shadow.fit(true);
-        const { opaque, opaqueCount } = queue.list;
-        for (let i = 0; i < opaqueCount; ) {
-            const item = opaque[i];
-            if (!item.castsShadow || item.material.wireframe) {
-                i++;
-                continue;
-            }
-            const end = queue.casterRunEnd(i);
-            this.#recordRun(state, this.#shadowDraws, opaque, i, end, undefined, undefined);
-            i = end;
-        }
+        shadow.fit(this.#passData, PASS_VIEW_PROJ, true);
+        shadow.plan();
         state.shadowValid = true;
-        return true;
+        const casters = shadow.selected;
+        let drawing = false;
+        for (let v = 0; v < shadow.viewCount; v++) {
+            this.#shadowStarts[v] = this.#shadowDraws.count;
+            if (!shadow.stale[v]) continue;
+            drawing = true;
+            this.#shadowMatrices[v] = state.uniforms.push(shadow.matrices[v]);
+            const count = shadow.select(v);
+            for (let i = 0; i < count; ) {
+                const end = queue.casterRunEnd(casters, i, count);
+                this.#recordRun(state, this.#shadowDraws, casters, i, end, undefined, undefined);
+                i = end;
+            }
+        }
+        this.#shadowStarts[shadow.viewCount] = this.#shadowDraws.count;
+        return drawing;
     }
 
     /** Records the opaque, then the transparent draws of the pass. */
@@ -1067,7 +1084,7 @@ export class WebGPUBackend implements RenderBackend {
     #prepareMaterial(state: DeviceState, item: DrawItem): ShaderVariant | undefined {
         const material = item.material;
         let features = item.features;
-        if (!state.shadowValid) features &= ~FEATURE_SHADOW;
+        if (!state.shadowValid) features &= ~(FEATURE_SHADOW | FEATURE_SHADOW_ATLAS);
         if (item.instances?.colors && !material.wireframe) features |= FEATURE_TINT;
         if (
             this.#lastMaterial === material &&
@@ -1224,25 +1241,40 @@ export class WebGPUBackend implements RenderBackend {
                 { binding: 1, resource: { buffer, size: LIGHTS_FLOATS * 4 } },
                 { binding: 2, resource: shadow },
                 { binding: 3, resource: state.compareSampler },
+                { binding: 4, resource: { buffer, size: SHADOW_BLOCK_FLOATS * 4 } },
             ],
         });
     }
 
-    #encodeShadowPass(state: DeviceState, encoder: GPUCommandEncoder, matrixOffset: number): void {
+    #encodeShadowPass(state: DeviceState, encoder: GPUCommandEncoder): void {
         const { shadowView, matrixGroup } = state;
         if (!shadowView || !matrixGroup) return;
+        const { viewCount, stale, tiles } = this.#shadow;
+        let all = true;
+        for (let v = 0; v < viewCount; v++) if (!stale[v]) all = false;
         const pass = encoder.beginRenderPass({
             colorAttachments: [],
             depthStencilAttachment: {
                 view: shadowView,
                 depthClearValue: 1,
-                depthLoadOp: "clear",
+                depthLoadOp: all ? "clear" : "load",
                 depthStoreOp: "store",
             },
             timestampWrites: state.timer?.next(),
         });
-        pass.setBindGroup(0, matrixGroup, [matrixOffset]);
-        this.#encodeDraws(state, pass, this.#shadowDraws, false);
+        const starts = this.#shadowStarts;
+        for (let v = 0; v < viewCount; v++) {
+            if (!stale[v]) continue;
+            const size = tiles[v * 3 + 2];
+            pass.setViewport(tiles[v * 3], tiles[v * 3 + 1], size, size, 0, 1);
+            pass.setScissorRect(tiles[v * 3], tiles[v * 3 + 1], size, size);
+            pass.setBindGroup(0, matrixGroup, this.#shadowMatrices, v, 1);
+            if (!all) {
+                pass.setPipeline(state.pipelines.clearDepthPipeline());
+                pass.draw(3);
+            }
+            this.#encodeDraws(state, pass, this.#shadowDraws, false, starts[v], starts[v + 1]);
+        }
         pass.end();
     }
 
@@ -1297,7 +1329,7 @@ export class WebGPUBackend implements RenderBackend {
             pass.draw(3);
         }
         if (this.#draws.count > 0 && state.frameGroup) {
-            pass.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 2);
+            pass.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
             this.#encodeDraws(state, pass, this.#draws, true);
         }
         pass.end();
@@ -1374,7 +1406,7 @@ export class WebGPUBackend implements RenderBackend {
         scene.setViewport(0, 0, width, height, 0, 1);
         scene.setScissorRect(0, 0, width, height);
         if (this.#draws.count > 0 && state.frameGroup) {
-            scene.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 2);
+            scene.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
             this.#encodeDraws(state, scene, this.#draws, true);
         }
         scene.end();
@@ -1403,6 +1435,8 @@ export class WebGPUBackend implements RenderBackend {
         pass: GPURenderPassEncoder,
         list: CommandList,
         shaded: boolean,
+        from: number = 0,
+        to: number = list.count,
     ): void {
         const recorded = state.instances.buffer;
         let pipeline: GPURenderPipeline | undefined;
@@ -1413,7 +1447,7 @@ export class WebGPUBackend implements RenderBackend {
         let details: GpuDetailImages | undefined;
         let material = -1;
         let bones = false;
-        for (let i = 0; i < list.count; i++) {
+        for (let i = from; i < to; i++) {
             const command = list.commands[i];
             const mesh = command.geometry;
             if (!command.pipeline || !mesh) continue;

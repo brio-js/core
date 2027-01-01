@@ -12,6 +12,7 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     FEATURE_VERTEX_LIGHT,
@@ -20,7 +21,12 @@ import {
 } from "../gpu/MaterialFeatures";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { SRGB_WGSL, TONE_MAP_WGSL } from "../gpu/ToneMapping";
-import { MAX_DIRECTIONAL_LIGHTS, MAX_LIGHTS_PER_DRAW, MAX_PUNCTUAL_LIGHTS } from "../lighting";
+import {
+    MAX_DIRECTIONAL_LIGHTS,
+    MAX_LIGHTS_PER_DRAW,
+    MAX_PUNCTUAL_LIGHTS,
+    MAX_SHADOW_VIEWS,
+} from "../lighting";
 
 // The WGSL twins of the GLSL sources in `WebGL2Backend.ts`. Names, order and formulas follow the GLSL, and both read
 // the same uniform layouts (`gpu/FrameBlocks.ts`): a change to one shading formula goes into both files, and the
@@ -97,6 +103,19 @@ const LIGHTS = `struct BrioLights {
 };
 @group(0) @binding(1) var<uniform> lights: BrioLights;`;
 
+/** The shadow maps of a pass that has more than one (`ShadowAtlas.block`). */
+const SHADOWS = `struct BrioShadows {
+    // Index of the directional light that casts shadows, its cascades, size of a texel
+    info: vec4f,
+    // From the world to the texture
+    views: array<mat4x4f, ${MAX_SHADOW_VIEWS}>,
+    // First and last place that a view may read
+    rects: array<vec4f, ${MAX_SHADOW_VIEWS}>,
+    // Bias, normal bias, strength, and what the normal bias grows by with the distance to the light
+    offsets: array<vec4f, ${MAX_SHADOW_VIEWS}>,
+};
+@group(0) @binding(4) var<uniform> shadows: BrioShadows;`;
+
 /** Light that arrives from a point or spot light. */
 const ATTENUATION = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
 fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
@@ -142,13 +161,20 @@ var<private> varyings: BrioVaryings;
 ${MATERIAL}
 ${LIGHTS}
 ${ATTENUATION}
+#ifdef SHADOW_ATLAS
+${SHADOWS}
+#endif
 // Light of a vertex, and apart from it that of the light with a shadow (see the GLSL twin)
 struct VertexLight { light: vec3f, shadowed: vec3f };
 fn lightVertex(normal: vec3f, worldPosition: vec3f) -> VertexLight {
+#ifdef SHADOW_ATLAS
+    let shadowLight = i32(shadows.info.x);
+#else
 #ifdef USE_SHADOW
     let shadowLight = i32(frame.shadowParams.w);
 #else
     let shadowLight = -1;
+#endif
 #endif
     let directionalCount = i32(lights.count.x);
     let punctualCount = i32(lights.count.y);
@@ -296,6 +322,9 @@ ${LIGHTS}
 #ifdef USE_SHADOW
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
 @group(0) @binding(3) var shadowSampler: sampler_comparison;
+#ifdef SHADOW_ATLAS
+${SHADOWS}
+#endif
 #endif
 const PI = 3.141592653589793;
 struct BrioSurface {
@@ -385,6 +414,62 @@ fn toonLight(light: f32, steps: f32, edge: f32) -> f32 {
     return min((floor(level) + smoothstep(1.0 - border, 1.0, fract(level))) / (steps - 1.0), 1.0);
 }
 #endif
+#ifdef SHADOW_ATLAS
+// Percentage-closer filtering of view v around p, a place in the texture (see the GLSL twin)
+fn viewShadow(v: i32, p: vec3f, bias: f32) -> f32 {
+    let rect = shadows.rects[v];
+    var sum = 0.0;
+    for (var x = -1; x <= 1; x++) {
+        for (var y = -1; y <= 1; y++) {
+            let at = clamp(p.xy + vec2f(f32(x), f32(y)) * shadows.info.z, rect.xy, rect.zw);
+            sum += textureSampleCompareLevel(shadowMap, shadowSampler, at, p.z - bias);
+        }
+    }
+    return sum / 9.0;
+}
+// Fraction of the directional light that arrives: the first cascade that holds the place, mixed with the next one near
+// its border. The last one fades out
+fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
+    let cascades = i32(shadows.info.y);
+    var light = 0.0;
+    var left = 1.0;
+    for (var v = 0; v < cascades; v++) {
+        if (left <= 0.0) { break; }
+        let offsets = shadows.offsets[v];
+        let p = (shadows.views[v] * vec4f(worldPosition + normal * offsets.y, 1.0)).xyz;
+        let rect = shadows.rects[v];
+        let inside = min(p.xy - rect.xy, rect.zw - p.xy) / (rect.z - rect.x);
+        let share = left * saturate(min(inside.x, inside.y) * 12.0);
+        if (share <= 0.0 || p.z >= 1.0) { continue; }
+        light += share * mix(1.0, viewShadow(v, p, offsets.x), offsets.z);
+        left -= share;
+    }
+    return light + left;
+}
+// Fraction of point or spot light i that arrives. A point light has six views, one per side of a cube around it
+fn punctualShadow(i: i32, dist: f32, toLight: vec3f, normal: vec3f, worldPosition: vec3f) -> f32 {
+    var v = i32(lights.punctualCone[i].z) - 1;
+    if (v < 0) { return 1.0; }
+    // The same for the six views
+    let offsets = shadows.offsets[v];
+    let position = worldPosition + normal * (offsets.y + offsets.w * dist) + toLight * offsets.x;
+    if (lights.punctualColor[i].w < 1.5) {
+        // The side of the moved position: the surface itself may be on the side next to it
+        let ray = position - lights.punctualPosition[i].xyz;
+        let side = abs(ray);
+        if (side.x >= side.y && side.x >= side.z) { v += select(1, 0, ray.x > 0.0); }
+        else if (side.y >= side.z) { v += select(3, 2, ray.y > 0.0); }
+        else { v += select(5, 4, ray.z > 0.0); }
+    }
+    let clip = shadows.views[v] * vec4f(position, 1.0);
+    let rect = shadows.rects[v];
+    if (clip.w <= 0.0) { return 1.0; }
+    let p = clip.xyz / clip.w;
+    let margin = shadows.info.z * 2.0;
+    if (any(p.xy < rect.xy - margin) || any(p.xy > rect.zw + margin)) { return 1.0; }
+    return mix(1.0, viewShadow(v, p, 0.0), offsets.z);
+}
+#else
 #ifdef USE_SHADOW
 // 3x3 percentage-closer filtering on top of the hardware 2x2 comparison, so edges stay soft
 fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
@@ -406,6 +491,7 @@ fn shadowFactor(normal: vec3f, worldPosition: vec3f) -> f32 {
     let fade = saturate(min(inside.x, inside.y) * 12.0);
     return mix(1.0, sum / 9.0, frame.shadowStrength.x * fade);
 }
+#endif
 #endif
 ${TONE_MAP_WGSL}
 struct FragmentIn {
@@ -515,11 +601,16 @@ ${VARYINGS_IN_MARKER}
     let punctualCount = i32(lights.count.y);
 #ifdef USE_SHADOW
 #ifdef USE_DETAIL_MAPS
-    let shadow = shadowFactor(meshNormal, in.worldPosition);
+    let shadowNormal = meshNormal;
 #else
-    let shadow = shadowFactor(normal, in.worldPosition);
+    let shadowNormal = normal;
 #endif
+    let shadow = shadowFactor(shadowNormal, in.worldPosition);
+#ifdef SHADOW_ATLAS
+    let shadowLight = i32(shadows.info.x);
+#else
     let shadowLight = i32(frame.shadowParams.w);
+#endif
 #else
     let shadow = 1.0;
     let shadowLight = -1;
@@ -545,7 +636,11 @@ ${VARYINGS_IN_MARKER}
         var toLight = lights.punctualPosition[i].xyz - in.worldPosition;
         let dist = max(length(toLight), 1e-4);
         toLight /= dist;
-        lit += shadeStandard(normal, V, toLight, lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight), diffuseColor, f0, alpha);
+        var radiance = lights.punctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+#ifdef SHADOW_ATLAS
+        radiance *= punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
+#endif
+        lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
     }
     color = lit;
 #else
@@ -573,6 +668,9 @@ ${VARYINGS_IN_MARKER}
         var lambert = max(dot(normal, toLight), 0.0);
 #ifdef TOON_SHADING
         lambert = toonLight(lambert, toonSteps, toonEdge);
+#endif
+#ifdef SHADOW_ATLAS
+        lambert *= punctualShadow(i, dist, toLight, shadowNormal, in.worldPosition);
 #endif
         irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
@@ -646,6 +744,12 @@ export const FILL_WGSL = `
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn fs() -> @location(0) vec4f { return color; }`;
+
+/** Clears the depth of the viewport, for a pass that keeps the rest of its texture. @internal */
+export const CLEAR_DEPTH_WGSL = `
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0);
+}`;
 
 /** Draws one mip level from the level above it. @internal */
 export const MIPMAP_WGSL = `
@@ -967,6 +1071,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_TOON) defines.add("TOON_SHADING");
     if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
+    if (features & FEATURE_SHADOW_ATLAS) defines.add("SHADOW_ATLAS");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");

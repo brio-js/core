@@ -29,8 +29,10 @@ export const FEATURE_VERTEX_COLORS = 2048;
 export const FEATURE_TOON = 4096;
 /** Point, spot and directional light is computed per vertex (`"vertex"`). */
 export const FEATURE_VERTEX_LIGHT = 8192;
+/** The shadow maps of the pass are tiles of an atlas (`ShadowAtlas.multiple`). Always with `FEATURE_SHADOW`. */
+export const FEATURE_SHADOW_ATLAS = 16384;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 16384;
+export const FEATURE_KEY_SPAN = 32768;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on
@@ -76,6 +78,8 @@ export const SHADER_FEATURE_COMBINATIONS: readonly number[] = (() => {
             (f & FEATURE_LIT) === 0
         )
             continue;
+        // An atlas is a kind of shadow map
+        if ((f & FEATURE_SHADOW_ATLAS) !== 0 && (f & FEATURE_SHADOW) === 0) continue;
         // A material has one shading
         if ((f & ONE_SHADING) === ONE_SHADING) continue;
         if ((f & ONE_SHADING) !== 0 && (f & (FEATURE_FLAT | FEATURE_STANDARD)) !== 0) continue;

@@ -24,6 +24,7 @@ test.describe("game loop allocation budget", () => {
         ["scaled3d", 5, 100],
         ["effects3d", 5, 100],
         ["shadows3d", 6, 100],
+        ["lampshadows3d", 6, 100],
         ["instances3d", 3, 20],
         ["skinned3d", 5, 100],
         ["morphs3d", 5, 100],

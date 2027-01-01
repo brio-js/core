@@ -6,6 +6,23 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Shadows of lamps** (R-07): `castShadow: true` on a `"point"` or `"spot"` light. A view has up to 16 shadow maps, tiles of
+  one texture: a spot takes one and a point light six. The lights that do not fit, in the order of the scene, light without a
+  shadow, and the console says so once. WebGPU and WebGL2.
+- **Cascades** (R-07): `shadow: { cascades: 3, range: 80 }` on a directional light lays up to four shadow maps one after the
+  other away from the camera, so that shadows are sharp nearby and still there far away. `1`, the default, keeps the box
+  around the camera target.
+- **Shadows that stand still** (R-07): `shadow: { autoUpdate: false }` keeps the shadow of a light as it was drawn until
+  `light.updateShadow()`, which draws it again.
+
+### Changed
+
+- A shadow map is drawn again only when something in it or its light changed: a scene at rest draws no shadows after its
+  first frame, and an object that moves redraws only the maps it is in.
+  The map of a directional light follows the camera, so a camera that moves draws it.
+
 ## [0.10.0] - 2027-01-01
 
 Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something

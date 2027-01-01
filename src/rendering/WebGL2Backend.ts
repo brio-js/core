@@ -57,6 +57,7 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
@@ -70,7 +71,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
-import { ShadowBox } from "./gpu/ShadowBox";
+import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { GlslCompileError } from "./gpu/ShaderReport";
@@ -91,6 +92,8 @@ import {
     MAX_DIRECTIONAL_LIGHTS,
     MAX_LIGHTS_PER_DRAW,
     MAX_PUNCTUAL_LIGHTS,
+    MAX_SHADOW_CASCADES,
+    MAX_SHADOW_VIEWS,
 } from "./lighting";
 
 type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -99,6 +102,8 @@ type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 const LIGHTS_BINDING = 0;
 /** Uniform buffer binding point of the `BrioPass` block (camera position, fog, tone mapping, exposure). */
 const PASS_BINDING = 1;
+/** Uniform buffer binding point of the `BrioShadows` block. */
+const SHADOWS_BINDING = 2;
 /** Capabilities before `init()` reads the device limits (WebGL2 guarantees 4 color attachments). */
 const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
     gpu: true,
@@ -199,6 +204,7 @@ export function buildShaderSources(
     if (features & FEATURE_TOON) defines.push("#define TOON_SHADING");
     if (features & FEATURE_VERTEX_LIGHT) defines.push("#define VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
+    if (features & FEATURE_SHADOW_ATLAS) defines.push("#define SHADOW_ATLAS");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
@@ -208,6 +214,7 @@ export function buildShaderSources(
     if (features & FEATURE_VERTEX_LIGHT) {
         vertexDefines.push("#define VERTEX_LIGHT");
         if (features & FEATURE_SHADOW) vertexDefines.push("#define USE_SHADOW");
+        if (features & FEATURE_SHADOW_ATLAS) vertexDefines.push("#define SHADOW_ATLAS");
     }
     if (features & FEATURE_PARTICLES) {
         vertexDefines.push("#define USE_PARTICLES");
@@ -369,6 +376,18 @@ const LIGHTS_GLSL = `layout(std140) uniform BrioLights {
 // Indices of the point and spot lights of this draw, -1 after the last one
 uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];`;
 
+/** The shadow maps of a pass that has more than one (`ShadowAtlas.block`). */
+const SHADOWS_GLSL = `layout(std140) uniform BrioShadows {
+    // Index of the directional light that casts shadows, its cascades, size of a texel
+    vec4 uShadowInfo;
+    // From the world to the texture
+    mat4 uShadowViews[${MAX_SHADOW_VIEWS}];
+    // First and last place that a view may read
+    vec4 uShadowRects[${MAX_SHADOW_VIEWS}];
+    // Bias, normal bias, strength, and what the normal bias grows by with the distance to the light
+    vec4 uShadowOffsets[${MAX_SHADOW_VIEWS}];
+};`;
+
 /** Light that arrives from a point or spot light. */
 const ATTENUATION_GLSL = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
 float punctualAttenuation(int i, float dist, vec3 toLight) {
@@ -442,13 +461,17 @@ ${VERTEX_HOOK_MARKER}
 // The light of the vertex, and apart from it that of the light with a shadow, which each pixel may cut off
 out vec3 vLight;
 out vec3 vShadowedLight;
-#ifdef USE_SHADOW
+#ifdef SHADOW_ATLAS
+${SHADOWS_GLSL}
+#elif defined(USE_SHADOW)
 uniform vec4 uShadowParams;
 #endif
 ${LIGHTS_GLSL}
 ${ATTENUATION_GLSL}
 void lightVertex(vec3 normal) {
-#ifdef USE_SHADOW
+#ifdef SHADOW_ATLAS
+    int shadowLight = int(uShadowInfo.x);
+#elif defined(USE_SHADOW)
     int shadowLight = int(uShadowParams.w);
 #else
     int shadowLight = -1;
@@ -567,10 +590,14 @@ uniform vec2 uDetail;
 #endif
 #ifdef USE_SHADOW
 uniform highp sampler2DShadow uShadowMap;
+#ifdef SHADOW_ATLAS
+${SHADOWS_GLSL}
+#else
 uniform mat4 uShadowMatrix;
 // x: depth bias, y: normal bias (world units), z: texel size, w: index of the shadow-casting directional light
 uniform vec4 uShadowParams;
 uniform float uShadowStrength;
+#endif
 #endif
 layout(std140) uniform BrioPass {
     vec4 uCameraPosition;
@@ -685,7 +712,62 @@ float toonLight(float light, float steps, float edge) {
 }
 #endif
 
-#ifdef USE_SHADOW
+#ifdef SHADOW_ATLAS
+// 3x3 percentage-closer filtering of view v around p, a place in the texture. Samples stay inside the view
+float viewShadow(int v, vec3 p, float bias) {
+    vec4 rect = uShadowRects[v];
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            vec2 at = clamp(p.xy + vec2(float(x), float(y)) * uShadowInfo.z, rect.xy, rect.zw);
+            sum += texture(uShadowMap, vec3(at, p.z - bias));
+        }
+    }
+    return sum / 9.0;
+}
+// Fraction of the directional light that arrives: the first cascade that holds the place, mixed with the next one near
+// its border. The last one fades out
+float shadowFactor(vec3 normal) {
+    int cascades = int(uShadowInfo.y);
+    float light = 0.0;
+    float left = 1.0;
+    for (int v = 0; v < ${MAX_SHADOW_CASCADES}; v++) {
+        if (v >= cascades || left <= 0.0) break;
+        vec4 offsets = uShadowOffsets[v];
+        vec3 p = (uShadowViews[v] * vec4(vWorldPosition + normal * offsets.y, 1.0)).xyz;
+        vec4 rect = uShadowRects[v];
+        vec2 inside = min(p.xy - rect.xy, rect.zw - p.xy) / (rect.z - rect.x);
+        float share = left * clamp(min(inside.x, inside.y) * 12.0, 0.0, 1.0);
+        if (share <= 0.0 || p.z >= 1.0) continue;
+        light += share * mix(1.0, viewShadow(v, p, offsets.x), offsets.z);
+        left -= share;
+    }
+    return light + left;
+}
+// Fraction of point or spot light i that arrives. A point light has six views, one per side of a cube around it
+float punctualShadow(int i, float dist, vec3 toLight, vec3 normal) {
+    int v = int(uPunctualCone[i].z) - 1;
+    if (v < 0) return 1.0;
+    // The same for the six views
+    vec4 offsets = uShadowOffsets[v];
+    vec3 position = vWorldPosition + normal * (offsets.y + offsets.w * dist) + toLight * offsets.x;
+    if (uPunctualColor[i].w < 1.5) {
+        // The side of the moved position: the surface itself may be on the side next to it
+        vec3 ray = position - uPunctualPosition[i].xyz;
+        vec3 side = abs(ray);
+        if (side.x >= side.y && side.x >= side.z) v += ray.x > 0.0 ? 0 : 1;
+        else if (side.y >= side.z) v += ray.y > 0.0 ? 2 : 3;
+        else v += ray.z > 0.0 ? 4 : 5;
+    }
+    vec4 p = uShadowViews[v] * vec4(position, 1.0);
+    vec4 rect = uShadowRects[v];
+    if (p.w <= 0.0) return 1.0;
+    p.xyz /= p.w;
+    vec2 margin = vec2(uShadowInfo.z * 2.0);
+    if (any(lessThan(p.xy, rect.xy - margin)) || any(greaterThan(p.xy, rect.zw + margin))) return 1.0;
+    return mix(1.0, viewShadow(v, p.xyz, 0.0), offsets.z);
+}
+#elif defined(USE_SHADOW)
 // Fraction of light reaching this fragment from the shadow-casting light: 3x3 percentage-closer filtering on top of
 // the hardware 2x2 comparison (LINEAR + COMPARE_REF_TO_TEXTURE), so edges stay soft
 float shadowFactor(vec3 normal) {
@@ -792,11 +874,16 @@ void main() {
     int punctualCount = int(uLightCount.y);
 #ifdef USE_SHADOW
 #ifdef USE_DETAIL_MAPS
-    float shadow = shadowFactor(meshNormal);
+#define SHADOW_NORMAL meshNormal
 #else
-    float shadow = shadowFactor(normal);
+#define SHADOW_NORMAL normal
 #endif
+    float shadow = shadowFactor(SHADOW_NORMAL);
+#ifdef SHADOW_ATLAS
+    int shadowLight = int(uShadowInfo.x);
+#else
     int shadowLight = int(uShadowParams.w);
+#endif
 #else
     float shadow = 1.0;
     int shadowLight = -1;
@@ -824,6 +911,9 @@ void main() {
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
         vec3 radiance = uPunctualColor[i].rgb * punctualAttenuation(i, dist, toLight);
+#ifdef SHADOW_ATLAS
+        radiance *= punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+#endif
         lit += shadeStandard(normal, V, toLight, radiance, diffuseColor, f0, alpha);
     }
     color = lit;
@@ -850,6 +940,9 @@ void main() {
         float dist = max(length(toLight), 1e-4);
         toLight /= dist;
         float lambert = DIFFUSE(max(dot(normal, toLight), 0.0));
+#ifdef SHADOW_ATLAS
+        lambert *= punctualShadow(i, dist, toLight, SHADOW_NORMAL);
+#endif
         irradiance += uPunctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
 #endif
@@ -995,7 +1088,7 @@ interface DepthProgramInfo {
     program: WebGLProgram;
     uLightViewProj: WebGLUniformLocation | null;
     uWorld: WebGLUniformLocation | null;
-    /** Shadow map version (`#shadowVersion`) whose light matrix the program holds. */
+    /** Value of `#shadowVersion` when the program got its light matrix. */
     version: number;
 }
 
@@ -1243,7 +1336,7 @@ export class WebGL2Backend implements RenderBackend {
     readonly #boundTextures: (WebGLTexture | null | undefined)[] = new Array<undefined>(
         TEXTURE_UNITS,
     ).fill(undefined);
-    /** Bumped each time the shadow map is rendered (its matrix may have moved), see `ProgramInfo.shadowVersion`. */
+    /** Bumped each time a shadow map is rendered or the lights change, see `ProgramInfo.shadowVersion`. */
     #shadowVersion = 0;
 
     /** `BrioLights` uniform buffer and its CPU copy (std140). */
@@ -1268,8 +1361,13 @@ export class WebGL2Backend implements RenderBackend {
     readonly #lastPrograms = new Map<number, ProgramInfo>();
     readonly #emissiveScratch = new Float32Array(3);
 
-    // Directional shadow (one map per pass, from the first shadow-casting directional light)
-    readonly #shadow = new ShadowBox();
+    /** Shadow maps of the pass, as tiles of one depth texture. */
+    readonly #shadow = new ShadowAtlas();
+    /** `BrioShadows` uniform buffer, made on first need, and what it holds. */
+    #shadowUbo: WebGLBuffer | null = null;
+    readonly #shadowUploaded = new Float32Array(SHADOW_BLOCK_FLOATS);
+    /** Tile being drawn. */
+    #shadowView = 0;
     readonly #shadowParameters = new Float32Array(5);
     #shadowTexture: WebGLTexture | null = null;
     #shadowFramebuffer: WebGLFramebuffer | null = null;
@@ -1350,6 +1448,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowMapValid = false;
         packLights(this.#lightData, environment);
         this.#shadow.configure(environment);
+        this.#shadowVersion++;
         this.#lightsDirty = true;
     }
 
@@ -1594,7 +1693,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public submit(submission: RenderSubmission): void {
         if (!this.#gl || this.#contextLost || this.#skipPass) return;
-        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, this.#shadow.light >= 0);
+        this.#queue.submit(submission, this.#passData, PASS_VIEW_PROJ, this.#shadowFeatures());
     }
 
     /**
@@ -1981,12 +2080,18 @@ export class WebGL2Backend implements RenderBackend {
             shadowFlags,
             this.#passData,
             PASS_VIEW_PROJ,
-            this.#shadow.light >= 0,
+            this.#shadowFeatures(),
         );
     }
 
+    /** `FEATURE_*` bits of surfaces that receive shadows with the lights of the pass, `0` when none casts any. */
+    #shadowFeatures(): number {
+        if (this.#shadow.viewCount === 0 || this.#shadowsUnsupported) return 0;
+        return this.#shadow.multiple ? FEATURE_SHADOW | FEATURE_SHADOW_ATLAS : FEATURE_SHADOW;
+    }
+
     /**
-     * Queues `mesh` for the shadow map of the pass only. Ignored while no directional light casts shadows.
+     * Queues `mesh` for the shadow map of the pass only. Ignored while no light casts shadows.
      *
      * @param mesh Geometry drawn into the shadow map
      * @param material Surface of the mesh (wireframe materials do not cast)
@@ -1994,7 +2099,8 @@ export class WebGL2Backend implements RenderBackend {
      * @deprecated Since 0.3: record the draw with `shadowOnly` in a `RenderSubmission` and call `submit()`.
      */
     public renderShadowCaster3D(mesh: BrioMesh, material: BrioMaterial, worldMatrix: Mat4): void {
-        if (!this.#gl || this.#contextLost || this.#skipPass || this.#shadow.light < 0) return;
+        if (!this.#gl || this.#contextLost || this.#skipPass) return;
+        if (this.#shadowFeatures() === 0) return;
         this.#queue.addCaster(mesh, material, worldMatrix);
     }
 
@@ -2301,10 +2407,10 @@ export class WebGL2Backend implements RenderBackend {
         const list = queue.list;
         list.sort();
 
-        if (this.#shadow.light >= 0) {
-            // Another view of the same camera this frame: same light box, same casters, same map
+        if (this.#shadowFeatures() !== 0) {
+            // Another view of the same camera this frame: same lights, same casters, same maps
             if (this.#reuseShadowMap && this.#shadowMapValid) this.#shadowReady = true;
-            else this.#renderShadowMap(gl);
+            else this.#renderShadowMaps(gl);
         }
         this.#reuseShadowMap = false;
 
@@ -2418,6 +2524,7 @@ export class WebGL2Backend implements RenderBackend {
             for (const info of this.#lastPrograms.values()) gl.deleteProgram(info.program);
             if (this.#lightsUbo) gl.deleteBuffer(this.#lightsUbo);
             if (this.#passUbo) gl.deleteBuffer(this.#passUbo);
+            if (this.#shadowUbo) gl.deleteBuffer(this.#shadowUbo);
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
             if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
             if (this.#depthProgram) gl.deleteProgram(this.#depthProgram.program);
@@ -2525,6 +2632,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#passDirty = true;
         this.#failedPrograms.clear();
         this.#shaderVersions.clear();
+        this.#shadowUbo = null;
         this.#shadowTexture = null;
         this.#shadowFramebuffer = null;
         this.#shadowResolution = 0;
@@ -2940,7 +3048,7 @@ export class WebGL2Backend implements RenderBackend {
         // Without a shadow map this pass (no depth texture support, nothing cast), draw the unshadowed variant
         const features =
             (item.features & FEATURE_SHADOW) !== 0 && !this.#shadowReady
-                ? item.features & ~FEATURE_SHADOW
+                ? item.features & ~(FEATURE_SHADOW | FEATURE_SHADOW_ATLAS)
                 : item.features;
         const info = this.#programFor(gl, features | extraFeatures, item.shader);
         if (!info) return undefined;
@@ -2996,10 +3104,13 @@ export class WebGL2Backend implements RenderBackend {
         }
         if ((features & FEATURE_SHADOW) !== 0) {
             this.#bindTexture(gl, 1, this.#shadowTexture);
-            if (info.shadowVersion !== this.#shadowVersion) {
+            if (
+                (features & FEATURE_SHADOW_ATLAS) === 0 &&
+                info.shadowVersion !== this.#shadowVersion
+            ) {
                 const shadow = this.#shadowParameters;
                 this.#shadow.packParameters(shadow, 0);
-                gl.uniformMatrix4fv(info.uShadowMatrix, false, this.#shadow.matrix);
+                gl.uniformMatrix4fv(info.uShadowMatrix, false, this.#shadow.matrices[0]);
                 gl.uniform4f(info.uShadowParams, shadow[0], shadow[1], shadow[2], shadow[3]);
                 gl.uniform1f(info.uShadowStrength, shadow[4]);
                 info.shadowVersion = this.#shadowVersion;
@@ -3450,6 +3561,12 @@ export class WebGL2Backend implements RenderBackend {
         if (typeof passIndex === "number" && passIndex !== INVALID_INDEX) {
             gl.uniformBlockBinding(program, passIndex, PASS_BINDING);
         }
+        if (info.uShadowMap && !info.uShadowMatrix) {
+            const shadowsIndex = gl.getUniformBlockIndex(program, "BrioShadows");
+            if (typeof shadowsIndex === "number" && shadowsIndex !== INVALID_INDEX) {
+                gl.uniformBlockBinding(program, shadowsIndex, SHADOWS_BINDING);
+            }
+        }
         // Sampler units never change, so they are set once per program instead of once per draw
         gl.useProgram(program);
         this.#currentProgram = program;
@@ -3511,42 +3628,78 @@ export class WebGL2Backend implements RenderBackend {
     }
 
     /**
-     * Renders the depth of every shadow-casting opaque item of the pass, seen from the shadow-casting light, into
-     * the shadow map. The light's orthographic box (`size` half-width, `distance` deep) is centered on the camera
-     * target and snapped to whole texels in light space, so shadow edges do not shimmer when the camera moves.
+     * Brings the shadow maps of the pass up to date: each tile of the atlas whose casters or light changed since it was
+     * drawn gets the depth of the casters that reach it, seen from its light.
      */
-    #renderShadowMap(gl: WebGL2RenderingContext): void {
+    #renderShadowMaps(gl: WebGL2RenderingContext): void {
         this.#shadowMapValid = false;
-        const queue = this.#queue;
-        const list = queue.list;
-        if (!queue.hasCasters || this.#shadowsUnsupported || !this.#ensureShadowResources(gl))
-            return;
+        const shadow = this.#shadow;
+        if (!shadow.collect(this.#queue) || !this.#ensureShadowResources(gl)) return;
+        shadow.fit(this.#passData, PASS_VIEW_PROJ, false);
+        shadow.plan();
+        if (shadow.multiple) this.#uploadShadowBlock(gl);
+        let drawing = false;
+        for (let v = 0; v < shadow.viewCount; v++) {
+            if (!shadow.stale[v]) continue;
+            if (!drawing) {
+                drawing = true;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.#shadowFramebuffer);
+                this.#setDepthMask(true);
+                this.#setBlend(false);
+                // Slope-scaled depth offset against shadow acne
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(1.5, 2);
+            }
+            this.#renderShadowView(gl, v);
+        }
+        if (drawing) {
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
+            gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
+            gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
+        }
+        this.#shadowReady = true;
+        this.#shadowMapValid = true;
+    }
 
-        this.#shadow.fit(false);
-        const resolution = this.#shadowResolution;
+    /** Uploads the `BrioShadows` block when its values changed. */
+    #uploadShadowBlock(gl: WebGL2RenderingContext): void {
+        const { block } = this.#shadow;
+        const uploaded = this.#shadowUploaded;
+        let i = 0;
+        if (!this.#shadowUbo) {
+            this.#shadowUbo = gl.createBuffer();
+            gl.bindBuffer(gl.UNIFORM_BUFFER, this.#shadowUbo);
+            gl.bufferData(gl.UNIFORM_BUFFER, block, gl.DYNAMIC_DRAW);
+            gl.bindBufferBase(gl.UNIFORM_BUFFER, SHADOWS_BINDING, this.#shadowUbo);
+        } else {
+            while (i < SHADOW_BLOCK_FLOATS && block[i] === uploaded[i]) i++;
+            if (i === SHADOW_BLOCK_FLOATS) return;
+            gl.bindBuffer(gl.UNIFORM_BUFFER, this.#shadowUbo);
+            gl.bufferSubData(gl.UNIFORM_BUFFER, 0, block);
+        }
+        uploaded.set(block);
+    }
+
+    /** Draws the casters of tile `v` into the bound shadow framebuffer. */
+    #renderShadowView(gl: WebGL2RenderingContext, v: number): void {
         const depth = this.#depthProgram;
         if (!depth) return;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#shadowFramebuffer);
-        gl.viewport(0, 0, resolution, resolution);
-        gl.scissor(0, 0, resolution, resolution);
-        this.#setDepthMask(true);
-        this.#setBlend(false);
+        const shadow = this.#shadow;
+        const { tiles } = shadow;
+        const size = tiles[v * 3 + 2];
+        gl.viewport(tiles[v * 3], tiles[v * 3 + 1], size, size);
+        gl.scissor(tiles[v * 3], tiles[v * 3 + 1], size, size);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.useProgram(depth.program);
         this.#currentProgram = depth.program;
-        gl.uniformMatrix4fv(depth.uLightViewProj, false, this.#shadow.matrix);
+        gl.uniformMatrix4fv(depth.uLightViewProj, false, shadow.matrices[v]);
         this.#shadowVersion++;
-        // Slope-scaled depth offset against shadow acne
-        gl.enable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(1.5, 2);
-        const opaque = list.opaque;
-        const opaqueCount = list.opaqueCount;
-        for (let i = 0; i < opaqueCount; ) {
-            const item = opaque[i];
-            if (!item.castsShadow || item.material.wireframe) {
-                i++;
-                continue;
-            }
+        this.#shadowView = v;
+        const casters = shadow.selected;
+        const count = shadow.select(v);
+        for (let i = 0; i < count; ) {
+            const item = casters[i];
             const doubleSided = item.material.doubleSided;
             if (item.instances) {
                 this.#setCull(!doubleSided);
@@ -3554,7 +3707,7 @@ export class WebGL2Backend implements RenderBackend {
                 i++;
                 continue;
             }
-            const end = queue.casterRunEnd(i);
+            const end = this.#queue.casterRunEnd(casters, i, count);
             const geometry = this.#geometryFor(gl, item.mesh);
             this.#setCull(!doubleSided);
             const skinned = item.skinBase >= 0 ? DEPTH_SKINNED : 0;
@@ -3563,7 +3716,7 @@ export class WebGL2Backend implements RenderBackend {
                 this.#bindDepthVariant(gl, DEPTH_INSTANCED | skinned)
             ) {
                 this.#bindVao(gl, this.#instanceVaoFor(gl, geometry));
-                this.#drawInstances(gl, opaque, i, end, geometry);
+                this.#drawInstances(gl, casters, i, end, geometry);
             } else {
                 // A skinned caster without its program throws the shadow of its modeled pose
                 const single = (skinned && this.#bindDepthVariant(gl, DEPTH_SKINNED)) || depth;
@@ -3573,10 +3726,10 @@ export class WebGL2Backend implements RenderBackend {
                 }
                 this.#bindVao(gl, geometry.vao);
                 for (let k = i; k < end; k++) {
-                    const world = opaque[k].world;
+                    const world = casters[k].world;
                     this.#setFrontFaceCW(computeNormalMatrix(this.#normalMatrix, world));
                     gl.uniformMatrix4fv(single.uWorld, false, world);
-                    if (skinned) this.#setSkinBase(gl, opaque[k].skinBase);
+                    if (skinned) this.#setSkinBase(gl, casters[k].skinBase);
                     gl.drawElements(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0);
                     this.#drawCalls++;
                     this.#trianglesRendered += item.mesh.triangleCount;
@@ -3584,12 +3737,6 @@ export class WebGL2Backend implements RenderBackend {
             }
             i = end;
         }
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.#passFramebuffer);
-        gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);
-        gl.scissor(this.#px, this.#glY, this.#pw, this.#ph);
-        this.#shadowReady = true;
-        this.#shadowMapValid = true;
     }
 
     /**
@@ -3634,7 +3781,11 @@ export class WebGL2Backend implements RenderBackend {
             this.#currentProgram = info.program;
         }
         if (info.version !== this.#shadowVersion) {
-            gl.uniformMatrix4fv(info.uLightViewProj, false, this.#shadow.matrix);
+            gl.uniformMatrix4fv(
+                info.uLightViewProj,
+                false,
+                this.#shadow.matrices[this.#shadowView],
+            );
             info.version = this.#shadowVersion;
         }
         return info;
@@ -3692,7 +3843,7 @@ export class WebGL2Backend implements RenderBackend {
 
     /** Creates (or resizes) the depth texture, framebuffer and depth program; `false` when unsupported. */
     #ensureShadowResources(gl: WebGL2RenderingContext): boolean {
-        const resolution = this.#shadow.resolution;
+        const resolution = this.#shadow.size;
         if (!this.#depthProgram) {
             try {
                 const vs = this.#compile(gl, gl.VERTEX_SHADER, SHADOW_DEPTH_SHADERS.vertex);
@@ -3718,12 +3869,13 @@ export class WebGL2Backend implements RenderBackend {
                     "BrioJS WebGL2Backend: shadow depth program failed; shadows are off.",
                     err,
                 );
-                this.#shadow.light = -1;
+                this.#shadowsUnsupported = true;
                 return false;
             }
         }
         if (this.#shadowTexture && this.#shadowResolution === resolution) return true;
 
+        this.#shadow.invalidate();
         if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
         if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
         const texture = gl.createTexture();
@@ -3751,7 +3903,7 @@ export class WebGL2Backend implements RenderBackend {
                 "error",
                 "BrioJS WebGL2Backend: the shadow framebuffer is incomplete; shadows are off.",
             );
-            this.#shadow.light = -1;
+            this.#shadowsUnsupported = true;
             return false;
         }
         return true;

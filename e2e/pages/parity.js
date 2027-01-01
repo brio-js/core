@@ -75,8 +75,8 @@ function sunAndFill(castShadow, size = 8) {
         new B.BrioLight("sun", "directional", {
             intensity: 1.8,
             direction: { x: 0.6, y: -1, z: -0.4 },
-            castShadow,
-            shadow: { size, resolution: 1024 },
+            castShadow: castShadow !== false,
+            shadow: { size, resolution: 1024, ...castShadow },
         }),
         new B.BrioLight("fill", "ambient", { intensity: 0.25 }),
     ];
@@ -1224,6 +1224,57 @@ export const scenes = {
     blend: still({ map: {}, material: { shading: "standard", alphaMode: "blend" } }),
     "double-sided": still({ material: { doubleSided: true, shading: "flat" } }),
     shadow: still({ material: { shading: "standard", roughness: 0.6 }, shadow: true }),
+    "shadow-spot": still({
+        material: { shading: "standard", roughness: 0.6 },
+        more: () => [
+            new B.BrioLight("spot", "spot", {
+                position: { x: -3, y: 4, z: 3 },
+                direction: { x: 0.65, y: -0.8, z: -0.55 },
+                angle: 0.5,
+                intensity: 45,
+                range: 14,
+                castShadow: true,
+            }),
+        ],
+    }),
+    "shadow-point": still({
+        more: () => [
+            new B.BrioLight("lamp", "point", {
+                position: { x: 0.1, y: 1.6, z: 0.5 },
+                intensity: 5,
+                range: 9,
+                castShadow: true,
+            }),
+        ],
+    }),
+    // A sun with cascades, a spot and a lamp share the texture
+    "shadow-mixed": still({
+        material: { shading: "toon" },
+        shadow: { cascades: 3, range: 20, resolution: 512 },
+        more: () => [
+            new B.BrioLight("spot", "spot", {
+                position: { x: -3, y: 4, z: 3 },
+                direction: { x: 0.65, y: -0.8, z: -0.55 },
+                angle: 0.5,
+                color: "#ff8060",
+                intensity: 30,
+                range: 14,
+                castShadow: true,
+                shadow: { strength: 0.7 },
+            }),
+            new B.BrioLight("lamp", "point", {
+                position: { x: 0.1, y: 1.6, z: 0.5 },
+                color: "#80b0ff",
+                intensity: 4,
+                castShadow: true,
+                shadow: { distance: 12, resolution: 256 },
+            }),
+        ],
+    }),
+    "shadow-vertex": still({
+        material: { shading: "vertex" },
+        shadow: { cascades: 2, range: 20 },
+    }),
     "shadow-edge": still({
         material: { shading: "standard", roughness: 0.6 },
         shadow: true,

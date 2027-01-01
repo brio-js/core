@@ -14,6 +14,7 @@ import {
     DEPTH_WGSL,
     ERROR_MATERIAL_WGSL,
     FEATURE_TINT,
+    CLEAR_DEPTH_WGSL,
     FILL_WGSL,
     parameterLayout,
     SKINNED_DEPTH_WGSL,
@@ -148,7 +149,7 @@ function uniform(binding: number, visibility: GPUShaderStageFlags): GPUBindGroup
  * @internal
  */
 export class WebGPUPipelines {
-    /** Pass uniforms, lights, shadow map and its sampler. */
+    /** Pass uniforms, lights, shadow maps, their sampler and their uniforms. */
     public readonly frameLayout: GPUBindGroupLayout;
     /** Material uniforms, map and its sampler, parameters of the fragment and vertex hooks. */
     public readonly materialLayout: GPUBindGroupLayout;
@@ -171,6 +172,7 @@ export class WebGPUPipelines {
     readonly #lastVariants = new Map<number, ShaderVariant>();
     readonly #shaderVersions = new Map<number, number>();
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
+    #clearDepth: GPURenderPipeline | undefined;
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
     #errorVariant: ShaderVariant | undefined;
     #count: number = 0;
@@ -190,6 +192,7 @@ export class WebGPUPipelines {
                 uniform(1, VERTEX | FRAGMENT),
                 { binding: 2, visibility: FRAGMENT, texture: { sampleType: "depth" } },
                 { binding: 3, visibility: FRAGMENT, sampler: { type: "comparison" } },
+                uniform(4, VERTEX | FRAGMENT),
             ],
         });
         const materialEntries: GPUBindGroupLayoutEntry[] = [
@@ -438,6 +441,19 @@ export class WebGPUPipelines {
                 : `BrioJS WebGPUBackend: shader variant (features ${features}) failed; its meshes are drawn with the magenta error material.`,
             describeErrors(errors),
         );
+    }
+
+    /** Clears the depth of one tile of the shadow maps, while the others stay. */
+    public clearDepthPipeline(): GPURenderPipeline {
+        return (this.#clearDepth ??= this.#device.createRenderPipeline({
+            layout: this.#uniformPipelineLayout,
+            vertex: { module: this.#device.createShaderModule({ code: CLEAR_DEPTH_WGSL }) },
+            depthStencil: {
+                format: SHADOW_FORMAT,
+                depthCompare: "always",
+                depthWriteEnabled: true,
+            },
+        }));
     }
 
     /**

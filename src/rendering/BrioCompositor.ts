@@ -46,6 +46,7 @@ import {
     buildLightingEnvironment,
     createLightingEnvironment,
     MAX_PUNCTUAL_LIGHTS,
+    PUNCTUAL_SHADOW_FLOATS,
 } from "./lighting";
 import { LightPicker, ViewLights } from "./lightSelection";
 import { placeSprite, SpriteQuads } from "./spriteQuads";
@@ -457,7 +458,7 @@ export class BrioCompositor {
      * an object or of a return value may be boxed, once per object and frame.
      */
     readonly #sphere = new Float64Array(4);
-    /** Whether culled casters of the current pass are tested against the shadow light's box. */
+    /** Whether culled casters of the current pass are tested against what the shadow maps cover. */
     #shadowCulling = false;
     /** Center of the shadow light's box in the current pass (the camera target, as the backend places it). */
     readonly #shadowCenter = { x: 0, y: 0, z: 0 };
@@ -2151,6 +2152,7 @@ export class BrioCompositor {
                         picker.low,
                         picker.high,
                     );
+                    if (obj.castShadow && this.#shadowCulling) this.#submission.bound(this.#sphere);
                     this.#stats.objects3DDrawn++;
                 } else {
                     this.#stats.objects3DCulled++;
@@ -2486,7 +2488,7 @@ export class BrioCompositor {
         whole[3] = obj.boundsRadius;
         if (
             !BrioCompositor.#sphereInView(planes, whole, 0) &&
-            !(casts && this.#reachesShadowBox(whole, 0))
+            !(casts && this.#reachesShadows(whole, 0))
         ) {
             flags.fill(0, 0, cells);
         } else {
@@ -2497,7 +2499,7 @@ export class BrioCompositor {
                 } else if (BrioCompositor.#sphereInView(planes, cellSpheres, k * 4)) {
                     flags[k] = CELL_IN_VIEW;
                     inView++;
-                } else if (casts && this.#reachesShadowBox(cellSpheres, k * 4)) {
+                } else if (casts && this.#reachesShadows(cellSpheres, k * 4)) {
                     flags[k] = CELL_SHADOW;
                     shadowOnly++;
                 } else {
@@ -2523,6 +2525,7 @@ export class BrioCompositor {
                 picker.low,
                 picker.high,
             );
+            if (casts) this.#submission.bound(whole);
             this.#stats.objects3DDrawn++;
             if (shadowOnly > 0) {
                 this.#submission.add(
@@ -2534,6 +2537,7 @@ export class BrioCompositor {
                     true,
                     obj.selectShadowInstances(CELL_SHADOW),
                 );
+                if (casts) this.#submission.bound(whole);
                 this.#stats.objects3DShadowOnly++;
             }
         } else {
@@ -2548,6 +2552,7 @@ export class BrioCompositor {
                     true,
                     obj.selectInstances(CELL_SHADOW),
                 );
+                if (casts) this.#submission.bound(whole);
                 this.#stats.objects3DShadowOnly++;
             }
         }
@@ -2665,10 +2670,10 @@ export class BrioCompositor {
     }
 
     /**
-     * Sets up the shadow caster test of the pass: on when the backend renders shadows and a directional
-     * light casts shadows. The box mirrors the one `WebGL2Backend` renders: `size` half-width around the camera
-     * target, `distance` deep along the light. Its center snaps to whole texels in light space, and receivers sample
-     * a 3x3 kernel, so the reach gets a margin of two texels.
+     * Sets up the shadow caster test of the pass: on when the backend renders shadows and a light casts them. The box of a
+     * directional light mirrors the one of `ShadowAtlas`: `size` half-width around the camera target, `distance` deep along
+     * the light. Its center snaps to whole texels in light space, and receivers sample a 3x3 kernel, so the reach gets a
+     * margin of two texels. With cascades it holds what the camera sees up to their range.
      */
     #prepareShadowCulling(backend: RenderBackend, camera: BrioCamera3D, reuse: boolean): void {
         const environment = this.#lightEnvironment;
@@ -2676,10 +2681,27 @@ export class BrioCompositor {
         this.#shadowCulling =
             !reuse &&
             backend.capabilities.shadows &&
-            environment.shadowLight >= 0 &&
+            (environment.shadowLight >= 0 || environment.punctualShadowCount > 0) &&
             this.#debug?.wireframe3D !== true;
-        if (!this.#shadowCulling) return;
+        if (!this.#shadowCulling || environment.shadowLight < 0) return;
         const settings = environment.shadowSettings;
+        if (settings[6] > 1) {
+            // The corners of the view are farther than its middle
+            const projection = camera.projectionMatrix;
+            const wide = 1 / projection[0];
+            const high = 1 / projection[5];
+            const corner =
+                projection[15] === 0
+                    ? settings[7] * Math.sqrt(1 + wide * wide + high * high)
+                    : Math.sqrt(settings[7] * settings[7] + wide * wide + high * high);
+            this.#shadowHalfDepth = settings[1] * 0.5 + corner;
+            this.#shadowReach = corner;
+            const eye = camera.eyePosition;
+            this.#shadowCenter.x = eye.x;
+            this.#shadowCenter.y = eye.y;
+            this.#shadowCenter.z = eye.z;
+            return;
+        }
         const size = settings[0];
         const texel = (size * 2) / Math.max(1, settings[2]);
         this.#shadowHalfDepth = settings[1] * 0.5;
@@ -2721,10 +2743,28 @@ export class BrioCompositor {
         // Transparent and wireframe items never cast, as in the visible path
         if (material.wireframe || material.opacity * opacity < 1) return;
         if (!this.#worldSphere(this.#boundsOf(obj, mesh), world)) return;
-        if (!this.#reachesShadowBox(this.#sphere, 0)) return;
+        if (!this.#reachesShadows(this.#sphere, 0)) return;
         const skin = skinOf(obj, mesh);
         this.#submission.add(drawn, material, world, 1, SHADOW_CAST, true, undefined, skin);
+        this.#submission.bound(this.#sphere);
         this.#stats.objects3DShadowOnly++;
+    }
+
+    /** Whether the sphere `(x, y, z, radius)` at `spheres[o]` may cast a shadow that a map of the pass holds. */
+    #reachesShadows(spheres: Float64Array, o: number): boolean {
+        const environment = this.#lightEnvironment;
+        if (environment.shadowLight >= 0 && this.#reachesShadowBox(spheres, o)) return true;
+        const casting = environment.punctualShadows;
+        const positions = environment.punctualPositions;
+        for (let i = 0; i < environment.punctualShadowCount; i++) {
+            const at = casting[i * PUNCTUAL_SHADOW_FLOATS] * 4;
+            const x = spheres[o] - positions[at];
+            const y = spheres[o + 1] - positions[at + 1];
+            const z = spheres[o + 2] - positions[at + 2];
+            const reach = casting[i * PUNCTUAL_SHADOW_FLOATS + 1] + spheres[o + 3];
+            if (x * x + y * y + z * z <= reach * reach) return true;
+        }
+        return false;
     }
 
     /**

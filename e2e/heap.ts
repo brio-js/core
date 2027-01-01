@@ -24,6 +24,7 @@ export type Scenario =
     | "scaled3d"
     | "effects3d"
     | "shadows3d"
+    | "lampshadows3d"
     | "instances3d"
     | "skinned3d"
     | "morphs3d"
@@ -53,7 +54,9 @@ export async function engineBytesPerFrame(
         async ({ scenario, count, backend }) => {
             const B = (await import("/dist/index.js" as string)) as typeof import("../src/index");
             // Boxes with a shadow-casting sun, half of them outside the view: they still reach the shadow map
-            const shadows = scenario === "shadows3d";
+            const shadows = scenario === "shadows3d" || scenario === "lampshadows3d";
+            // The same with cascades, and a lamp and a spot with shadows among the boxes (R-07)
+            const shadowMaps = scenario === "lampshadows3d";
             // One instanced mesh (34 instances, 2 grid cells) per object, all under a parent that moves every frame,
             // seen by a panning camera: every set is rebuilt, culled cell by cell and packed again (R-08 slice 4)
             const instanced = scenario === "instances3d";
@@ -324,9 +327,24 @@ export async function engineBytesPerFrame(
                             out.push(
                                 new B.BrioLight("sun", "directional", {
                                     castShadow: shadows || skinned,
-                                    shadow: { size: 100, distance: 200 },
+                                    shadow: {
+                                        size: 100,
+                                        distance: 200,
+                                        ...(shadowMaps ? { cascades: 3, resolution: 512 } : {}),
+                                    },
                                 }),
                             );
+                            if (shadowMaps) {
+                                const shadow = { resolution: 256, distance: 40 };
+                                out.push(
+                                    new B.BrioLight("lamp", "point", { castShadow: true, shadow }),
+                                    new B.BrioLight("spot", "spot", {
+                                        position: { x: 0, y: 9, z: 0 },
+                                        castShadow: true,
+                                        shadow,
+                                    }),
+                                );
+                            }
                         }
                         const cube = skinned
                             ? character(`b${i}`)
