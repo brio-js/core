@@ -112,7 +112,7 @@ export async function engineBytesPerFrame(
                 pixelRatio: 1,
                 pauseWhenHidden: false,
             });
-            // Passes drawn into a smaller image and enlarged (Q-01)
+            // Passes drawn into a smaller image and enlarged (Q-01), lit by an environment that is also the sky (R-05)
             if (scenario === "scaled3d" || glow) game.rendering.renderScale = 0.5;
             const box = B.BrioMesh.createBox("box");
             const bent = new B.BrioMesh(
@@ -283,6 +283,9 @@ export async function engineBytesPerFrame(
                             const cam = new B.BrioCamera3D("cam", {
                                 position: { x: 0, y: 5, z: 30 },
                             });
+                            if (scenario === "scaled3d") {
+                                cam.environment = cam.sky = B.BrioEnvironment.studio("env");
+                            }
                             if (glow) {
                                 const table = new B.BrioTexture(svg(256, 16));
                                 cam.toneMapping = "aces";

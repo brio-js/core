@@ -6,6 +6,15 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Light from the surroundings** (R-05): `camera.environment = new BrioEnvironment("env_harbor", "harbor.hdr")` lights the
+  scene of a `BrioCamera3D` from all sides with a panorama, and shows it in shiny surfaces (`shading: "standard"`), sharp in
+  a mirror and blurred in a rough metal. It reads Radiance files (`.hdr`), PNG, JPEG and WebP.
+  `BrioEnvironment.studio()`, `.gradient()` and `.fromData()` need no file. `camera.environmentIntensity` dims it.
+- **Sky** (R-05): `camera.sky` draws a `BrioEnvironment` behind the scene, in place of `clearColor`. WebGPU and WebGL2;
+  `Canvas2DBackend` takes only the diffuse light, and says so once.
+
 ## [0.10.0] - 2027-01-01
 
 Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something

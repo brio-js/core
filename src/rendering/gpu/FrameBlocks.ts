@@ -18,17 +18,20 @@ export const LIGHTS_FLOATS = PUNCTUAL_OFFSET + MAX_PUNCTUAL_LIGHTS * 16;
 
 /**
  * Floats of the `BrioPass` uniform block (same layout in std140 and WGSL): camera position + exposure, fog color +
- * mode, fog near / far / density + tone mapping, time + output encoding, then the view-projection matrix.
+ * mode, fog near / far / density + tone mapping, time + output encoding, the view-projection matrix, then the intensity
+ * of the environment.
  *
  * @internal
  */
-export const PASS_FLOATS = 32;
+export const PASS_FLOATS = 36;
 /** Index of the tone mapping code in `BrioPass`; 0 leaves the operator to a later pass. @internal */
 export const PASS_TONE_MAPPING = 11;
 /** Index of the output encoding flag in `BrioPass`: 1 for the sRGB canvas, 0 for a linear render target. @internal */
 export const PASS_ENCODE = 13;
 /** Offset of the view-projection matrix in `BrioPass`. @internal */
 export const PASS_VIEW_PROJ = 16;
+/** Offset of the environment intensity in `BrioPass`, in a vector with three unused numbers. @internal */
+const PASS_ENVIRONMENT = 32;
 /** First float of the size of the picture in pixels (2), which the backend writes. @internal */
 export const PASS_RESOLUTION = 14;
 
@@ -91,6 +94,7 @@ export function packPassParameters(
     data[10] = parameters.fogDensity;
     data[PASS_TONE_MAPPING] = TONE_MAPPING_CODES[parameters.toneMapping] ?? 0;
     data[12] = parameters.time;
+    data[PASS_ENVIRONMENT] = parameters.environment ? (parameters.environmentIntensity ?? 1) : 0;
 }
 
 /**

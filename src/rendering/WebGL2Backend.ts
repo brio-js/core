@@ -1,9 +1,11 @@
 import { BrioConsole } from "../debugging/BrioConsole";
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
 import { definesFunction, glslHook } from "../assets/ShaderIncludes";
+import { ENVIRONMENT_HEIGHT, ENVIRONMENT_WIDTH } from "../assets/environment/prefilter";
 import { ViewportRect } from "../core/BrioViewport";
 import type { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
@@ -27,6 +29,13 @@ import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
 import { ColorCache } from "./gpu/ColorCache";
 import { DrawQueue, type DrawItem } from "./gpu/DrawQueue";
+import {
+    ENVIRONMENT_GLSL,
+    packSkyDirections,
+    SKY_FLOATS,
+    SKY_FRAGMENT_GLSL,
+    SKY_VERTEX_GLSL,
+} from "./gpu/EnvironmentShaders";
 import {
     LIGHTS_FLOATS,
     packBaseColor,
@@ -57,6 +66,7 @@ import {
     FEATURE_PARTICLES,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_ENVIRONMENT,
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
@@ -129,8 +139,9 @@ const WEBGL2_CAPABILITIES: RenderCapabilities = Object.freeze({
 const DETAIL_UNIT = 3;
 /** Uniforms of the detail maps, by unit. */
 const DETAIL_SAMPLERS = ["uNormalMap", "uSurfaceMap", "uOcclusionMap", "uEmissiveMap"] as const;
-/** Texture units that the backend uses. */
-const TEXTURE_UNITS = DETAIL_UNIT + DETAIL_SAMPLERS.length;
+/** Unit of the light of the environment, and number of units that the backend uses. */
+const ENVIRONMENT_UNIT = DETAIL_UNIT + DETAIL_SAMPLERS.length;
+const TEXTURE_UNITS = ENVIRONMENT_UNIT + 1;
 const ZERO_COLOR = new Float32Array(4);
 
 /** Internal formats of `RenderTargetColorFormat`. */
@@ -209,6 +220,7 @@ export function buildShaderSources(
     if (features & FEATURE_VERTEX_LIGHT) defines.push("#define VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_SHADOW_ATLAS) defines.push("#define SHADOW_ATLAS");
+    if (features & FEATURE_ENVIRONMENT) defines.push("#define USE_ENVIRONMENT");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
@@ -351,6 +363,7 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 uniform mat4 uWorld;
 void main() {
@@ -449,6 +462,7 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 #ifdef USE_SKINNING
 ${SKINNING_GLSL}
@@ -609,9 +623,13 @@ layout(std140) uniform BrioPass {
     vec4 uFogParams;
     vec4 uTimeParams;
     mat4 uViewProj;
+    vec4 uEnvironment;
 };
 #ifdef USE_LIGHTING
 ${LIGHTS_GLSL}
+#endif
+#ifdef USE_ENVIRONMENT
+${ENVIRONMENT_GLSL}
 #endif
 out vec4 fragColor;
 
@@ -873,7 +891,11 @@ void main() {
     vec3 color = base.rgb;
 #ifdef USE_LIGHTING
     float hemisphere = normal.y * 0.5 + 0.5;
-    vec3 ambient = (uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere)) * occlusion;
+    vec3 ambient = uAmbient.rgb + mix(uGroundColor.rgb, uSkyColor.rgb, hemisphere);
+#ifdef USE_ENVIRONMENT
+    ambient += environmentDiffuse(normal);
+#endif
+    ambient *= occlusion;
     int directionalCount = int(uLightCount.x);
     int punctualCount = int(uLightCount.y);
 #ifdef USE_SHADOW
@@ -902,6 +924,9 @@ void main() {
     float NoV = max(dot(normal, V), 1e-4);
     vec3 reflected = reflect(-V, normal);
     vec3 skyReflection = mix(uGroundColor.rgb, uSkyColor.rgb, reflected.y * 0.5 + 0.5) + uAmbient.rgb;
+#ifdef USE_ENVIRONMENT
+    skyReflection += environmentReflection(reflected, roughness);
+#endif
     vec3 lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
         if (i >= directionalCount) break;
@@ -996,6 +1021,19 @@ const MUTABLE_ATTRIBUTES: Readonly<Record<number, BrioMeshAttribute | undefined>
     [ATTR_UV]: "uvs",
     [ATTR_COLOR]: "colors",
 };
+
+/** GPU copies of a `BrioEnvironment`: its light texture and its panorama. */
+interface GpuEnvironment {
+    light: WebGLTexture | undefined;
+    sky: WebGLTexture | undefined;
+}
+
+/** The program that draws the sky, and its vertex array, which has no attributes. */
+interface SkyProgram {
+    readonly program: WebGLProgram;
+    readonly directions: WebGLUniformLocation | null;
+    readonly vao: WebGLVertexArrayObject;
+}
 
 /** GPU-resident buffers of one `BrioMesh`, uploaded once and reused every frame. */
 interface GpuGeometry {
@@ -1295,6 +1333,12 @@ export class WebGL2Backend implements RenderBackend {
      * texture already holds are uploaded.
      */
     #boneTexture: WebGLTexture | null = null;
+    /** Environment that lights the pass, and the one drawn behind it. */
+    #environment: BrioEnvironment | undefined;
+    #skyOfPass: BrioEnvironment | undefined;
+    #environments = new WeakMap<BrioEnvironment, GpuEnvironment>();
+    #skyProgram: SkyProgram | undefined;
+    readonly #skyDirections = new Float32Array(SKY_FLOATS);
     #boneRows = 0;
 
     /** Draws queued in the current pass, with the order and merging shared by the GPU backends. */
@@ -1469,6 +1513,9 @@ export class WebGL2Backend implements RenderBackend {
         center.y = parameters.targetY;
         center.z = parameters.targetZ;
         this.#reuseShadowMap = parameters.reuseShadowMap === true;
+        this.#environment = parameters.environment?.data && parameters.environment;
+        this.#skyOfPass = parameters.sky?.data && parameters.sky;
+        this.#queue.litFeatures = this.#environment ? FEATURE_ENVIRONMENT : 0;
     }
 
     /** Values currently uploaded (or pending upload) to the `BrioPass` block (std140 layout). */
@@ -1888,11 +1935,14 @@ export class WebGL2Backend implements RenderBackend {
     /**
      * Frees the GPU copy of `resource` (it is uploaded again if drawn later).
      *
-     * @param resource Mesh, texture, render target or instance data whose GPU buffers are released
+     * @param resource Mesh, texture, environment, render target or instance data whose GPU copy is released
      */
-    public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
+    public release(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void {
         // Duck-typed, so resources from another copy of the module are still recognized: only meshes have indices
         if (isRenderTarget(resource)) this.#releaseRenderTarget(resource);
+        else if ("intensity" in resource) this.#releaseEnvironment(resource);
         else if ("mirroredStart" in resource) this.#releaseInstanceSet(resource);
         else if ("indices" in resource) this.releaseMesh(resource);
         else this.releaseTexture(resource);
@@ -2439,6 +2489,9 @@ export class WebGL2Backend implements RenderBackend {
             i = end;
         }
 
+        // Behind the opaque surfaces, which hide most of it, and under the translucent ones
+        if (this.#skyOfPass) this.#drawSky(gl, this.#skyOfPass);
+
         if (list.transparentCount > 0) {
             this.#setBlend(true);
             this.#setDepthMask(false);
@@ -2532,6 +2585,7 @@ export class WebGL2Backend implements RenderBackend {
             if (this.#shadowTexture) gl.deleteTexture(this.#shadowTexture);
             if (this.#shadowFramebuffer) gl.deleteFramebuffer(this.#shadowFramebuffer);
             if (this.#depthProgram) gl.deleteProgram(this.#depthProgram.program);
+            if (this.#skyProgram) gl.deleteProgram(this.#skyProgram.program);
             for (const variant of this.#depthVariants) {
                 if (variant) gl.deleteProgram(variant.program);
             }
@@ -2641,6 +2695,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#shadowFramebuffer = null;
         this.#shadowResolution = 0;
         this.#depthProgram = null;
+        this.#skyProgram = undefined;
+        this.#environments = new WeakMap();
         this.#depthVariants.fill(null);
         this.#instanceBuffer = null;
         this.#instanceSets = new WeakMap();
@@ -3120,6 +3176,10 @@ export class WebGL2Backend implements RenderBackend {
                 info.shadowVersion = this.#shadowVersion;
             }
         }
+        if ((features & FEATURE_ENVIRONMENT) !== 0) {
+            const light = this.#environment && this.#environmentFor(gl, this.#environment)?.light;
+            this.#bindTexture(gl, ENVIRONMENT_UNIT, light ?? this.#whiteTexture(gl));
+        }
         if (info.custom) {
             uploadShaderParameters(
                 gl,
@@ -3160,6 +3220,89 @@ export class WebGL2Backend implements RenderBackend {
         const attachment = renderTargetAttachment(texture);
         if (attachment && attachment.target === this.#passTarget) return undefined;
         return this.#textureFor(texture, linear);
+    }
+
+    /** GPU copies of `environment`, uploaded on first use. */
+    #environmentFor(gl: WebGL2RenderingContext, environment: BrioEnvironment): GpuEnvironment {
+        const cached = this.#environments.get(environment);
+        if (cached) return cached;
+        const copy: GpuEnvironment = { light: undefined, sky: undefined };
+        this.#environments.set(environment, copy);
+        const { data } = environment;
+        if (!data) return copy;
+        const limit: unknown = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        const upload = (pixels: Uint16Array, width: number, height: number): WebGLTexture => {
+            const handle = gl.createTexture();
+            this.#ownedTextures.push(handle);
+            this.#bindTexture(gl, ENVIRONMENT_UNIT, handle);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, width, height);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.HALF_FLOAT, pixels);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            this.#memory.set("textures", handle, textureBytes(width, height, false, 8));
+            return handle;
+        };
+        copy.light = upload(data.light, ENVIRONMENT_WIDTH, ENVIRONMENT_HEIGHT);
+        if (typeof limit === "number" && data.skyWidth > limit) {
+            BrioConsole.report(
+                "warn",
+                `BrioJS WebGL2Backend: environment '${environment.name}' is ${data.skyWidth} pixels wide, and the device allows ${limit}: its sky is not drawn.`,
+            );
+        } else copy.sky = upload(data.sky, data.skyWidth, data.skyHeight);
+        return copy;
+    }
+
+    #releaseEnvironment(environment: BrioEnvironment): void {
+        const copy = this.#environments.get(environment);
+        if (!copy) return;
+        this.#environments.delete(environment);
+        for (const handle of [copy.light, copy.sky]) {
+            if (!handle) continue;
+            removeItem(this.#ownedTextures, handle);
+            this.#memory.remove("textures", handle);
+            if (this.#gl && !this.#contextLost) this.#gl.deleteTexture(handle);
+            this.#forgetBinding(handle);
+        }
+    }
+
+    /** Draws `environment` where the pass has drawn nothing. */
+    #drawSky(gl: WebGL2RenderingContext, environment: BrioEnvironment): void {
+        const texture = this.#environmentFor(gl, environment).sky;
+        if (!texture) return;
+        this.#skyProgram ??= this.#createSkyProgram(gl);
+        const { program, directions, vao } = this.#skyProgram;
+        if (this.#currentProgram !== program) {
+            gl.useProgram(program);
+            this.#currentProgram = program;
+        }
+        packSkyDirections(this.#skyDirections, this.#passData, PASS_VIEW_PROJ);
+        gl.uniform4fv(directions, this.#skyDirections);
+        this.#bindTexture(gl, 0, texture);
+        this.#bindVao(gl, vao);
+        this.#setCull(false);
+        this.#setDepthMask(false);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.#setDepthMask(true);
+        this.#drawCalls++;
+        this.#trianglesRendered++;
+    }
+
+    #createSkyProgram(gl: WebGL2RenderingContext): SkyProgram {
+        const vertex = this.#compile(gl, gl.VERTEX_SHADER, SKY_VERTEX_GLSL);
+        const fragment = this.#compile(gl, gl.FRAGMENT_SHADER, SKY_FRAGMENT_GLSL);
+        const program = gl.createProgram();
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
+        gl.linkProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+        gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "BrioPass"), PASS_BINDING);
+        const vao = gl.createVertexArray();
+        this.#ownedVaos.push(vao);
+        return { program, directions: gl.getUniformLocation(program, "uDirections"), vao };
     }
 
     #whiteTexture(gl: WebGL2RenderingContext): WebGLTexture {
@@ -3573,6 +3716,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#currentProgram = program;
         gl.uniform1i(info.uMap, 0);
         gl.uniform1i(info.uShadowMap, 1);
+        gl.uniform1i(gl.getUniformLocation(program, "uEnvironmentMap"), ENVIRONMENT_UNIT);
         const bones = gl.getUniformLocation(program, "uBones");
         if (bones) gl.uniform1i(bones, 2);
         if (info.uDetail) {

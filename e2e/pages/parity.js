@@ -1195,12 +1195,119 @@ function retro(parameters, { textured = true, ...options } = {}) {
     };
 }
 
+/**
+ * A panorama that looks different on every side: red ahead (-Z), green to the right (+X), blue behind and yellow to the
+ * left, lighter above and dark below, with a small lamp far brighter than white up on the right.
+ */
+function panorama() {
+    const width = 512;
+    const height = 256;
+    const sides = [
+        [0.1, 0.15, 0.9],
+        [0.9, 0.7, 0.1],
+        [0.9, 0.12, 0.1],
+        [0.1, 0.7, 0.2],
+    ];
+    const data = new Float32Array(width * height * 3);
+    for (let y = 0; y < height; y++) {
+        const up = Math.cos(((y + 0.5) / height) * Math.PI);
+        for (let x = 0; x < width; x++) {
+            const turn = (x + 0.5) / width;
+            const side = sides[Math.round(turn * 4) % 4];
+            const lamp = Math.hypot((turn - 0.68) * 2, (y + 0.5) / height - 0.25) < 0.03;
+            for (let c = 0; c < 3; c++) {
+                const color = up > 0 ? side[c] + (1 - side[c]) * up : side[c] * (1 + up);
+                data[(y * width + x) * 3 + c] = lamp ? 60 : color;
+            }
+        }
+    }
+    return B.BrioEnvironment.fromData("env_sides", data, width, height);
+}
+
+/**
+ * Balls from mirror to rough, of metal and of plastic, with no light but the one of an environment. `surroundings` makes it
+ * and the sky, when the scene starts: each takes a while, and every test imports this page.
+ */
+function balls(surroundings, view = {}, { lit = false, effects = [] } = {}) {
+    const materials = [0, 0.2, 0.45, 0.7, 1].flatMap((roughness) =>
+        [1, 0].map(
+            (metalness) =>
+                new B.BrioMaterial(`mat_${roughness}_${metalness}`, {
+                    color: metalness ? "#e8d8b0" : "#c04848",
+                    shading: "standard",
+                    roughness,
+                    metalness,
+                }),
+        ),
+    );
+    return {
+        preload: () => [
+            B.BrioMesh.createSphere("mesh_ball", 0.5, 32),
+            B.BrioMesh.createBox("mesh_box", 0.7),
+            ...materials,
+            new B.BrioMaterial("mat_plain", { color: "#ffffff" }),
+            new B.BrioMaterial("mat_glass", { color: "#80c0ff", opacity: 0.4, shading: "unlit" }),
+        ],
+        load: () => [
+            camera({
+                position: { x: 0, y: 0.6, z: 5 },
+                target: { x: 0, y: 0, z: 0 },
+                ...surroundings(),
+                ...view,
+            }),
+            ...(lit ? sunAndFill(false) : [new B.BrioLight("none", "ambient", { intensity: 0 })]),
+            ...materials.map((material, i) =>
+                place(
+                    new B.BrioObject3D(`ball_${i}`, "mesh_ball", material.name),
+                    (i >> 1) * 1.1 - 2.2,
+                    i % 2 ? -0.6 : 0.6,
+                    0,
+                ),
+            ),
+            place(new B.BrioObject3D("plain", "mesh_box", "mat_plain"), 0, 1.75, 0, 0.6),
+            place(new B.BrioObject3D("glass", "mesh_box", "mat_glass"), 1.6, 1.75, 0, 0.3),
+        ],
+        then: (game) => {
+            game.cameras3D.get("cam").effects.push(...effects);
+        },
+    };
+}
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
     smooth: still({ material: { shading: "smooth" } }),
     flat: still({ material: { shading: "flat" } }),
     standard: still({ material: { shading: "standard", roughness: 0.35, metalness: 0.4 } }),
+    environment: balls(() => ({ environment: panorama(), sky: panorama() })),
+    "environment-studio": balls(() => ({ environment: B.BrioEnvironment.studio("env_studio") }), {
+        clearColor: "#30343c",
+        toneMapping: "aces",
+    }),
+    "environment-effects": balls(
+        () => ({
+            environment: B.BrioEnvironment.gradient("env_dusk", {
+                top: "#20304f",
+                horizon: "#f0a070",
+                bottom: "#2a2420",
+            }),
+            sky: panorama(),
+        }),
+        { environmentIntensity: 2, toneMapping: "neutral", exposure: 1.2 },
+        { lit: true, effects: [new B.BrioBloom()] },
+    ),
+    "environment-ortho": balls(
+        () => ({
+            environment: panorama(),
+            // Not the picture that the balls mirror, which would hide their outline
+            sky: B.BrioEnvironment.gradient("env_deep", {
+                top: "#102040",
+                horizon: "#3060a0",
+                bottom: "#081018",
+            }),
+        }),
+        { projection: "orthographic", orthoSize: 2.4 },
+    ),
     toon: still({ material: { shading: "toon" }, shadow: true, more: lamps }),
     "vertex-light": still({ material: { shading: "vertex" }, shadow: true, more: lamps }),
     "vertex-light-texture": still({
@@ -1521,8 +1628,8 @@ export async function compareScene(name) {
         triangles: [webgl2.renderStats.triangles3D, webgpu.renderStats.triangles3D],
         images: [webgl2.canvas.toDataURL(), webgpu.canvas.toDataURL()],
     };
-    webgl2.destroy();
-    webgpu.destroy();
+    webgl2.end();
+    webgpu.end();
     return result;
 }
 

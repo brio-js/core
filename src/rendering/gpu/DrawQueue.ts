@@ -102,6 +102,8 @@ export class DrawQueue {
     public readonly list = new RenderList<DrawItem>(createDrawItem);
     /** Whether runs of items sharing mesh, material and program merge (`RenderBackend.autoInstancing`). */
     public autoInstancing: boolean = true;
+    /** `FEATURE_*` bits of every surface of the pass that takes light. */
+    public litFeatures: number = 0;
     /** Joint matrices of the skinned draws of the pass. */
     public readonly skins: SkinPalette;
     readonly #source: DrawQueueSource;
@@ -207,6 +209,7 @@ export class DrawQueue {
             vp[at + 15];
         // Surfaces that take no light merge whatever lights are around them
         const lit = (item.features & FEATURE_LIT) !== 0;
+        if (lit) item.features |= this.litFeatures;
         item.lightsLow = lit ? lightsLow : -1;
         item.lightsHigh = lit ? lightsHigh : 0;
         item.opacity = opacity;

@@ -17,8 +17,10 @@ import {
     FEATURE_VERTEX_COLORS,
     FEATURE_VERTEX_LIGHT,
     FEATURE_STANDARD,
+    FEATURE_ENVIRONMENT,
     FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
+import { ENVIRONMENT_WGSL, skyWgsl } from "../gpu/EnvironmentShaders";
 import { BONE_TEXELS, BONES_PER_ROW } from "../gpu/SkinPalette";
 import { SRGB_WGSL, TONE_MAP_WGSL } from "../gpu/ToneMapping";
 import {
@@ -47,6 +49,7 @@ struct BrioPass {
     fogParams: vec4f,      // near, far, density, tone mapping
     timeParams: vec4f,     // time, encode sRGB, size of the picture in pixels
     viewProj: mat4x4f,
+    environment: vec4f,    // x: intensity
     shadowMatrix: mat4x4f,
     shadowParams: vec4f,   // depth bias, normal bias, texel, light index
     shadowStrength: vec4f,
@@ -318,6 +321,9 @@ ${MATERIAL}
 #endif
 #ifdef USE_LIGHTING
 ${LIGHTS}
+#endif
+#ifdef USE_ENVIRONMENT
+${ENVIRONMENT_WGSL}
 #endif
 #ifdef USE_SHADOW
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
@@ -596,7 +602,11 @@ ${VARYINGS_IN_MARKER}
     var color = base.rgb;
 #ifdef USE_LIGHTING
     let hemisphere = normal.y * 0.5 + 0.5;
-    let ambient = (lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere)) * occlusion;
+    var ambient = lights.ambient.rgb + mix(lights.ground.rgb, lights.sky.rgb, hemisphere);
+#ifdef USE_ENVIRONMENT
+    ambient += environmentDiffuse(normal);
+#endif
+    ambient *= occlusion;
     let directionalCount = i32(lights.count.x);
     let punctualCount = i32(lights.count.y);
 #ifdef USE_SHADOW
@@ -624,7 +634,10 @@ ${VARYINGS_IN_MARKER}
     let f0 = mix(vec3f(0.04), base.rgb, metalness);
     let NoV = max(dot(normal, V), 1e-4);
     let reflected = reflect(-V, normal);
-    let skyReflection = mix(lights.ground.rgb, lights.sky.rgb, reflected.y * 0.5 + 0.5) + lights.ambient.rgb;
+    var skyReflection = mix(lights.ground.rgb, lights.sky.rgb, reflected.y * 0.5 + 0.5) + lights.ambient.rgb;
+#ifdef USE_ENVIRONMENT
+    skyReflection += environmentReflection(reflected, roughness);
+#endif
     var lit = ambient * diffuseColor + skyReflection * occlusion * environmentBRDF(f0, roughness, NoV);
     for (var i = 0; i < directionalCount; i++) {
         let visibility = select(1.0, shadow, i == shadowLight);
@@ -736,6 +749,9 @@ export const ERROR_MATERIAL_WGSL = `${PASS}
     return frame.viewProj * (mat4x4f(w0, w1, w2, w3) * vec4f(position, 1.0));
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 1.0, 1.0); }`;
+
+/** Draws the panorama of `BrioCamera3D.sky`. @internal */
+export const SKY_WGSL = skyWgsl(PASS);
 
 /** Fills the scissor rectangle with a color (WebGPU has no region-limited clear). @internal */
 export const FILL_WGSL = `
@@ -1072,6 +1088,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_SHADOW_ATLAS) defines.add("SHADOW_ATLAS");
+    if (features & FEATURE_ENVIRONMENT) defines.add("USE_ENVIRONMENT");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
     if (features & FEATURE_TINT) defines.add("USE_TINT");

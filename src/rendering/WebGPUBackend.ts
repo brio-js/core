@@ -1,3 +1,4 @@
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioMesh } from "../assets/BrioMesh";
 import type { BrioShader, BrioShaderDomain } from "../assets/BrioShader";
@@ -43,6 +44,7 @@ import {
     FEATURE_MAP,
     FEATURE_PREMULTIPLIED_MAP,
     FEATURE_SHADOW,
+    FEATURE_ENVIRONMENT,
     FEATURE_SHADOW_ATLAS,
     FEATURE_SKINNED,
     secondSurfaceParameter,
@@ -54,6 +56,7 @@ import {
 } from "./gpu/RenderSubmission";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { EffectChain } from "./gpu/EffectChain";
+import { packSkyDirections, SKY_FLOATS } from "./gpu/EnvironmentShaders";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW } from "./gpu/SkinPalette";
@@ -248,6 +251,7 @@ interface DeviceState {
     groupBuffer: GPUBuffer | undefined;
     frameGroup: GPUBindGroup | undefined;
     frameShadow: GPUTextureView | undefined;
+    frameLight: GpuImage | undefined;
     matrixGroup: GPUBindGroup | undefined;
     colorGroup: GPUBindGroup | undefined;
     /** Smaller image of the passes with a `renderScale` below 1. */
@@ -346,6 +350,13 @@ export class WebGPUBackend implements RenderBackend {
     /** Whether the current pass draws over the picture (`RenderPassDescriptor.keepColor`). */
     #keepColor = false;
     #reuseShadowMap: boolean = false;
+    /** Environment that lights the pass, and the one drawn behind it. */
+    #environment: BrioEnvironment | undefined;
+    #skyOfPass: BrioEnvironment | undefined;
+    readonly #skyDirections = new Float32Array(SKY_FLOATS);
+    readonly #skyOffsets = new Uint32Array(3);
+    /** First command after the opaque draws, where the sky goes. */
+    #skyPlace: number = 0;
 
     readonly #draws = new CommandList();
     readonly #shadowDraws = new CommandList();
@@ -532,6 +543,7 @@ export class WebGPUBackend implements RenderBackend {
             groupBuffer: undefined,
             frameGroup: undefined,
             frameShadow: undefined,
+            frameLight: undefined,
             matrixGroup: undefined,
             colorGroup: undefined,
         };
@@ -691,6 +703,9 @@ export class WebGPUBackend implements RenderBackend {
         center.y = parameters.targetY;
         center.z = parameters.targetZ;
         this.#reuseShadowMap = parameters.reuseShadowMap === true;
+        this.#environment = parameters.environment?.data && parameters.environment;
+        this.#skyOfPass = parameters.sky?.data && parameters.sky;
+        this.#queue.litFeatures = this.#environment ? FEATURE_ENVIRONMENT : 0;
     }
 
     /**
@@ -761,6 +776,10 @@ export class WebGPUBackend implements RenderBackend {
         this.#passOffsets[1] = uniforms.push(this.#lightData);
         this.#passOffsets[2] = this.#shadow.multiple ? uniforms.push(this.#shadow.block) : 0;
         const clearOffset = uniforms.push(this.#clearValue);
+        if (this.#skyOfPass) {
+            packSkyDirections(this.#skyDirections, data, PASS_VIEW_PROJ);
+            this.#skyOffsets[0] = uniforms.push(this.#skyDirections);
+        }
 
         // 2. Upload once, 3. encode and submit
         uniforms.upload();
@@ -923,6 +942,7 @@ export class WebGPUBackend implements RenderBackend {
             if (variant) this.#recordRun(state, this.#draws, opaque, i, end, variant, target);
             i = end;
         }
+        this.#skyPlace = this.#draws.count;
         for (let i = 0; i < transparentCount; i++) {
             const variant = this.#prepareMaterial(state, transparent[i]);
             if (variant)
@@ -1232,8 +1252,12 @@ export class WebGPUBackend implements RenderBackend {
             state.colorGroup = group(COLOR_BYTES);
         }
         const shadow = state.shadowValid && state.shadowView ? state.shadowView : state.noShadow;
-        if (state.frameGroup && state.frameShadow === shadow) return;
+        const light =
+            (this.#environment && state.resources.environment(this.#environment)?.light) ??
+            state.resources.white;
+        if (state.frameGroup && state.frameShadow === shadow && state.frameLight === light) return;
         state.frameShadow = shadow;
+        state.frameLight = light;
         state.frameGroup = device.createBindGroup({
             layout: pipelines.frameLayout,
             entries: [
@@ -1242,6 +1266,8 @@ export class WebGPUBackend implements RenderBackend {
                 { binding: 2, resource: shadow },
                 { binding: 3, resource: state.compareSampler },
                 { binding: 4, resource: { buffer, size: SHADOW_BLOCK_FLOATS * 4 } },
+                { binding: 5, resource: light.view },
+                { binding: 6, resource: light.sampler },
             ],
         });
     }
@@ -1328,10 +1354,7 @@ export class WebGPUBackend implements RenderBackend {
             pass.setBindGroup(0, state.colorGroup, [clearOffset]);
             pass.draw(3);
         }
-        if (this.#draws.count > 0 && state.frameGroup) {
-            pass.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
-            this.#encodeDraws(state, pass, this.#draws, true);
-        }
+        this.#encodeColors(state, pass, passTarget);
         pass.end();
     }
 
@@ -1405,11 +1428,27 @@ export class WebGPUBackend implements RenderBackend {
         });
         scene.setViewport(0, 0, width, height, 0, 1);
         scene.setScissorRect(0, 0, width, height);
-        if (this.#draws.count > 0 && state.frameGroup) {
-            scene.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
-            this.#encodeDraws(state, scene, this.#draws, true);
-        }
+        this.#encodeColors(state, scene, this.#passTarget(state));
         scene.end();
+    }
+
+    /** Encodes the draws of the pass, with the sky behind the opaque surfaces and under the translucent ones. */
+    #encodeColors(state: DeviceState, pass: GPURenderPassEncoder, target: PassTarget): void {
+        const sky = this.#skyOfPass && state.resources.environment(this.#skyOfPass)?.sky;
+        const { count } = this.#draws;
+        if ((count === 0 && !sky) || !state.frameGroup) return;
+        pass.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
+        if (!sky) {
+            this.#encodeDraws(state, pass, this.#draws, true);
+            return;
+        }
+        this.#encodeDraws(state, pass, this.#draws, true, 0, this.#skyPlace);
+        pass.setPipeline(state.pipelines.skyPipeline(target));
+        pass.setBindGroup(1, this.#materialGroup(state, sky), this.#skyOffsets, 0, 3);
+        pass.draw(3);
+        this.#stats.drawCalls++;
+        this.#stats.triangles++;
+        this.#encodeDraws(state, pass, this.#draws, true, this.#skyPlace, count);
     }
 
     /** A pass that draws a picture into the canvas, over what the frame has drawn so far. */
@@ -1607,7 +1646,9 @@ export class WebGPUBackend implements RenderBackend {
      *
      * @param resource Mesh, texture, render target or instance data
      */
-    public release(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void {
+    public release(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void {
         this.#state?.resources.release(resource);
     }
 

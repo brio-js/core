@@ -25,6 +25,7 @@ import { BrioMaterial as Material } from "./assets/BrioMaterial";
 import { BrioBitmapFont as BitmapFont } from "./assets/BrioBitmapFont";
 import { BrioPalette as Palette } from "./assets/BrioPalette";
 import { BrioBitmapText as BitmapText } from "./objects/BrioBitmapText";
+import { BrioEnvironment as Environment } from "./assets/BrioEnvironment";
 import { BrioFont as Font } from "./assets/BrioFont";
 import { BrioShader as Shader } from "./assets/BrioShader";
 import { BrioModel as Model } from "./assets/BrioModel";
@@ -319,6 +320,7 @@ export type { BrioNineSliceOptions, NineSliceInsets } from "./objects/BrioNineSl
 export type { BrioRepeatedSpriteOptions } from "./objects/BrioRepeatedSprite";
 export type { BrioLight2DBlend, BrioLight2DOptions, BrioLight2DType } from "./objects/BrioLight2D";
 export type { BrioShapeGeometry, BrioShapeStyle } from "./objects/BrioShape2D";
+export type { BrioEnvironmentGradient, BrioEnvironmentOptions } from "./assets/BrioEnvironment";
 export type { BrioFontOptions } from "./assets/BrioFont";
 export type { BrioBitmapFontGrid } from "./assets/BrioBitmapFont";
 export type { BrioBitmapTextOptions } from "./objects/BrioBitmapText";
@@ -609,6 +611,7 @@ export {
     Mesh as BrioMesh,
     Material as BrioMaterial,
     Shader as BrioShader,
+    Environment as BrioEnvironment,
     Font as BrioFont,
     BitmapFont as BrioBitmapFont,
     BitmapText as BrioBitmapText,
@@ -779,6 +782,7 @@ const Brio = {
     ParticleEmitter3D,
     StaticBatch,
     Text,
+    Environment,
     Font,
     BitmapFont,
     BitmapText,

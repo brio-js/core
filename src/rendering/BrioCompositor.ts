@@ -478,6 +478,8 @@ export class BrioCompositor {
     #warnedScale: boolean = false;
     /** Whether `#effectsOf()` has reported a backend without effects. */
     #warnedEffects = false;
+    /** Whether `#passParameters()` has reported a backend without skies. */
+    #warnedSky = false;
     #warnedTarget: boolean = false;
     /** Default `cullDistance` by render layer (`0`: none), from `game.rendering.layerCullDistances`. */
     readonly #layerLimits = new Float64Array(32);
@@ -512,6 +514,9 @@ export class BrioCompositor {
         fogNear: 10,
         fogFar: 50,
         fogDensity: 0.04,
+        environment: undefined,
+        environmentIntensity: 1,
+        sky: undefined,
         reuseShadowMap: false,
     };
     /** Draws of the current 3D pass, reused by every pass. */
@@ -1982,6 +1987,7 @@ export class BrioCompositor {
         pass.clearColor = camera.clearColor;
         pass.keepColor =
             !camera.clearColor &&
+            !camera.sky?.isLoaded &&
             (camera.layerOrder !== undefined || camera.pixelCamera !== undefined);
         pass.viewProjection = viewProj;
         const scale = camera.renderTarget ? 1 : this.#renderScaleOf(backend, camera);
@@ -1991,7 +1997,7 @@ export class BrioCompositor {
         if (scale < this.#stats.renderScale3D) this.#stats.renderScale3D = scale;
         // Reuse only where the backend keeps the map: otherwise this view needs its own shadow-only casters
         const reuse = reuseShadowMap && backend.capabilities.shadowMapReuse;
-        this.#passParameters(camera).reuseShadowMap = reuse;
+        this.#passParameters(camera, backend.capabilities.gpu).reuseShadowMap = reuse;
         backend.beginPass(pass);
 
         const submission = this.#submission;
@@ -2643,7 +2649,7 @@ export class BrioCompositor {
     }
 
     /** Fills the reused pass parameters from `camera` (position, tone mapping, exposure, fog). */
-    #passParameters(camera: BrioCamera3D): RenderPassParameters {
+    #passParameters(camera: BrioCamera3D, gpu: boolean): RenderPassParameters {
         const p = this.#passParams;
         const position = camera.eyePosition;
         p.cameraX = position.x;
@@ -2665,6 +2671,16 @@ export class BrioCompositor {
             p.fogDensity = fog.density ?? 0.04;
         } else {
             p.fogMode = 0;
+        }
+        p.environment = camera.environment;
+        p.environmentIntensity = camera.environmentIntensity;
+        p.sky = camera.sky;
+        if (camera.sky && !gpu && !this.#warnedSky) {
+            this.#warnedSky = true;
+            BrioConsole.report(
+                "warn",
+                "BrioCompositor: this backend draws no sky and no reflections of an environment; they need WebGPU or WebGL2.",
+            );
         }
         return p;
     }

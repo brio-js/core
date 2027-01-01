@@ -1,6 +1,7 @@
 import { BrioViewport, type ViewportRect } from "../core/BrioViewport";
 import { BrioVec3, Mat4, Matrix4, Vec3, Vector3 } from "../math/index";
 import { ScratchVec3 } from "../math/scratch";
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import type { BrioObject3D } from "../objects/BrioObject3D";
 import type { BrioEffect } from "../rendering/effects/index";
 import type { BrioRenderTarget } from "../rendering/BrioRenderTarget";
@@ -114,6 +115,12 @@ export interface BrioCamera3DOptions {
     exposure?: number;
     /** Distance fog of this camera's passes (none by default). */
     fog?: BrioFog;
+    /** Light around the scene (see `BrioCamera3D.environment`). */
+    environment?: BrioEnvironment;
+    /** What the light of `environment` is multiplied by (defaults to `1`; negative values become `0`). */
+    environmentIntensity?: number;
+    /** Panorama behind the scene (see `BrioCamera3D.sky`). */
+    sky?: BrioEnvironment;
     /** Render layers the camera draws, as bit flags (defaults to all of them). */
     cullingMask?: number;
     /** Resolution relative to the viewport (see `BrioCamera3D.renderScale`). */
@@ -202,6 +209,24 @@ export class BrioCamera3D {
      * ```
      */
     public fog?: BrioFog;
+    /**
+     * Light that comes from everywhere around the scene: it brightens every lit surface from all sides, and shows in the
+     * shiny ones (`shading: "standard"`). It adds to the lights of the scene, so an `"ambient"` or `"hemisphere"` light is
+     * usually left out with it. It lights nothing until its picture is loaded. `Canvas2DBackend` has no reflections of it.
+     *
+     * @example
+     * ```ts
+     * camera.environment = BrioEnvironment.studio("env_studio");
+     * ```
+     */
+    public environment?: BrioEnvironment | undefined;
+    /** What the light of `environment` is multiplied by. The `sky` keeps its brightness. */
+    public environmentIntensity: number;
+    /**
+     * Panorama drawn behind everything this camera sees, in place of `clearColor`. It can be the `environment`, or another
+     * picture. Fog does not cover it. Needs WebGPU or WebGL2.
+     */
+    public sky?: BrioEnvironment | undefined;
     /**
      * Render layers this camera draws, as bit flags: an object is skipped unless its `renderLayers` shares a bit.
      * Defaults to `-1`, every layer.
@@ -352,6 +377,9 @@ export class BrioCamera3D {
         this.toneMapping = options.toneMapping ?? "none";
         this.exposure = Math.max(0, options.exposure ?? 1);
         this.fog = options.fog;
+        this.environment = options.environment;
+        this.environmentIntensity = Math.max(0, options.environmentIntensity ?? 1);
+        this.sky = options.sky;
         this.cullingMask = options.cullingMask ?? -1;
         this.renderScale = options.renderScale ?? 1;
         this.upscale = options.upscale;

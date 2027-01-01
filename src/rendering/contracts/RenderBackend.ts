@@ -1,3 +1,4 @@
+import type { BrioEnvironment } from "../../assets/BrioEnvironment";
 import { BrioMaterial } from "../../assets/BrioMaterial";
 import { BrioMesh } from "../../assets/BrioMesh";
 import type { BrioShader } from "../../assets/BrioShader";
@@ -47,6 +48,12 @@ export interface RenderPassParameters {
     fogFar: number;
     /** Density of exponential fog, per world unit (`BrioFog.density`, defaults to `0.04`). */
     fogDensity: number;
+    /** Light around the scene (`BrioCamera3D.environment`), when its picture is loaded. */
+    environment?: BrioEnvironment | undefined;
+    /** What that light is multiplied by (`BrioCamera3D.environmentIntensity`). */
+    environmentIntensity?: number;
+    /** Panorama drawn behind everything (`BrioCamera3D.sky`), when its picture is loaded. */
+    sky?: BrioEnvironment | undefined;
     /**
      * Whether this pass may reuse the shadow map of the previous pass: set by the compositor for the second and
      * later views of one camera in a frame (the eyes of a headset), which share the light box and the casters.
@@ -367,9 +374,11 @@ export interface RenderBackend {
      * instances of a `BrioInstancedMesh`); a mesh, texture or set of instances is uploaded again and a render target
      * allocated again if used later.
      *
-     * @param resource Mesh, texture, render target or instance data whose GPU copy is released
+     * @param resource Mesh, texture, environment, render target or instance data whose GPU copy is released
      */
-    release?(resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances): void;
+    release?(
+        resource: BrioMesh | BrioTexture | BrioRenderTarget | SubmittedInstances | BrioEnvironment,
+    ): void;
 
     /**
      * Optional (`capabilities.sprites2D`): frees the GPU copy of an image drawn by `drawSprite()`, uploaded

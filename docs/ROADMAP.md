@@ -57,13 +57,16 @@ Last updated: 2027-01-01 (v0.10.0).
 
 ## Later
 
-- Image-based lighting and a sky.
 - 2D blend spaces and turning by root motion (state machines, 1D blend spaces and root motion are in v0.6).
 - Joints between bodies.
 - Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
+
+## Done on `develop`
+
+- Light from the surroundings and a sky, from a panorama or from code (R-05).
 
 ## Done in v0.10.0
 

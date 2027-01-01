@@ -335,7 +335,7 @@ must, S. Depends on WP-11. Stone: `rendering`.
 
 Accept: golden tests per operator; default output for lit Lambert content stays documented in the changelog, because it changes visually.
 
-#### WP-19 Environment, sky, fog `[ ]`
+#### WP-19 Environment, sky, fog `[x]` (see R-05 of the lifecycle plan)
 
 should, L. Depends on WP-17, WP-18. Stones: `rendering`, `assets`.
 

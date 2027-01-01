@@ -125,7 +125,7 @@ export async function measure(backend) {
         panel: at(10, 150),
         backend: game.renderBackend?.backendType,
     };
-    game.destroy();
+    game.end();
     return colors;
 }
 
@@ -158,7 +158,7 @@ export async function sides(backend, policy) {
         const y = i * 50 + 12;
         return { left: at(63, y)[0], right: at(80, y)[0] };
     });
-    game.destroy();
+    game.end();
     return result;
 }
 
@@ -182,7 +182,7 @@ export async function compareAmbient(backend) {
         await start(backend, "canvas2d", content),
     ].map((game) => {
         const { data } = game.canvas.getContext("2d").getImageData(0, 0, WIDTH, HEIGHT);
-        game.destroy();
+        game.end();
         return data;
     });
     let different = 0;

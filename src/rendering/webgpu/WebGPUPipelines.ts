@@ -16,6 +16,7 @@ import {
     FEATURE_TINT,
     CLEAR_DEPTH_WGSL,
     FILL_WGSL,
+    SKY_WGSL,
     parameterLayout,
     SKINNED_DEPTH_WGSL,
     type ParameterField,
@@ -149,7 +150,7 @@ function uniform(binding: number, visibility: GPUShaderStageFlags): GPUBindGroup
  * @internal
  */
 export class WebGPUPipelines {
-    /** Pass uniforms, lights, shadow maps, their sampler and their uniforms. */
+    /** Pass uniforms, lights, shadow maps, their sampler and their uniforms, and the light of the environment. */
     public readonly frameLayout: GPUBindGroupLayout;
     /** Material uniforms, map and its sampler, parameters of the fragment and vertex hooks. */
     public readonly materialLayout: GPUBindGroupLayout;
@@ -174,6 +175,7 @@ export class WebGPUPipelines {
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
     #clearDepth: GPURenderPipeline | undefined;
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
+    readonly #skyPipelines: (GPURenderPipeline | undefined)[] = [];
     #errorVariant: ShaderVariant | undefined;
     #count: number = 0;
     readonly #compiler: CompilerWatch;
@@ -193,6 +195,8 @@ export class WebGPUPipelines {
                 { binding: 2, visibility: FRAGMENT, texture: { sampleType: "depth" } },
                 { binding: 3, visibility: FRAGMENT, sampler: { type: "comparison" } },
                 uniform(4, VERTEX | FRAGMENT),
+                { binding: 5, visibility: FRAGMENT, texture: {} },
+                { binding: 6, visibility: FRAGMENT, sampler: {} },
             ],
         });
         const materialEntries: GPUBindGroupLayoutEntry[] = [
@@ -494,6 +498,26 @@ export class WebGPUPipelines {
                 },
             });
             this.#shadowPipelines[key] = pipeline;
+            this.#count++;
+        }
+        return pipeline;
+    }
+
+    /** The pipeline that draws the sky where the depth is still clear, with the bind groups of a plain material. */
+    public skyPipeline(target: PassTarget): GPURenderPipeline {
+        let pipeline = this.#skyPipelines[target.id];
+        if (!pipeline) {
+            const module = this.#device.createShaderModule({ code: SKY_WGSL });
+            pipeline = this.#device.createRenderPipeline({
+                layout: this.#drawLayout,
+                vertex: { module },
+                fragment: { module, targets: [{ format: target.format }] },
+                depthStencil: target.depth
+                    ? { format: target.depth, depthCompare: "less-equal", depthWriteEnabled: false }
+                    : undefined,
+                multisample: { count: target.samples },
+            });
+            this.#skyPipelines[target.id] = pipeline;
             this.#count++;
         }
         return pipeline;

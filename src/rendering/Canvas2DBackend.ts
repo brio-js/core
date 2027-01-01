@@ -1,3 +1,4 @@
+import { diffuseLuminance } from "../assets/environment/prefilter";
 import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh } from "../assets/BrioMesh";
 import { ViewportRect } from "../core/BrioViewport";
@@ -214,6 +215,9 @@ export class Canvas2DBackend implements RenderBackend {
      * when the color could not be resolved (rasterized with the darkening overlay fallback).
      */
     readonly #shadeRamps = new Map<string, { tones: string[]; opaque: boolean } | null>();
+    /** Light of the environment of the pass, without its reflections. */
+    #diffuse: Float32Array | undefined;
+    #diffuseIntensity: number = 1;
     /** Lights of the current pass (the default rig until `setLights()` is called). */
     readonly #lights: LightingEnvironment = buildLightingEnvironment(
         BrioLight.createDefaultRig(),
@@ -292,6 +296,8 @@ export class Canvas2DBackend implements RenderBackend {
         }
         this.#beginFrame(pass.viewport, pass.clearColor, pass.keepColor === true);
         this.#viewProjection = pass.viewProjection;
+        this.#diffuse = pass.parameters.environment?.data?.diffuse;
+        this.#diffuseIntensity = pass.parameters.environmentIntensity ?? 1;
     }
 
     /** Copy of `mesh` with its vertices bent by `skin`, valid until the next call for the same mesh. */
@@ -523,7 +529,7 @@ export class Canvas2DBackend implements RenderBackend {
                 const cx = (pos[i0] + pos[i1] + pos[i2]) / 3;
                 const cy = (pos[i0 + 1] + pos[i1 + 1] + pos[i2 + 1]) / 3;
                 const cz = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3;
-                const luminance = irradianceLuminance(
+                let luminance = irradianceLuminance(
                     this.#lights,
                     nx * k,
                     ny * k,
@@ -532,6 +538,11 @@ export class Canvas2DBackend implements RenderBackend {
                     wm[1] * cx + wm[5] * cy + wm[9] * cz + wm[13],
                     wm[2] * cx + wm[6] * cy + wm[10] * cz + wm[14],
                 );
+                if (this.#diffuse) {
+                    luminance +=
+                        diffuseLuminance(this.#diffuse, nx * k, ny * k, nz * k) *
+                        this.#diffuseIntensity;
+                }
                 shade = linearToSrgb(Math.min(1, luminance));
             }
 

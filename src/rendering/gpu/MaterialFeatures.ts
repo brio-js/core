@@ -31,8 +31,10 @@ export const FEATURE_TOON = 4096;
 export const FEATURE_VERTEX_LIGHT = 8192;
 /** The shadow maps of the pass are tiles of an atlas (`ShadowAtlas.multiple`). Always with `FEATURE_SHADOW`. */
 export const FEATURE_SHADOW_ATLAS = 16384;
+/** The pass has an environment, whose light the surface takes. */
+export const FEATURE_ENVIRONMENT = 32768;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 32768;
+export const FEATURE_KEY_SPAN = 65536;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on
@@ -72,9 +74,15 @@ const ONE_SHADING = FEATURE_TOON | FEATURE_VERTEX_LIGHT;
 export const SHADER_FEATURE_COMBINATIONS: readonly number[] = (() => {
     const out: number[] = [0];
     for (let f = 1; f < FEATURE_KEY_SPAN; f++) {
-        // These shadings and shadows only exist on lit programs
+        // These shadings, shadows and the environment only exist on lit programs
         if (
-            (f & (ONE_SHADING | FEATURE_FLAT | FEATURE_STANDARD | FEATURE_SHADOW)) !== 0 &&
+            (f &
+                (ONE_SHADING |
+                    FEATURE_FLAT |
+                    FEATURE_STANDARD |
+                    FEATURE_SHADOW |
+                    FEATURE_ENVIRONMENT)) !==
+                0 &&
             (f & FEATURE_LIT) === 0
         )
             continue;

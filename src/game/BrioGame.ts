@@ -41,6 +41,7 @@ import { BrioRenderer } from "../rendering/BrioRenderer";
 import { RenderBackend, RenderBackendType } from "../rendering/contracts/RenderBackend";
 import { BrioAudio } from "../assets/BrioAudio";
 import type { BrioBitmapFont } from "../assets/BrioBitmapFont";
+import type { BrioEnvironment } from "../assets/BrioEnvironment";
 import type { BrioFont } from "../assets/BrioFont";
 import { BrioAudioMixer } from "../audio/BrioAudioMixer";
 import { BrioConsole } from "../debugging/BrioConsole";
@@ -265,7 +266,8 @@ export type PreloadAsset =
     | BrioAtlas
     | BrioModel
     | BrioMesh
-    | BrioMaterial;
+    | BrioMaterial
+    | BrioEnvironment;
 
 /**
  * Progress of a `preload()` (of the game or of a scene), reported by `game.onLoadProgress()` after every asset.
@@ -667,6 +669,7 @@ export class BrioGame {
             else backend?.releaseMesh?.(mesh);
         },
         releaseTexture: (texture) => this.#releaseTexture(texture),
+        releaseEnvironment: (environment) => this.#backend3D?.release?.(environment),
         releaseSprite: (sprite, imageInUse) => this.#compositor.releaseSprite(sprite, imageInUse),
         log: (level, message) => this.#console.out(level, message),
     });
@@ -3902,6 +3905,8 @@ export class BrioGame {
         this.#assets.shaders.clear();
         this.#assets.fonts.forEach((font) => font.dispose());
         this.#assets.fonts.clear();
+        this.#assets.environments.forEach((environment) => environment.dispose());
+        this.#assets.environments.clear();
         this.#library.clear();
         this.#layers.clear();
         this.#layers.add(new BrioLayer({ name: DEFAULT_LAYER_NAME, order: 0, policy: "dynamic" }));

@@ -70,7 +70,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-16 lights | Point and spot done, 64 per view and 8 per object, attached to objects, in checkpoints and saves | R-12 (done) |
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
-| WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
+| WP-19 environment | Done: fog, image-based lighting and sky | R-05 |
 | WP-20 shadows | Atlas, cascades, spot and point shadows and caching done (R-07); `vertex()` hooks in the pass and PCSS open | R-07 |
 | WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
@@ -376,13 +376,31 @@ the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and i
 Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
 in the shadow pass: it works in the space of the camera.
 
-#### R-05 Environment lighting and sky `[ ]`
+#### R-05 Environment lighting and sky `[x]`
 
 P2, L. Depends on R-03, R-06. Design: WP-19.
 
 - `BrioEnvironment` from an equirectangular HDR, prefiltered at load; a procedural default so no asset is required; sky background (solid, gradient, equirectangular).
 
 Accept: as in WP-19.
+
+Done on 2027-01-01: `BrioEnvironment` (a file, `studio()`, `gradient()`, `fromData()`), `camera.environment`,
+`camera.environmentIntensity` and `camera.sky`. Tests: `tests/assets/BrioEnvironment.test.ts`, `e2e/environment.spec.ts`
+(golden balls from mirror to rough, an `.hdr` file loaded, unloaded and loaded again) with its WebGPU twin, four parity
+scenes and the heap scenario `scaled3d`. Decisions:
+- The light is prepared on the CPU, in steps of 8 ms while the asset loads. WP-19 named the generator of Three.js, which
+  runs on the GPU: it would need a twin in each shading language, and its passes would fall into the first frame. So
+  nothing was ported, and both backends upload the same numbers.
+- One texture of 646 x 258 half floats holds it all: six octahedral squares for six roughnesses and one for the diffuse
+  light. An octahedral square needs no cube map and no seam handling beyond a border of one pixel.
+- The roughness of the squares goes by `(i / 5)^2`, so most of them are where reflections still have a shape.
+- Every lit shading takes the diffuse light; only `"standard"` has reflections. It adds to the lights of the scene
+  instead of replacing them, and occlusion dims it as it dims ambient light.
+- `environment` and `sky` are fields of the camera, next to `fog`, and take the asset itself: a scene that shows one light
+  and another background needs no third option. A solid background stays `clearColor`.
+- The sky is drawn after the opaque objects, where the depth is still clear, so what they hide costs nothing. Fog does not
+  cover it: its color would have to match the picture at every height.
+- `.hdr` is the only format with light above white. OpenEXR needs inflate and several codecs, for the same picture.
 
 #### R-06 HDR target, MSAA and effect chain `[x]`
 

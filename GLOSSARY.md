@@ -254,6 +254,10 @@ _Avoid_: Z-Index, Depth, Priority
 A light of a scene's 3D passes: `"ambient"`, `"hemisphere"`, `"directional"`, `"point"` or `"spot"`; the last three can cast shadows. Without lights, a default rig is used.
 _Avoid_: Lamp, LightSource
 
+**Environment (`BrioEnvironment`)**:
+A panorama of the light around a place. A 3D camera lights its scene with it (`camera.environment`) and can draw it behind everything as the **sky** (`camera.sky`). Its blurred copies for rough surfaces are made while it loads.
+_Avoid_: Skybox, Cubemap, Reflection Probe
+
 **Shadow Map**:
 The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed.
 _Avoid_: Shadow Texture, Shadow Buffer
