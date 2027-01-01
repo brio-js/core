@@ -6,6 +6,12 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something
+else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap` and `sampleMapLevel` in the fragment hook.
+`@brio-js/xr` needs 0.1.0-beta.7 or later with this version.
+
 ### Added
 
 - **Shadows of lamps** (R-07): `castShadow: true` on a `"point"` or `"spot"` light. A view has up to 16 shadow maps, tiles of
@@ -21,23 +27,6 @@ While the major version is `0`, minor releases may include breaking changes.
   copies on or off. `filter` and `wrap` still set everything at once.
 - **Textures from pixels** (R-02): `BrioTexture.fromData(label, data, width, height)` for lookup tables, noise and anything
   else a game computes.
-
-### Changed
-
-- glTF models keep the samplers of their textures (R-02): an image that the file clamps, mirrors or draws without smoothing
-  looks like that in the game too. Until now every one of them was tiled and smoothed. `toGLB()` writes them back.
-- A shadow map is drawn again only when something in it or its light changed: a scene at rest draws no shadows after its
-  first frame, and an object that moves redraws only the maps it is in.
-  The map of a directional light follows the camera, so a camera that moves draws it.
-
-## [0.10.0] - 2027-01-01
-
-Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something
-else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap` and `sampleMapLevel` in the fragment hook.
-`@brio-js/xr` needs 0.1.0-beta.7 or later with this version.
-
-### Added
-
 - **Camera effects** (R-06): `camera.effects = [new BrioBloom(), new BrioVignette()]` on a `BrioCamera3D`. Ready-made ones
   are `BrioBloom` (light spreads around lamps and highlights), `BrioVignette`, `BrioColorGrading` (a lookup table image) and
   `BrioPixelate`. A camera with effects draws into an image that keeps light brighter than white, so what glows is what
@@ -61,6 +50,14 @@ else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap`
   with `BrioShader.registerInclude()`. Errors keep the lines of the hook.
 - The factory of `BrioRenderer.registerBackend()` receives the options of the game (`RenderBackendOptions`), and
   `RenderCapabilities.effects` and `RenderPassDescriptor.effects` are part of the render contract.
+
+### Changed
+
+- glTF models keep the samplers of their textures (R-02): an image that the file clamps, mirrors or draws without smoothing
+  looks like that in the game too. Until now every one of them was tiled and smoothed. `toGLB()` writes them back.
+- A shadow map is drawn again only when something in it or its light changed: a scene at rest draws no shadows after its
+  first frame, and an object that moves redraws only the maps it is in.
+  The map of a directional light follows the camera, so a camera that moves draws it.
 
 ## [0.9.0] - 2026-12-31
 
