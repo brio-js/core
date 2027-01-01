@@ -267,7 +267,7 @@ A panorama of the light around a place. A 3D camera lights its scene with it (`c
 _Avoid_: Skybox, Cubemap, Reflection Probe
 
 **Shadow Map**:
-The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed.
+The depth of the scene seen from a light, which tells the surfaces it does not reach. A directional light has one per cascade, a spot light one and a point light six; up to 16 of them share one texture, the shadow atlas, and each is drawn again only when what it shows changed or a shader bends something in it.
 _Avoid_: Shadow Texture, Shadow Buffer
 
 **Cascade**:

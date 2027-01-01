@@ -46,6 +46,7 @@ import {
     FEATURE_DETAIL_MAPS,
     FEATURE_MAP,
     FEATURE_PREMULTIPLIED_MAP,
+    FEATURE_CAST,
     FEATURE_SHADOW,
     FEATURE_ENVIRONMENT,
     FEATURE_SHADOW_ATLAS,
@@ -256,6 +257,8 @@ interface DeviceState {
     groupBuffer: GPUBuffer | undefined;
     frameGroup: GPUBindGroup | undefined;
     frameShadow: GPUTextureView | undefined;
+    /** The frame group of casters with a shape of their own. */
+    castGroup: GPUBindGroup | undefined;
     frameLight: GpuImage | undefined;
     matrixGroup: GPUBindGroup | undefined;
     colorGroup: GPUBindGroup | undefined;
@@ -318,6 +321,7 @@ export class WebGPUBackend implements RenderBackend {
     readonly #queue = new DrawQueue({
         mapFeatures: (material) => this.#mapFeatures(material),
         shaderOf: (material) => this.#shaderOf(material, "surface"),
+        vertexHook: (shader) => shader.wgsl?.vertex,
         onSkinsFull: (joints) =>
             BrioConsole.report(
                 "warn",
@@ -372,6 +376,9 @@ export class WebGPUBackend implements RenderBackend {
     /** First command of each shadow map in `#shadowDraws`, and the offset of its matrix in the uniform arena. */
     readonly #shadowStarts = new Int32Array(MAX_SHADOW_VIEWS + 1);
     readonly #shadowMatrices = new Uint32Array(MAX_SHADOW_VIEWS);
+    /** The same for casters with shaders of their own: offsets of the frame group, of which they use the first. */
+    readonly #castOffsets = new Uint32Array(MAX_SHADOW_VIEWS * 3);
+    readonly #castBlock = new Float32Array(PASS_BLOCK_FLOATS);
     /** Material block, parameters and variant of the previous draw, which the next one reuses when it matches. */
     #lastMaterial: BrioMaterial | undefined;
     #lastFeatures: number = -1;
@@ -561,6 +568,7 @@ export class WebGPUBackend implements RenderBackend {
             groupBuffer: undefined,
             frameGroup: undefined,
             frameShadow: undefined,
+            castGroup: undefined,
             frameLight: undefined,
             matrixGroup: undefined,
             colorGroup: undefined,
@@ -937,11 +945,24 @@ export class WebGPUBackend implements RenderBackend {
             drawing = true;
             this.#shadowMatrices[v] = state.uniforms.push(shadow.matrices[v]);
             const count = shadow.select(v);
+            let shaped = false;
             for (let i = 0; i < count; ) {
+                const item = casters[i];
                 const end = queue.casterRunEnd(casters, i, count);
-                this.#recordRun(state, this.#shadowDraws, casters, i, end, undefined, undefined);
+                const variant =
+                    item.castFeatures === 0
+                        ? undefined
+                        : this.#prepareMaterial(state, item, item.castFeatures, item.castShader);
+                if (variant) shaped = true;
+                this.#recordRun(state, this.#shadowDraws, casters, i, end, variant, undefined);
                 i = end;
             }
+            if (!shaped) continue;
+            // Their shaders read the whole block of the pass, with the matrix of the light in place of the camera's
+            const block = this.#castBlock;
+            block.set(this.#passData);
+            block.set(shadow.matrices[v], PASS_VIEW_PROJ);
+            this.#castOffsets[v * 3] = state.uniforms.push(block);
         }
         this.#shadowStarts[shadow.viewCount] = this.#shadowDraws.count;
         return drawing;
@@ -956,13 +977,15 @@ export class WebGPUBackend implements RenderBackend {
                 continue;
             }
             const end = this.#queue.opaqueRunEnd(i);
-            const variant = this.#prepareMaterial(state, opaque[i]);
+            const item = opaque[i];
+            const variant = this.#prepareMaterial(state, item, item.features, item.shader);
             if (variant) this.#recordRun(state, this.#draws, opaque, i, end, variant, target);
             i = end;
         }
         this.#skyPlace = this.#draws.count;
         for (let i = 0; i < transparentCount; i++) {
-            const variant = this.#prepareMaterial(state, transparent[i]);
+            const item = transparent[i];
+            const variant = this.#prepareMaterial(state, item, item.features, item.shader);
             if (variant)
                 this.#recordRun(
                     state,
@@ -981,7 +1004,8 @@ export class WebGPUBackend implements RenderBackend {
      * Records the draws of `items[start..end)`, which share mesh and material: one, or two when some transforms
      * mirror. Runs shorter than `MIN_AUTO_INSTANCES` keep one draw per item, like `WebGL2Backend`.
      *
-     * @param variant Shader variant, `undefined` for the shadow map
+     * @param variant Shader variant; `undefined` for a caster that is drawn as its mesh is
+     * @param target What the pass draws into, `undefined` for a shadow map
      */
     #recordRun(
         state: DeviceState,
@@ -1090,8 +1114,10 @@ export class WebGPUBackend implements RenderBackend {
         command.instances = undefined;
         command.colors = undefined;
         command.skinned = skinned;
-        if (variant && target) {
-            command.pipeline = state.pipelines.pipeline(variant, flags, target);
+        if (variant) {
+            command.pipeline = target
+                ? state.pipelines.pipeline(variant, flags, target)
+                : state.pipelines.castPipeline(variant, flags);
             command.wireframe = (flags & STATE_WIREFRAME) !== 0;
             command.image = this.#lastImage;
             command.details = this.#lastDetails;
@@ -1099,6 +1125,7 @@ export class WebGPUBackend implements RenderBackend {
         } else {
             command.pipeline = state.pipelines.shadowPipeline(flags, skinned);
             command.wireframe = false;
+            command.image = undefined;
         }
         return command;
     }
@@ -1117,13 +1144,20 @@ export class WebGPUBackend implements RenderBackend {
      * Chooses the shader variant of `item` and writes its material block and hook parameters, unless the previous
      * draw already did (`#lastOffsets`, `#lastImage`).
      *
+     * @param features Bits of the surface or of the caster
+     * @param shader Its custom shader
      * @returns `undefined` when the item cannot be drawn
      */
-    #prepareMaterial(state: DeviceState, item: DrawItem): ShaderVariant | undefined {
-        const material = item.material;
-        let features = item.features;
+    #prepareMaterial(
+        state: DeviceState,
+        item: DrawItem,
+        features: number,
+        shader: BrioShader | undefined,
+    ): ShaderVariant | undefined {
+        const { material } = item;
         if (!state.shadowValid) features &= ~(FEATURE_SHADOW | FEATURE_SHADOW_ATLAS);
-        if (item.instances?.colors && !material.wireframe) features |= FEATURE_TINT;
+        if (item.instances?.colors && !material.wireframe && (features & FEATURE_CAST) === 0)
+            features |= FEATURE_TINT;
         if (
             this.#lastMaterial === material &&
             this.#lastFeatures === features &&
@@ -1138,7 +1172,7 @@ export class WebGPUBackend implements RenderBackend {
         this.#lastOpacity = item.opacity;
         this.#lastLightsLow = item.lightsLow;
         this.#lastLightsHigh = item.lightsHigh;
-        const variant = state.pipelines.variant(features, item.shader);
+        const variant = state.pipelines.variant(features, shader);
         this.#lastVariant = variant;
         if (!variant) return undefined;
 
@@ -1263,34 +1297,39 @@ export class WebGPUBackend implements RenderBackend {
         if (state.groupBuffer !== buffer) {
             state.groupBuffer = buffer;
             state.frameGroup = undefined;
-            const group = (size: number): GPUBindGroup =>
+            state.castGroup = undefined;
+            const uniformGroup = (size: number): GPUBindGroup =>
                 device.createBindGroup({
                     layout: pipelines.uniformLayout,
                     entries: [{ binding: 0, resource: { buffer, size } }],
                 });
-            state.matrixGroup = group(MATRIX_BYTES);
-            state.colorGroup = group(COLOR_BYTES);
+            state.matrixGroup = uniformGroup(MATRIX_BYTES);
+            state.colorGroup = uniformGroup(COLOR_BYTES);
         }
         const shadow = state.shadowValid && state.shadowView ? state.shadowView : state.noShadow;
         const light =
             (this.#environment && state.resources.environment(this.#environment)?.light) ??
             state.resources.white;
+        const group = (maps: GPUTextureView, image: GpuImage): GPUBindGroup =>
+            device.createBindGroup({
+                layout: pipelines.frameLayout,
+                entries: [
+                    { binding: 0, resource: { buffer, size: PASS_BLOCK_FLOATS * 4 } },
+                    { binding: 1, resource: { buffer, size: LIGHTS_FLOATS * 4 } },
+                    { binding: 2, resource: maps },
+                    { binding: 3, resource: state.compareSampler },
+                    { binding: 4, resource: { buffer, size: SHADOW_BLOCK_FLOATS * 4 } },
+                    { binding: 5, resource: image.view },
+                    { binding: 6, resource: image.sampler },
+                    { binding: 7, resource: { buffer: state.influences } },
+                ],
+            });
+        // The shadow pass cannot hold the maps that it draws into
+        state.castGroup ??= group(state.noShadow, state.resources.white);
         if (state.frameGroup && state.frameShadow === shadow && state.frameLight === light) return;
         state.frameShadow = shadow;
         state.frameLight = light;
-        state.frameGroup = device.createBindGroup({
-            layout: pipelines.frameLayout,
-            entries: [
-                { binding: 0, resource: { buffer, size: PASS_BLOCK_FLOATS * 4 } },
-                { binding: 1, resource: { buffer, size: LIGHTS_FLOATS * 4 } },
-                { binding: 2, resource: shadow },
-                { binding: 3, resource: state.compareSampler },
-                { binding: 4, resource: { buffer, size: SHADOW_BLOCK_FLOATS * 4 } },
-                { binding: 5, resource: light.view },
-                { binding: 6, resource: light.sampler },
-                { binding: 7, resource: { buffer: state.influences } },
-            ],
-        });
+        state.frameGroup = group(shadow, light);
     }
 
     #encodeShadowPass(state: DeviceState, encoder: GPUCommandEncoder): void {
@@ -1320,7 +1359,7 @@ export class WebGPUBackend implements RenderBackend {
                 pass.setPipeline(state.pipelines.clearDepthPipeline());
                 pass.draw(3);
             }
-            this.#encodeDraws(state, pass, this.#shadowDraws, false, starts[v], starts[v + 1]);
+            this.#encodeDraws(state, pass, this.#shadowDraws, v, starts[v], starts[v + 1]);
         }
         pass.end();
     }
@@ -1460,16 +1499,16 @@ export class WebGPUBackend implements RenderBackend {
         if ((count === 0 && !sky) || !state.frameGroup) return;
         pass.setBindGroup(0, state.frameGroup, this.#passOffsets, 0, 3);
         if (!sky) {
-            this.#encodeDraws(state, pass, this.#draws, true);
+            this.#encodeDraws(state, pass, this.#draws, -1);
             return;
         }
-        this.#encodeDraws(state, pass, this.#draws, true, 0, this.#skyPlace);
+        this.#encodeDraws(state, pass, this.#draws, -1, 0, this.#skyPlace);
         pass.setPipeline(state.pipelines.skyPipeline(target));
         pass.setBindGroup(1, this.#materialGroup(state, sky), this.#skyOffsets, 0, 3);
         pass.draw(3);
         this.#stats.drawCalls++;
         this.#stats.triangles++;
-        this.#encodeDraws(state, pass, this.#draws, true, this.#skyPlace, count);
+        this.#encodeDraws(state, pass, this.#draws, -1, this.#skyPlace, count);
     }
 
     /** A pass that draws a picture into the canvas, over what the frame has drawn so far. */
@@ -1489,12 +1528,16 @@ export class WebGPUBackend implements RenderBackend {
         };
     }
 
-    /** Encodes recorded draws, setting only what changed since the previous one. */
+    /**
+     * Encodes recorded draws, setting only what changed since the previous one.
+     *
+     * @param view Shadow map that the draws go into, whose matrix is bound; `-1` in the color pass
+     */
     #encodeDraws(
         state: DeviceState,
         pass: GPURenderPassEncoder,
         list: CommandList,
-        shaded: boolean,
+        view: number,
         from: number = 0,
         to: number = list.count,
     ): void {
@@ -1507,10 +1550,20 @@ export class WebGPUBackend implements RenderBackend {
         let details: GpuDetailImages | undefined;
         let material = -1;
         let bones = false;
+        let shaded = view < 0;
         for (let i = from; i < to; i++) {
             const command = list.commands[i];
             const mesh = command.geometry;
             if (!command.pipeline || !mesh) continue;
+            // In a shadow map, only casters with a shape of their own have a material: they have the groups of the color pass
+            if (view >= 0 && (command.image !== undefined) !== shaded) {
+                shaded = !shaded;
+                if (shaded) pass.setBindGroup(0, state.castGroup, this.#castOffsets, view * 3, 3);
+                else pass.setBindGroup(0, state.matrixGroup, this.#shadowMatrices, view, 1);
+                geometry = undefined;
+                image = undefined;
+                bones = false;
+            }
             if (command.pipeline !== pipeline) {
                 pipeline = command.pipeline;
                 pass.setPipeline(pipeline);

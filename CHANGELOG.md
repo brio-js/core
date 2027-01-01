@@ -24,7 +24,16 @@ While the major version is `0`, minor releases may include breaking changes.
   `uWind`. A material or an effect with a parameter of that name keeps its own.
 - Built-ins of shaders: `spriteToWorld()` and `worldToSprite()` in both hooks of the `"canvas"` domain, and `WORLD_MATRIX` in
   the vertex hook of the `"surface"` domain.
+- **Shadows of bent and cut-out surfaces** (R-07): an object that the `vertex()` hook of a `BrioShader` bends casts the shadow
+  of its bent shape, and a material with `alphaCutoff` casts the holes of its texture. Shadow maps with a bent object are drawn
+  every frame; `shadow: { autoUpdate: false }` holds them. WebGPU and WebGL2.
 - Example `2d-meadow`: a walk through grass and flowers that bend, with flowers that swing on after a touch.
+
+### Fixed
+
+- Objects of one material could be drawn together although only some of them receive shadows (`receiveShadow`), and then all
+  looked like the first. The order of the draws left out the features added in 0.8 to 0.10.
+- A `BrioShader` that fails to compile is reported once per version, and not once for each kind of mesh that uses it.
 
 ## [0.10.0] - 2027-01-01
 

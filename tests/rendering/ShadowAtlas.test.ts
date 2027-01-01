@@ -1,9 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrioMaterial } from "../../src/assets/BrioMaterial";
 import { BrioMesh } from "../../src/assets/BrioMesh";
+import { BrioShader } from "../../src/assets/BrioShader";
 import { Matrix4 } from "../../src/math/index";
 import { BrioLight } from "../../src/objects/BrioLight";
-import type { DrawItem, DrawQueue } from "../../src/rendering/gpu/DrawQueue";
+import { DrawQueue, type DrawItem } from "../../src/rendering/gpu/DrawQueue";
+import { SHADOW_CAST, SHADOW_RECEIVE } from "../../src/rendering/contracts/RenderBackend";
+import {
+    casterFeatures,
+    FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
+    FEATURE_ENVIRONMENT,
+    FEATURE_MAP,
+    FEATURE_SHADOW,
+    FEATURE_SHADOW_ATLAS,
+    FEATURE_SKINNED,
+} from "../../src/rendering/gpu/MaterialFeatures";
 import { MAX_SHADOW_ATLAS, ShadowAtlas } from "../../src/rendering/gpu/ShadowAtlas";
 import {
     buildLightingEnvironment,
@@ -15,6 +27,7 @@ import { fake } from "../helpers/fake";
 
 const MESH = BrioMesh.createBox("crate");
 const MATERIAL = new BrioMaterial("mat");
+const BEND = "void vertex(inout vec3 position, inout vec3 normal) { position.x += TIME; }";
 
 function caster(x: number, y: number, z: number, radius = 1): DrawItem {
     const world = new Float32Array(Matrix4.create());
@@ -31,6 +44,8 @@ function caster(x: number, y: number, z: number, radius = 1): DrawItem {
         sphere: new Float64Array([x, y, z, radius]),
         poseId: 0,
         poseVersion: 0,
+        castFeatures: 0,
+        castShader: undefined,
     });
 }
 
@@ -38,6 +53,8 @@ function queueOf(items: DrawItem[]): DrawQueue {
     return fake<DrawQueue>({
         list: fake({ opaque: items, opaqueCount: items.length }),
         meshId: () => 1,
+        materialId: () => 1,
+        textureId: () => 1,
     });
 }
 
@@ -154,6 +171,24 @@ describe("ShadowAtlas", () => {
         expect(pass(atlas, [below, caster(40, 0, 0)])).toEqual([]);
         atlas.invalidate();
         expect(pass(atlas, [below])).toHaveLength(6);
+    });
+
+    it("draws again for a shader that bends a caster, and for another cutoff", () => {
+        const atlas = atlasOf(sun());
+        const item = caster(0, 0, 0);
+        const stale = (): boolean => {
+            atlas.collect(queueOf([item]));
+            atlas.fit(viewProjection(), 0, false);
+            atlas.plan();
+            return atlas.stale[0] === 1;
+        };
+        item.castFeatures = FEATURE_CAST | FEATURE_ALPHA_TEST | FEATURE_MAP;
+        item.material = new BrioMaterial("mat_cut", { alphaCutoff: 0.5 });
+        expect([stale(), stale()]).toEqual([true, false]);
+        item.material.alphaCutoff = 0.25;
+        expect([stale(), stale()]).toEqual([true, false]);
+        item.castShader = new BrioShader("shd", { vertex: BEND });
+        expect([stale(), stale()]).toEqual([true, true]);
     });
 
     it("keeps the tiles of a light without automatic updates until it asks", () => {
@@ -273,5 +308,87 @@ describe("lights with shadows", () => {
         );
         expect(environment.punctualShadows[1]).toBe(8);
         expect(environment.punctualShadows[PUNCTUAL_SHADOW_FLOATS + 1]).toBe(25);
+    });
+});
+
+describe("casters of a DrawQueue", () => {
+    const IDENTITY = Matrix4.create();
+
+    /** A queue of a backend with GLSL, whose materials all have a texture that is loaded. */
+    function queueWith(...draws: { material: BrioMaterial; only?: boolean; flags?: number }[]) {
+        const queue = new DrawQueue({
+            mapFeatures: () => FEATURE_MAP,
+            shaderOf: ({ shader }) => (typeof shader === "object" ? shader : undefined),
+            vertexHook: (shader) => shader.vertex,
+            onSkinsFull: () => {},
+        });
+        queue.litFeatures = FEATURE_ENVIRONMENT;
+        const shadows = FEATURE_SHADOW | FEATURE_SHADOW_ATLAS;
+        for (const { material, only, flags = SHADOW_CAST | SHADOW_RECEIVE } of draws) {
+            if (only) queue.addCaster(MESH, material, IDENTITY);
+            else
+                queue.add(
+                    MESH,
+                    material,
+                    IDENTITY,
+                    1,
+                    flags,
+                    new Float32Array(IDENTITY),
+                    0,
+                    shadows,
+                );
+        }
+        queue.list.sort();
+        return queue;
+    }
+    const features = (queue: DrawQueue): number[] =>
+        queue.list.opaque.slice(0, queue.list.opaqueCount).map((item) => item.castFeatures);
+
+    it("have a program of their own when a shader bends them or their texture cuts them out", () => {
+        const bent = new BrioMaterial("bent", { shader: new BrioShader("shd", { vertex: BEND }) });
+        const cut = new BrioMaterial("cut", { alphaCutoff: 0.5 });
+        const colored = new BrioMaterial("colored", {
+            shader: new BrioShader("shd", { fragment: "void surface(inout BrioSurface s) {}" }),
+        });
+        const clipped = new BrioMaterial("clipped", {
+            shader: new BrioShader("shd", { vertex: "void clip(inout vec4 position) {}" }),
+        });
+        for (const only of [false, true]) {
+            expect(features(queueWith({ material: MATERIAL, only }))).toEqual([0]);
+            expect(features(queueWith({ material: colored, only }))).toEqual([0]);
+            expect(features(queueWith({ material: clipped, only }))).toEqual([0]);
+            expect(features(queueWith({ material: bent, only }))).toEqual([FEATURE_CAST]);
+            expect(features(queueWith({ material: cut, only }))).toEqual([
+                FEATURE_CAST | FEATURE_ALPHA_TEST | FEATURE_MAP,
+            ]);
+        }
+        expect(casterFeatures(FEATURE_SKINNED | FEATURE_MAP, true)).toBe(
+            FEATURE_CAST | FEATURE_SKINNED,
+        );
+        expect(casterFeatures(FEATURE_ALPHA_TEST, false)).toBe(0);
+    });
+
+    it("merge across materials only while their meshes are their shapes", () => {
+        const plain = [new BrioMaterial("a"), new BrioMaterial("b")];
+        const cut = ["a", "b"].map((name) => new BrioMaterial(name, { alphaCutoff: 0.5 }));
+        const runs = (materials: BrioMaterial[]): number => {
+            const queue = queueWith(...materials.map((material) => ({ material })));
+            return queue.casterRunEnd(queue.list.opaque, 0, queue.list.opaqueCount);
+        };
+        expect(runs(plain)).toBe(2);
+        expect(runs(cut)).toBe(1);
+        expect(runs([cut[0], cut[0]])).toBe(2);
+    });
+
+    it("do not merge with an object of the same material that receives no shadow", () => {
+        const queue = queueWith(
+            { material: MATERIAL },
+            { material: MATERIAL, flags: SHADOW_CAST },
+            { material: MATERIAL },
+        );
+        // The two that receive shadows are next to each other, whatever the order of the draws
+        const first = queue.list.opaque[0].features & FEATURE_SHADOW ? 2 : 1;
+        expect(queue.opaqueRunEnd(0)).toBe(first);
+        expect(queue.opaqueRunEnd(first)).toBe(3);
     });
 });

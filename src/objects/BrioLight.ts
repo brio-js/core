@@ -53,7 +53,8 @@ export interface BrioShadowOptions {
     range?: number;
     /**
      * Whether the shadow follows what moves (defaults to `true`). Maps in which nothing changed are not drawn again either
-     * way; with `false`, a map that was drawn stays as it is until `light.updateShadow()`.
+     * way, except those with an object that a `BrioShader` bends, which are drawn every frame; with `false`, a map that was
+     * drawn stays as it is until `light.updateShadow()`.
      */
     autoUpdate?: boolean;
 }

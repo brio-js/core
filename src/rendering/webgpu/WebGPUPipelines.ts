@@ -3,6 +3,8 @@ import { BrioConsole } from "../../debugging/BrioConsole";
 import { type CompilerWatch, compilerErrors, createModule, describeErrors } from "./CompilerWatch";
 import { SKINNED_INSTANCE_FLOATS } from "../gpu/InstancePacking";
 import {
+    FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
     FEATURE_DETAIL_MAPS,
     FEATURE_KEY_SPAN,
     FEATURE_SKINNED,
@@ -123,10 +125,37 @@ function skinnedInstances(layout: GPUVertexBufferLayout): GPUVertexBufferLayout 
         ],
     };
 }
+
+/** Vertex buffers of the variant with feature bits `features`. */
+function buffersOf(features: number): (GPUVertexBufferLayout | null)[] {
+    const skinned = (features & FEATURE_SKINNED) !== 0;
+    const buffers: (GPUVertexBufferLayout | null)[] = [
+        ...VERTEX_LAYOUT,
+        skinned ? skinnedInstances(INSTANCE_LAYOUT) : INSTANCE_LAYOUT,
+    ];
+    if (features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
+    else if (skinned) buffers.push(null);
+    if (skinned) buffers.push(...SKIN_LAYOUTS);
+    if (features & FEATURE_VERTEX_COLORS) {
+        while (buffers.length < COLOR_SLOT) buffers.push(null);
+        buffers.push(COLOR_LAYOUT);
+    }
+    return buffers;
+}
+
 /** Premultiplied "over" blending. @internal */
 export const PREMULTIPLIED_BLEND: GPUBlendState = {
     color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
     alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+};
+
+/** Depth of the shadow pass. */
+const SHADOW_DEPTH: GPUDepthStencilState = {
+    format: SHADOW_FORMAT,
+    depthCompare: "less-equal",
+    depthWriteEnabled: true,
+    depthBias: SHADOW_BIAS,
+    depthBiasSlopeScale: SHADOW_SLOPE_BIAS,
 };
 
 /** Detail maps of a material. @internal */
@@ -172,6 +201,8 @@ export class WebGPUPipelines {
     /** Variants of the last source of each shader that compiled, by key, while a newer one is not known to be good. */
     readonly #lastVariants = new Map<number, ShaderVariant>();
     readonly #shaderVersions = new Map<number, number>();
+    /** Version of each custom shader, by its id, whose failure was reported. */
+    readonly #reportedFailures = new Map<number, number>();
     readonly #shadowPipelines: (GPURenderPipeline | undefined)[] = [];
     #clearDepth: GPURenderPipeline | undefined;
     readonly #fillPipelines: (GPURenderPipeline | undefined)[] = [];
@@ -250,7 +281,8 @@ export class WebGPUPipelines {
      *
      * @param features `FEATURE_*` bits
      * @param shader Custom shader with a WGSL variant
-     * @returns `undefined` when even the error material failed: the draw is skipped
+     * @returns `undefined` when even the error material failed: the draw is skipped. In a shadow map, where that material
+     *     would only hide light, `undefined` when the built-in shader failed: the mesh casts as it is
      */
     public variant(features: number, shader: BrioShader | undefined): ShaderVariant | undefined {
         if (shader && this.#shaderVersions.get(shader.id) !== shader.version) {
@@ -270,6 +302,7 @@ export class WebGPUPipelines {
         }
         if (!variant.failed) return variant;
         if (shader) return this.#lastVariants.get(key) ?? this.variant(features, undefined);
+        if ((features & FEATURE_CAST) !== 0) return undefined;
         const error = (this.#errorVariant ??= this.#createErrorVariant());
         return error.failed ? undefined : error;
     }
@@ -283,7 +316,8 @@ export class WebGPUPipelines {
         try {
             sources = buildWgslSources(features, hooks);
             vertexParameters = parameterLayout(hooks?.vertex);
-            fragmentParameters = parameterLayout(hooks?.fragment);
+            if ((features & FEATURE_CAST) === 0)
+                fragmentParameters = parameterLayout(hooks?.fragment);
         } catch (err) {
             failed = true;
             sources = undefined;
@@ -341,24 +375,10 @@ export class WebGPUPipelines {
     }
 
     #createPipeline(variant: ShaderVariant, state: number, target: PassTarget): GPURenderPipeline {
-        const device = this.#device;
         const transparent = (state & STATE_TRANSPARENT) !== 0;
-        const skinned = (variant.features & FEATURE_SKINNED) !== 0;
-        const buffers: (GPUVertexBufferLayout | null)[] = [
-            ...VERTEX_LAYOUT,
-            skinned ? skinnedInstances(INSTANCE_LAYOUT) : INSTANCE_LAYOUT,
-        ];
-        if (variant.features & FEATURE_TINT) buffers.push(TINT_LAYOUT);
-        else if (skinned) buffers.push(null);
-        if (skinned) buffers.push(...SKIN_LAYOUTS);
-        if (variant.features & FEATURE_VERTEX_COLORS) {
-            while (buffers.length < COLOR_SLOT) buffers.push(null);
-            buffers.push(COLOR_LAYOUT);
-        }
-        device.pushErrorScope("validation");
-        const pipeline = device.createRenderPipeline({
+        const pipeline = this.#follow(variant, {
             layout: this.#layoutOf(variant.features),
-            vertex: { module: variant.vertex, buffers },
+            vertex: { module: variant.vertex, buffers: buffersOf(variant.features) },
             fragment: {
                 module: variant.fragment,
                 targets: [
@@ -378,12 +398,43 @@ export class WebGPUPipelines {
                 : undefined,
             multisample: { count: target.samples },
         });
+        variant.pipelines[target.id * STATE_SPAN + state] = pipeline;
+        return pipeline;
+    }
+
+    /**
+     * The pipeline of `variant`, which has `FEATURE_CAST`, for the shadow pass.
+     *
+     * @param state `STATE_MIRRORED` and `STATE_CULL` bits
+     */
+    public castPipeline(variant: ShaderVariant, state: number): GPURenderPipeline {
+        const made = variant.pipelines[state];
+        if (made) return made;
+        const { features } = variant;
+        const pipeline = this.#follow(variant, {
+            layout: this.#layoutOf(features),
+            vertex: { module: variant.vertex, buffers: buffersOf(features) },
+            fragment:
+                features & FEATURE_ALPHA_TEST
+                    ? { module: variant.fragment, targets: [] }
+                    : undefined,
+            primitive: primitiveOf(state),
+            depthStencil: SHADOW_DEPTH,
+        });
+        variant.pipelines[state] = pipeline;
+        return pipeline;
+    }
+
+    /** Creates a pipeline of `variant`, and hears from the compiler about it. */
+    #follow(variant: ShaderVariant, descriptor: GPURenderPipelineDescriptor): GPURenderPipeline {
+        const device = this.#device;
+        device.pushErrorScope("validation");
+        const pipeline = device.createRenderPipeline(descriptor);
         this.#compiler.follow(
             device.popErrorScope(),
             (error) => this.#fail(variant, error),
             () => this.#accept(variant),
         );
-        variant.pipelines[target.id * STATE_SPAN + state] = pipeline;
         this.#count++;
         return pipeline;
     }
@@ -401,7 +452,8 @@ export class WebGPUPipelines {
         if (variant.compiled || variant.failed) return;
         variant.compiled = true;
         const { shader, version } = variant;
-        if (!shader) return;
+        // A shadow alone does not say that the surface compiles
+        if (!shader || (variant.features & FEATURE_CAST) !== 0) return;
         if (shader.version === version) {
             for (const key of this.#lastVariants.keys()) {
                 if (Math.floor(key / FEATURE_KEY_SPAN) === shader.id)
@@ -438,7 +490,12 @@ export class WebGPUPipelines {
         version: number,
         errors: readonly BrioShaderError[],
     ): void {
-        shader?.reportCompile({ backend: "webgpu", version, ok: false, errors });
+        if (shader) {
+            // The module of its shadow fails with that of its surface: one report is enough
+            if (this.#reportedFailures.get(shader.id) === version) return;
+            this.#reportedFailures.set(shader.id, version);
+            shader.reportCompile({ backend: "webgpu", version, ok: false, errors });
+        }
         BrioConsole.report(
             "error",
             shader
@@ -490,13 +547,7 @@ export class WebGPUPipelines {
                         : [VERTEX_LAYOUT[0], null, null, instances],
                 },
                 primitive: primitiveOf(state),
-                depthStencil: {
-                    format: SHADOW_FORMAT,
-                    depthCompare: "less-equal",
-                    depthWriteEnabled: true,
-                    depthBias: SHADOW_BIAS,
-                    depthBiasSlopeScale: SHADOW_SLOPE_BIAS,
-                },
+                depthStencil: SHADOW_DEPTH,
             });
             this.#shadowPipelines[key] = pipeline;
             this.#count++;

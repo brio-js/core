@@ -345,7 +345,7 @@ should, L. Depends on WP-17, WP-18. Stones: `rendering`, `assets`.
 
 Accept: PBR metal sphere reflects the environment in a golden test. PMREM generation runs during loading, not in the frame.
 
-#### WP-20 Shadows `[~]` (see R-07 of the lifecycle plan)
+#### WP-20 Shadows `[x]` (without PCSS, which is optional; see R-07 of the lifecycle plan)
 
 must, L. Depends on WP-11, WP-12, WP-16. Stones: `rendering`, `cameras`, `objects`.
 

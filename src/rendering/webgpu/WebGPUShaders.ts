@@ -6,6 +6,7 @@ import { CANVAS_INFLUENCES, SURFACE_INFLUENCES } from "../gpu/Influences";
 import { insertHook, preprocessWgsl } from "../gpu/WgslSource";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
     FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_LIT,
@@ -296,15 +297,45 @@ ${VARYINGS_MARKER}
     out.light = light.light;
     out.shadowedLight = light.shadowed;
 #endif
+    // In the shadow pass this is the matrix of the light, and clip() works in the space of the camera
     var clipPosition = frame.viewProj * world;
 #ifdef CALL_CLIP
+#ifndef SHADOW_PASS
     clip(&clipPosition);
+#endif
 #endif
 ${VARYINGS_OUT_MARKER}
     out.clip = clipPosition;
     return out;
 }
 #endif`;
+
+/** Fragment stage of a caster with a shape of its own (`FEATURE_CAST`): only what is cut out of it matters. */
+const CAST_FRAGMENT = `${MATERIAL}
+#ifdef USE_MAP
+@group(1) @binding(1) var map: texture_2d<f32>;
+@group(1) @binding(2) var mapSampler: sampler;
+#endif
+struct CastVaryings {
+    @location(2) uv: vec2f,
+#ifdef USE_VERTEX_COLORS
+    @location(6) color: vec4f,
+#endif
+};
+@fragment fn fs(in: CastVaryings) {
+    var alpha = material.color.a;
+#ifdef USE_MAP
+#ifdef PREMULTIPLIED_MAP
+    alpha *= textureSample(map, mapSampler, vec2f(in.uv.x, 1.0 - in.uv.y)).a;
+#else
+    alpha *= textureSample(map, mapSampler, in.uv).a;
+#endif
+#endif
+#ifdef USE_VERTEX_COLORS
+    alpha *= in.color.a;
+#endif
+    if (alpha < material.emissive.w) { discard; }
+}`;
 
 const FRAGMENT = `${PASS}
 ${MATERIAL}
@@ -1134,9 +1165,18 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
         // With neither of them, the compiler says what is missing
         if (!clips || definesFunction(hooks.vertex, "vertex")) defines.add("CALL_VERTEX");
     }
-    if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
+    const cast = (features & FEATURE_CAST) !== 0;
+    if (cast) defines.add("SHADOW_PASS");
+    const surface = cast ? undefined : hooks?.fragment;
+    if (surface) defines.add("USE_SURFACE_HOOK");
     const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, hooks?.vertex, "VERTEX", defines);
-    const fragment = stage(FRAGMENT, SURFACE_HOOK_MARKER, hooks?.fragment, "FRAGMENT", defines);
+    const fragment = stage(
+        cast ? CAST_FRAGMENT : FRAGMENT,
+        SURFACE_HOOK_MARKER,
+        surface,
+        "FRAGMENT",
+        defines,
+    );
     return {
         vertex: vertex.code,
         fragment: fragment.code,

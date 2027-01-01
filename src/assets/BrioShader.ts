@@ -166,7 +166,12 @@ let nextShaderId = 1;
  * `brio_` are reserved, and the GLSL program has uniforms of the engine (`uColor` and others) whose names give a
  * "redefinition" error. A shader that fails to compile is logged once, with the lines of the hook, and reported to
  * `onCompile()`; its materials keep the last source that compiled, or the built-in shader if there is none. The Canvas2D
- * fallback draws the plain material, and the shadow pass ignores the vertex hooks.
+ * fallback draws the plain material.
+ *
+ * What `vertex()` bends also casts a bent shadow. Nothing tells the engine when such a shape changes, since `TIME` or a shared
+ * parameter may move it, so the shadow maps with one of these objects are drawn every frame; `shadow: { autoUpdate: false }` on
+ * the light stops that. Shadows follow `vertex()` only: not `clip()`, which works in the view of the camera, nor an opacity
+ * that `surface()` changes.
  *
  * GLSL (WebGL2) and WGSL (WebGPU) are separate languages, kept as separate variants of one shader: the engine never
  * translates one into the other. Give both (`glsl` and `wgsl`) to run on either backend. Under `renderBackend: "auto"`,

@@ -62,6 +62,7 @@ import {
 } from "./gpu/InstancePacking";
 import {
     FEATURE_ALPHA_TEST,
+    FEATURE_CAST,
     FEATURE_DETAIL_MAPS,
     FEATURE_FLAT,
     FEATURE_KEY_SPAN,
@@ -228,8 +229,9 @@ export function buildShaderSources(
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
     let vertex = VERTEX_SHADER;
-    let fragment = FRAGMENT_SHADER;
+    let fragment = features & FEATURE_CAST ? CAST_FRAGMENT_SHADER : FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
+    if (features & FEATURE_CAST) vertexDefines.push("#define SHADOW_PASS");
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
     if (features & FEATURE_VERTEX_LIGHT) {
         vertexDefines.push("#define VERTEX_LIGHT");
@@ -261,7 +263,7 @@ export function buildShaderSources(
             glslHook(hooks.vertex, SURFACE_INFLUENCES),
         );
     }
-    if (hooks?.fragment) {
+    if (hooks?.fragment && !(features & FEATURE_CAST)) {
         defines.push("#define USE_SURFACE_HOOK");
         // Source string 1 holds the hook, so driver errors report lines of the user's code
         fragment = fragment.replace(SURFACE_HOOK_MARKER, () =>
@@ -461,6 +463,9 @@ uniform mat3 uNormalMatrix;
 layout(location = ${ATTR_COLOR}) in vec4 aColor;
 out vec4 vColor;
 #endif
+#ifdef SHADOW_PASS
+uniform mat4 uLightViewProj;
+#endif
 out vec3 vNormal;
 out vec3 vWorldPosition;
 out vec2 vUv;
@@ -575,13 +580,45 @@ void main() {
 #ifdef VERTEX_LIGHT
     lightVertex(normalize(vNormal));
 #endif
+#ifdef SHADOW_PASS
+    // clip() works in the space of the camera
+    gl_Position = uLightViewProj * worldPosition;
+#else
     vec4 clipPosition = uViewProj * worldPosition;
 #ifdef CALL_CLIP
     clip(clipPosition);
 #endif
     gl_Position = clipPosition;
+#endif
 }
 #endif`;
+
+/** Fragment stage of a caster with a shape of its own (`FEATURE_CAST`): only what is cut out of it matters. */
+const CAST_FRAGMENT_SHADER = `
+precision mediump float;
+#ifdef USE_ALPHA_TEST
+in vec2 vUv;
+uniform vec4 uColor;
+uniform float uAlphaCutoff;
+#ifdef USE_MAP
+uniform sampler2D uMap;
+#endif
+#ifdef USE_VERTEX_COLORS
+in vec4 vColor;
+#endif
+#endif
+void main() {
+#ifdef USE_ALPHA_TEST
+    float alpha = uColor.a;
+#ifdef USE_MAP
+    alpha *= texture(uMap, vUv).a;
+#endif
+#ifdef USE_VERTEX_COLORS
+    alpha *= vColor.a;
+#endif
+    if (alpha < uAlphaCutoff) discard;
+#endif
+}`;
 
 const FRAGMENT_SHADER = `
 precision highp float;
@@ -1078,6 +1115,8 @@ interface ProgramInfo {
     uDetail: WebGLUniformLocation | null;
     uLightSet: WebGLUniformLocation | null;
     uShadowMap: WebGLUniformLocation | null;
+    /** Matrix of the shadow map, of the programs with `FEATURE_CAST`. */
+    uLightViewProj: WebGLUniformLocation | null;
     uShadowMatrix: WebGLUniformLocation | null;
     uShadowParams: WebGLUniformLocation | null;
     uShadowStrength: WebGLUniformLocation | null;
@@ -1357,6 +1396,7 @@ export class WebGL2Backend implements RenderBackend {
             const shader = loadedShaderOf(material, "surface");
             return shader && (shader.fragment || shader.vertex) ? shader : undefined;
         },
+        vertexHook: (shader) => shader.vertex,
         onSkinsFull: (joints) =>
             BrioConsole.report(
                 "warn",
@@ -1416,6 +1456,8 @@ export class WebGL2Backend implements RenderBackend {
     readonly #shaderVersions = new Map<number, number>();
     /** Programs that failed to compile or link: logged once, then their draws are skipped (D-07). */
     readonly #failedPrograms = new Set<number>();
+    /** Version of each custom shader, by its id, whose failure was reported. */
+    readonly #reportedFailures = new Map<number, number>();
     /**
      * Programs of the last source of each custom shader that compiled, by program key, while a newer source is not known to
      * be good.
@@ -2738,6 +2780,7 @@ export class WebGL2Backend implements RenderBackend {
         this.#passUbo = null;
         this.#passDirty = true;
         this.#failedPrograms.clear();
+        this.#reportedFailures.clear();
         this.#shaderVersions.clear();
         this.#shadowUbo = null;
         this.#shadowTexture = null;
@@ -3647,6 +3690,10 @@ export class WebGL2Backend implements RenderBackend {
             program = this.#linkProgram(gl, features, shader);
         } catch (err) {
             this.#failedPrograms.add(key);
+            // The program of its shadow fails with that of its surface: one report is enough
+            if (shader && this.#reportedFailures.get(shader.id) === shader.version)
+                return this.#substituteFor(gl, key, features, shader);
+            if (shader) this.#reportedFailures.set(shader.id, shader.version);
             BrioConsole.report(
                 "error",
                 shader
@@ -3662,7 +3709,8 @@ export class WebGL2Backend implements RenderBackend {
             });
             return this.#substituteFor(gl, key, features, shader);
         }
-        if (shader) {
+        // A shadow alone does not say that the surface compiles
+        if (shader && (features & FEATURE_CAST) === 0) {
             this.#dropLastPrograms(gl, shader);
             shader.reportCompile({
                 backend: "webgl2",
@@ -3725,6 +3773,7 @@ export class WebGL2Backend implements RenderBackend {
             uDetail: gl.getUniformLocation(program, "uDetail"),
             uLightSet: gl.getUniformLocation(program, "uLightSet"),
             uShadowMap: gl.getUniformLocation(program, "uShadowMap"),
+            uLightViewProj: gl.getUniformLocation(program, "uLightViewProj"),
             uShadowMatrix: gl.getUniformLocation(program, "uShadowMatrix"),
             uShadowParams: gl.getUniformLocation(program, "uShadowParams"),
             uShadowStrength: gl.getUniformLocation(program, "uShadowStrength"),
@@ -3788,6 +3837,8 @@ export class WebGL2Backend implements RenderBackend {
         features: number,
         shader: BrioShader | undefined,
     ): ProgramInfo | undefined {
+        // In a shadow map the error material would only hide light: the mesh casts as it is
+        if (!shader && (features & FEATURE_CAST) !== 0) return undefined;
         if (!shader) return this.#errorProgramFor(gl);
         return this.#lastPrograms.get(key) ?? this.#programFor(gl, features);
     }
@@ -3897,13 +3948,17 @@ export class WebGL2Backend implements RenderBackend {
         for (let i = 0; i < count; ) {
             const item = casters[i];
             const doubleSided = item.material.doubleSided;
+            const end = this.#queue.casterRunEnd(casters, i, count);
+            if (item.castFeatures !== 0 && this.#castShape(gl, casters, i, end)) {
+                i = end;
+                continue;
+            }
             if (item.instances) {
                 this.#setCull(!doubleSided);
                 this.#castInstanceSet(gl, item, item.instances, depth);
-                i++;
+                i = end;
                 continue;
             }
-            const end = this.#queue.casterRunEnd(casters, i, count);
             const geometry = this.#geometryFor(gl, item.mesh);
             this.#setCull(!doubleSided);
             const skinned = item.skinBase >= 0 ? DEPTH_SKINNED : 0;
@@ -3933,6 +3988,95 @@ export class WebGL2Backend implements RenderBackend {
             }
             i = end;
         }
+    }
+
+    /**
+     * Casts `casters[start..end)`, which share mesh and material, with the program of their shape: bent by a custom shader,
+     * cut out by their texture, or both.
+     *
+     * @returns Whether there is such a program; without it they cast as their mesh is
+     */
+    #castShape(
+        gl: WebGL2RenderingContext,
+        casters: readonly DrawItem[],
+        start: number,
+        end: number,
+    ): boolean {
+        const item = casters[start];
+        const geometry = this.#geometryFor(gl, item.mesh);
+        const { instances } = item;
+        if (instances) {
+            if (!this.#prepareCast(gl, item, FEATURE_INSTANCED)) return false;
+            this.#drawSetRanges(gl, item, instances);
+            return true;
+        }
+        if (end - start >= MIN_AUTO_INSTANCES && this.#prepareCast(gl, item, FEATURE_INSTANCED)) {
+            this.#bindVao(gl, this.#instanceVaoFor(gl, geometry));
+            this.#drawInstances(gl, casters, start, end, geometry);
+            return true;
+        }
+        const info = this.#prepareCast(gl, item, 0);
+        if (!info) return false;
+        this.#bindVao(gl, geometry.vao);
+        for (let i = start; i < end; i++) {
+            const { world, skinBase } = casters[i];
+            this.#setFrontFaceCW(computeNormalMatrix(this.#normalMatrix, world));
+            gl.uniformMatrix4fv(info.uWorld, false, world);
+            if (info.uNormalMatrix)
+                gl.uniformMatrix3fv(info.uNormalMatrix, false, this.#normalMatrix);
+            if (skinBase >= 0) this.#setSkinBase(gl, skinBase);
+            gl.drawElements(gl.TRIANGLES, geometry.indexCount, geometry.indexType, 0);
+            this.#drawCalls++;
+            this.#trianglesRendered += item.mesh.triangleCount;
+        }
+        return true;
+    }
+
+    /**
+     * Binds the program of a caster with a shape of its own, with the matrix of the shadow map and what bends and cuts it.
+     *
+     * @returns The bound program, `undefined` when it failed
+     */
+    #prepareCast(
+        gl: WebGL2RenderingContext,
+        item: DrawItem,
+        extraFeatures: number,
+    ): ProgramInfo | undefined {
+        const { material, castFeatures } = item;
+        const info = this.#programFor(gl, castFeatures | extraFeatures, item.castShader);
+        if (!info) return undefined;
+        if (this.#currentProgram !== info.program) {
+            gl.useProgram(info.program);
+            this.#currentProgram = info.program;
+        }
+        if (info.shadowVersion !== this.#shadowVersion) {
+            const matrix = this.#shadow.matrices[this.#shadowView];
+            gl.uniformMatrix4fv(info.uLightViewProj, false, matrix);
+            info.shadowVersion = this.#shadowVersion;
+        }
+        if ((castFeatures & FEATURE_ALPHA_TEST) !== 0) {
+            if (info.colorSource !== material.color || info.materialOpacity !== material.opacity)
+                this.#uploadColor(gl, info, material, 1);
+            if (info.alphaCutoff !== material.alphaCutoff) {
+                gl.uniform1f(info.uAlphaCutoff, material.alphaCutoff);
+                info.alphaCutoff = material.alphaCutoff;
+            }
+            const map = (castFeatures & FEATURE_MAP) !== 0 && material.texture;
+            const handle = map ? this.#textureFor(map) : undefined;
+            if (handle) this.#bindTexture(gl, 0, handle);
+        }
+        if (info.custom) {
+            uploadShaderParameters(
+                gl,
+                info.program,
+                info.parameters,
+                material.parameters,
+                this.#globals.values,
+                this.#linearColor,
+            );
+        }
+        this.#setCull(!material.doubleSided);
+        return info;
     }
 
     /**

@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { countShadowDraws, SHADOW_DRAWS } from "./shadowMaps";
+import { countShadowDraws, countShapedDraws, SHADOW_DRAWS, SHAPED_DRAWS } from "./shadowMaps";
 import type { ParityPage } from "./webgpu/page";
 
 // Directional shadows in a real WebGL2 context: a caster outside the camera frustum still darkens the visible floor.
@@ -76,7 +76,13 @@ test("a caster outside the view still shadows the visible floor", async ({ page 
 });
 
 // `webgpu/parity.spec.ts` compares these pictures with WebGPU
-for (const name of ["shadow-spot", "shadow-point", "shadow-mixed"]) {
+for (const name of [
+    "shadow-spot",
+    "shadow-point",
+    "shadow-mixed",
+    "shadow-shapes",
+    "shadow-shapes-skinned",
+]) {
     test(`${name} matches its golden frame`, async ({ page }) => {
         await page.goto("/e2e/pages/blank.html");
         await page.evaluate(async (scene) => {
@@ -91,4 +97,14 @@ test("a scene at rest draws no shadow after its first frame, and a moving object
     page,
 }) => {
     expect(await countShadowDraws(page, "webgl2")).toEqual(SHADOW_DRAWS);
+});
+
+test("the map of a caster is drawn again when its shape may have changed", async ({
+    page,
+    pageErrors,
+}) => {
+    expect(await countShapedDraws(page, "webgl2")).toEqual(SHAPED_DRAWS);
+    expect(pageErrors).toHaveLength(1);
+    expect(pageErrors[0]).toContain("BrioShader 'broken' failed to compile");
+    pageErrors.length = 0;
 });

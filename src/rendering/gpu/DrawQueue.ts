@@ -1,10 +1,13 @@
 import { BrioMaterial } from "../../assets/BrioMaterial";
 import { BrioMesh } from "../../assets/BrioMesh";
 import type { BrioShader } from "../../assets/BrioShader";
+import type { BrioTexture } from "../../assets/BrioTexture";
+import { definesFunction } from "../../assets/ShaderIncludes";
 import type { Mat4 } from "../../math/index";
 import { SHADOW_CAST, SHADOW_RECEIVE } from "../contracts/RenderBackend";
 import { MAX_INSTANCES_PER_DRAW } from "./InstancePacking";
 import {
+    casterFeatures,
     FEATURE_LIT,
     FEATURE_PARTICLES,
     FEATURE_SKINNED,
@@ -41,6 +44,10 @@ export interface DrawItem extends RenderItem {
     /** Joint matrices or instances of the item, as the number of their object and its version (`0` without any). */
     poseId: number;
     poseVersion: number;
+    /** `casterFeatures()` of an item that casts, `0` for one whose mesh is its shape. */
+    castFeatures: number;
+    /** Custom shader that bends the item in the shadow maps; they are drawn again on each frame, for it may use the time. */
+    castShader: BrioShader | undefined;
 }
 
 /** What a queue asks its backend while it reads a submission. @internal */
@@ -49,6 +56,8 @@ export interface DrawQueueSource {
     mapFeatures(material: BrioMaterial): number;
     /** The custom shader of the material that this backend can run, if any. */
     shaderOf(material: BrioMaterial): BrioShader | undefined;
+    /** The vertex hook of `shader`, one that `shaderOf()` gave, in the language of the backend. */
+    vertexHook(shader: BrioShader): string | undefined;
     /** Called once when a pass has more joints than the device can hold: the skins that do not fit draw unbent. */
     onSkinsFull(joints: number): void;
 }
@@ -87,6 +96,8 @@ function createDrawItem(): DrawItem {
         worldBits: new Int32Array(world.buffer),
         poseId: 0,
         poseVersion: 0,
+        castFeatures: 0,
+        castShader: undefined,
     };
 }
 
@@ -112,6 +123,11 @@ export class DrawQueue {
     /** Mesh ids for the render list's mesh grouping (`RenderItem.meshKey`). */
     readonly #meshIds = new WeakMap<BrioMesh, number>();
     #nextMeshId: number = 1;
+    /** Which shaders have a `vertex()` hook, read from their source once per version. */
+    readonly #bending = new WeakMap<BrioShader, { version: number; bends: boolean }>();
+    /** Numbers of the textures, for the shadows of cut-out surfaces. */
+    readonly #textureIds = new WeakMap<BrioTexture, number>();
+    #nextTextureId: number = 1;
     /** Numbers of the instance sets, for `DrawItem.poseId`. */
     readonly #setIds = new WeakMap<SubmittedInstances, number>();
     #nextSetId: number = 1;
@@ -222,6 +238,9 @@ export class DrawQueue {
             if (instances.particles) item.features |= FEATURE_PARTICLES;
         }
         item.shader = this.#source.shaderOf(material);
+        item.castFeatures = 0;
+        item.castShader = undefined;
+        if (shadows !== 0 && item.castsShadow) this.#shapeCaster(item, item.features, item.shader);
         if (
             shadows !== 0 &&
             (shadowFlags & SHADOW_RECEIVE) !== 0 &&
@@ -230,7 +249,7 @@ export class DrawQueue {
             item.features |= shadows;
         }
         // Grouped by program (features), then material: the order of the former two-field comparison
-        item.stateKey = packStateKey(item.features, this.#materialId(material));
+        item.stateKey = packStateKey(item.features, this.materialId(material));
 
         this.list.push(item, material.alphaMode === "blend" || material.opacity * opacity < 1);
     }
@@ -263,6 +282,10 @@ export class DrawQueue {
         item.instances = instances;
         if (instances) this.#instanceItems = true;
         this.#describeCaster(item, sphere, skin);
+        let features = materialFeatures(material, this.#source.mapFeatures(material));
+        if (item.skinBase >= 0) features |= FEATURE_SKINNED;
+        if (mesh.colors) features |= FEATURE_VERTEX_COLORS;
+        this.#shapeCaster(item, features, this.#source.shaderOf(material));
         item.stateKey = 0;
         this.list.push(item, false);
     }
@@ -314,7 +337,9 @@ export class DrawQueue {
                 next.instances ||
                 next.mesh !== item.mesh ||
                 next.skinBase < 0 !== item.skinBase < 0 ||
-                next.material.doubleSided !== item.material.doubleSided
+                next.material.doubleSided !== item.material.doubleSided ||
+                next.castFeatures !== item.castFeatures ||
+                (item.castFeatures !== 0 && next.material !== item.material)
             ) {
                 break;
             }
@@ -342,6 +367,24 @@ export class DrawQueue {
     /** Place of `skin` in `skins`; `-1` without one, or for a mesh that does not name joints. */
     #skinBase(mesh: BrioMesh, skin: SubmittedSkin | undefined): number {
         return skin && mesh.joints && mesh.weights ? this.skins.assign(skin) : -1;
+    }
+
+    /** Chooses what draws `item`, a surface with the bits `features`, into the shadow maps. */
+    #shapeCaster(item: DrawItem, features: number, shader: BrioShader | undefined): void {
+        const bent = shader !== undefined && this.#bends(shader);
+        item.castFeatures = casterFeatures(features, bent);
+        item.castShader = bent ? shader : undefined;
+    }
+
+    /** Whether the hook of `shader` moves vertices before they are projected. */
+    #bends(shader: BrioShader): boolean {
+        let known = this.#bending.get(shader);
+        if (known?.version !== shader.version) {
+            const bends = definesFunction(this.#source.vertexHook(shader), "vertex");
+            known = { version: shader.version, bends };
+            this.#bending.set(shader, known);
+        }
+        return known.bends;
     }
 
     /** Writes what the shadow maps want to know about `item`, whose instances are set already. */
@@ -376,7 +419,19 @@ export class DrawQueue {
         return id;
     }
 
-    #materialId(material: BrioMaterial): number {
+    /** Number of `texture`, the same for as long as it lives; `0` without one. */
+    public textureId(texture: BrioTexture | undefined): number {
+        if (!texture) return 0;
+        let id = this.#textureIds.get(texture);
+        if (id === undefined) {
+            id = this.#nextTextureId++;
+            this.#textureIds.set(texture, id);
+        }
+        return id;
+    }
+
+    /** Number of `material`, the same for as long as it lives. */
+    public materialId(material: BrioMaterial): number {
         let id = this.#materialIds.get(material);
         if (id === undefined) {
             id = this.#nextMaterialId++;

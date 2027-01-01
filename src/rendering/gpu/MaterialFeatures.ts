@@ -33,8 +33,13 @@ export const FEATURE_VERTEX_LIGHT = 8192;
 export const FEATURE_SHADOW_ATLAS = 16384;
 /** The pass has an environment, whose light the surface takes. */
 export const FEATURE_ENVIRONMENT = 32768;
+/**
+ * The draw writes the depth of a caster into a shadow map: no color, no light. Only for casters whose shape is not that
+ * of their mesh (`casterFeatures()`); the others have depth programs of their own.
+ */
+export const FEATURE_CAST = 65536;
 /** Program cache key span per custom shader. */
-export const FEATURE_KEY_SPAN = 65536;
+export const FEATURE_KEY_SPAN = 131072;
 
 /**
  * Feature bits of `material` (one shader variant per combination in use), without `FEATURE_SHADOW`, which depends on
@@ -58,6 +63,30 @@ export function materialFeatures(material: BrioMaterial, mapFeatures: number): n
     return features;
 }
 
+/** What a caster program may have beside `FEATURE_CAST`. */
+const CAST_FEATURES =
+    FEATURE_MAP |
+    FEATURE_PREMULTIPLIED_MAP |
+    FEATURE_ALPHA_TEST |
+    FEATURE_VERTEX_COLORS |
+    FEATURE_SKINNED;
+
+/**
+ * Feature bits of the program that draws a surface into a shadow map, `0` when the shape of its mesh is enough.
+ *
+ * @internal
+ * @param features Bits of the surface, as `materialFeatures()` gives them with those of its mesh
+ * @param bent Whether a custom shader moves its vertices
+ */
+export function casterFeatures(features: number, bent: boolean): number {
+    // Without an image or colors of its vertices, a surface is cut out everywhere or nowhere
+    const cut =
+        (features & FEATURE_ALPHA_TEST) !== 0 &&
+        (features & (FEATURE_MAP | FEATURE_VERTEX_COLORS)) !== 0;
+    if (!cut && !bent) return 0;
+    return FEATURE_CAST | (features & (cut ? CAST_FEATURES : FEATURE_SKINNED));
+}
+
 /**
  * Second number of the surface parameters of a material: the metalness, or the steps of `"toon"` shading, which has none.
  *
@@ -70,10 +99,19 @@ export function secondSurfaceParameter(material: BrioMaterial): number {
 /** Shadings that exclude each other and every other one. */
 const ONE_SHADING = FEATURE_TOON | FEATURE_VERTEX_LIGHT;
 
+/** Bits that only a cut-out caster has. */
+const CUT_OUT = CAST_FEATURES & ~FEATURE_SKINNED;
+
 /** Every feature combination a GPU backend can request, below `FEATURE_KEY_SPAN` (for validation tests). @internal */
 export const SHADER_FEATURE_COMBINATIONS: readonly number[] = (() => {
     const out: number[] = [0];
     for (let f = 1; f < FEATURE_KEY_SPAN; f++) {
+        // A caster has the bits that `casterFeatures()` leaves
+        if (
+            (f & FEATURE_CAST) !== 0 &&
+            casterFeatures(f & ~FEATURE_CAST, (f & CUT_OUT) === 0) !== f
+        )
+            continue;
         // These shadings, shadows and the environment only exist on lit programs
         if (
             (f &

@@ -921,6 +921,95 @@ function bladeMesh(name, rows) {
     );
 }
 
+/** A net of bars, with nothing between them. */
+const net = await (async () => {
+    const image = new ImageData(32, 32);
+    for (let i = 0; i < 32 * 32; i++) {
+        const solid = i % 8 < 3 || (i >> 5) % 8 < 3;
+        image.data.set([255, 210, 120, solid ? 255 : 0], i * 4);
+    }
+    return createImageBitmap(image);
+})();
+
+/** Leans what stands on the ground, more at the top, and twists it a little. */
+const leaning = () =>
+    new B.BrioShader("shd_leaning", {
+        glsl: {
+            vertex: `
+                uniform float uLean;
+                void vertex(inout vec3 position, inout vec3 normal) {
+                    float bend = position.y * position.y * uLean;
+                    position.x += bend * cos(TIME);
+                    position.z += bend * 0.4;
+                }
+            `,
+        },
+        wgsl: {
+            vertex: `
+                struct BrioParameters { uLean: f32 };
+                fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>) {
+                    let bend = (*position).y * (*position).y * parameters.uLean;
+                    (*position).x += bend * cos(TIME);
+                    (*position).z += bend * 0.4;
+                }
+            `,
+        },
+    });
+
+/**
+ * Casters whose shadow is not that of their mesh (R-07): tubes that a shader leans, alone, in a row, as instances, mirrored
+ * and with bones, and a net with holes.
+ */
+function shadowShapes(lights = () => []) {
+    return {
+        preload: () => {
+            const shader = leaning();
+            const look = { shader, parameters: { uLean: 0.12 } };
+            return [
+                tubeMesh("mesh_tube"),
+                B.BrioMesh.createPlane("mesh_plane", 10, 10, 2),
+                B.BrioMesh.createPlane("mesh_net", 2, 2, 1),
+                shader,
+                new B.BrioMaterial("mat_lean", { color: "#d08040", ...look }),
+                new B.BrioMaterial("mat_set", { color: "#50a0d0", ...look }),
+                new B.BrioMaterial("mat_net", {
+                    texture: Object.assign(new B.BrioTexture("net", net), {
+                        filter: "nearest",
+                        wrap: "clamp",
+                    }),
+                    alphaCutoff: 0.5,
+                    doubleSided: true,
+                }),
+                new B.BrioMaterial("mat_floor", { color: "#a8b8a8" }),
+            ];
+        },
+        load: () => {
+            const tube = (name, x, z, scale = { x: 0.4, y: 0.6, z: 0.4 }) =>
+                place(new B.BrioObject3D(name, "mesh_tube", "mat_lean"), x, 0, z, 0, scale);
+            const set = new B.BrioInstancedMesh("set", "mesh_tube", "mat_set", 3);
+            for (let i = 0; i < 3; i++) {
+                const matrix = new Float32Array(16);
+                matrix.set([0.3, 0, 0, 0, 0, 0.45, 0, 0, 0, 0, 0.3, 0, 2 + i * 0.5, 0, 1.2, 1]);
+                set.setMatrixAt(i, matrix);
+            }
+            set.castShadow = true;
+            const net = new B.BrioObject3D("net", "mesh_net", "mat_net");
+            net.transform.position = { x: -1.2, y: 1.05, z: 1.4 };
+            net.transform.rotation = { x: Math.PI / 2, y: 0, z: 0.3 };
+            return [
+                camera({ position: { x: 2, y: 3.6, z: 5.4 } }),
+                ...sunAndFill(true),
+                ...lights(),
+                new B.BrioObject3D("floor", "mesh_plane", "mat_floor"),
+                ...Array.from({ length: 5 }, (_, i) => tube(`t${i}`, i * 0.8 - 2.4, -1.4)),
+                tube("mirrored", 0.9, 0.3, { x: -0.5, y: 0.5, z: 0.5 }),
+                set,
+                net,
+            ];
+        },
+    };
+}
+
 /** Light over smoke over a dark picture, both stopped at one moment of the lives of their particles. */
 const particles = {
     dimension: "hybrid",
@@ -1595,6 +1684,20 @@ export const scenes = {
     lights2d,
     sway,
     "sway-3d": sway3d,
+    "shadow-shapes": shadowShapes(),
+    "shadow-shapes-spot": shadowShapes(() => [
+        new B.BrioLight("spot", "spot", {
+            position: { x: -2, y: 4, z: 4 },
+            direction: { x: 0.45, y: -0.8, z: -0.75 },
+            angle: 0.6,
+            intensity: 40,
+            range: 14,
+            castShadow: true,
+        }),
+    ]),
+    "shadow-shapes-skinned": bentRow([
+        boundTube("leaning", {}, { shader: leaning(), parameters: { uLean: 0.1 } }),
+    ]),
     split: split(240),
     "split-odd": split(241),
     scaled: scaled("linear"),

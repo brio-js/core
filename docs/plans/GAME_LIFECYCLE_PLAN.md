@@ -71,7 +71,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-17 standard material | Maps, alpha modes and glTF materials and vertex colors done; vertex tangents and toon open | R-03 |
 | WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Done: fog, image-based lighting and sky | R-05 |
-| WP-20 shadows | Atlas, cascades, spot and point shadows and caching done (R-07); `vertex()` hooks in the pass and PCSS open | R-07 |
+| WP-20 shadows | Atlas, cascades, spot and point shadows and caching, `vertex()` hooks and cut-out materials in the pass done (R-07); PCSS, optional, not done | R-07 |
 | WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
@@ -375,8 +375,10 @@ the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and i
 
 Done (2027-01-01), with T-05: global parameters (`game.shaderGlobals`).
 
-Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
-in the shadow pass: it works in the space of the camera.
+Done (2027-01-01), with R-07: `vertex()` in the shadow pass. `clip()` does not belong there: it works in the space of the
+camera.
+
+Open: texture parameters on `BrioShader`, and the rest of the list.
 
 #### R-05 Environment lighting and sky `[x]`
 
@@ -433,7 +435,7 @@ contexts without float images) with its WebGPU twin, 14 parity scenes and the he
   are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
 - Cameras with a `renderTarget` and the passes of an XR session ignore effects.
 
-#### R-07 Shadows completion `[~]` (slice 1: `claude/elegant-mendel-olod79`)
+#### R-07 Shadows completion `[x]` (`claude/elegant-mendel-olod79`)
 
 P1, L. Depends on R-01. Design: WP-20.
 
@@ -458,8 +460,18 @@ both GPU backends: 1 to 4 cascades of the directional light, one tile per spot a
 - **Front faces are drawn**, with a slope offset, a normal offset and a shift toward a lamp, and not the opposite faces that
   WP-20 suggests: planes and other open meshes would not cast.
 
-Open (slice 2): `vertex()` hooks in the shadow pass (a surface that bends casts the shadow of its modeled shape) and cut-out
-materials, which cast as solid; a benchmark of the pass on a real GPU; PCSS, which is optional.
+Done (slice 2, 2027-01-01): surfaces that a `vertex()` hook bends and cut-out materials cast what they show.
+
+- **Programs.** `FEATURE_CAST` makes a variant of the surface program with the matrix of the light and a fragment stage that
+  only cuts. `casterFeatures()` is 0 for all other casters, which keep the depth-only programs and merge across materials.
+- **Caching.** A map with a bent caster is drawn every frame: the shape can depend on `TIME`, on a shared parameter or on
+  `game.interaction`, and following each of them costs more than it saves. `autoUpdate: false` is the way out.
+- `clip()` is left out, because it works in the space of the camera, and so is an opacity that `surface()` sets, because that
+  hook would need the inputs of the light.
+- The pictures of both backends match (`shadow-shapes`, `shadow-shapes-spot`, `shadow-shapes-skinned`).
+- Found on the way: `packStateKey()` cut the features at 4096, so objects that differ in a newer feature could merge.
+
+Not done: PCSS, which is optional, and a benchmark of the pass on a real GPU, which needs a machine with one.
 
 #### R-08 Instancing and static batches `[x]` (slice 1: `feat/r-08-instancing`; slice 2: `feat/r-08-instanced-mesh`; slice 3: `feat/r-08-static-batches`; slice 4: `feat/r-08-grid-culling`)
 
