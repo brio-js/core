@@ -15,8 +15,10 @@ export type Scenario =
     | "sprites2d"
     | "mixed2d"
     | "shaded2d"
+    | "lights2d"
     | "collisions"
     | "text"
+    | "widgets"
     | "tilemap"
     | "boxes3d"
     | "scaled3d"
@@ -64,7 +66,9 @@ export async function engineBytesPerFrame(
             // Sprites of three images and labels in turn, over a turning raster plane: batches of many textures (T-01);
             // "shaded2d" gives them custom shaders
             const shaded = scenario === "shaded2d";
-            const mixed = scenario === "mixed2d" || shaded;
+            // "lights2d" puts moving lamps between them, and a normal map on one of the images (T-04)
+            const lamps = scenario === "lights2d";
+            const mixed = scenario === "mixed2d" || shaded || lamps;
             // Turning billboards between two 2D layers, in the pixels of a moving 2D camera (T-07)
             const props = scenario === "props3d";
             // Balls and turned capsules that roll in a valley of triangles, a capsule character and queries (P-04)
@@ -167,7 +171,9 @@ export async function engineBytesPerFrame(
                       ]
                     : [
                           new B.BrioSprite("spr", svg(16, 16)),
-                          new B.BrioSprite("spr1", svg(16, 12)),
+                          Object.assign(new B.BrioSprite("spr1", svg(16, 12)), {
+                              normalMap: lamps ? new B.BrioTexture(svg(16, 12)) : undefined,
+                          }),
                           new B.BrioSprite("spr2", svg(12, 16)),
                           sheet,
                           new B.BrioShader("shd2d", {
@@ -413,14 +419,16 @@ export async function engineBytesPerFrame(
                         map.position = { x: (i * 70) % 600, y: Math.floor(i / 9) * 70 };
                         ui.addTileMap(map);
                         out.push(map);
-                    } else {
+                    } else if (scenario !== "widgets") {
                         const object =
                             scenario === "text" || (mixed && i % 4 === 3)
                                 ? new B.BrioText(`t${i}`, `Label ${i}`, { strokeWidth: 2 })
-                                : new B.BrioObject2D(
-                                      `o${i}`,
-                                      mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
-                                  );
+                                : lamps && i % 8 === 4
+                                  ? new B.BrioLight2D(`l${i}`, { color: "#ffb060", range: 40 })
+                                  : new B.BrioObject2D(
+                                        `o${i}`,
+                                        mixed && i % 4 > 0 ? `spr${i % 4}` : "spr",
+                                    );
                         object.transform.position = { x: (i * 37) % 600, y: (i * 53) % 340 };
                         // Two materials between plain sprites and texts: every sprite is a batch
                         if (mixed && i % 3 === 0) object.tint = "#ff8040";
@@ -497,6 +505,17 @@ export async function engineBytesPerFrame(
                 return out as never[];
             });
             await game.ready();
+            // A HUD of bars that all change in every frame, in nested containers: each frame places them again (U-02)
+            const bars: InstanceType<typeof B.BrioUIProgressBar>[] = [];
+            if (scenario === "widgets") {
+                for (let i = 0; i < count; i++)
+                    bars.push(new B.BrioUIProgressBar({ width: 40, height: 6, max: 100 }));
+                new B.BrioUICanvas(game, { padding: 4 }).add(
+                    new B.BrioUIPanel({}, [
+                        new B.BrioUIGroup({ layout: "grid", columns: 10, gap: 2 }, bars),
+                    ]),
+                );
+            }
             const actual = game.renderBackend?.backendType;
             if ((is3D || mixed) && actual !== backend)
                 throw new Error(`runs on ${actual}, not ${backend}`);
@@ -563,9 +582,18 @@ export async function engineBytesPerFrame(
                     walk();
                 }
             };
+            // Not in move(): with more code there, V8 stops inlining the rotation getter of the 3D scenarios
+            const fillBars = () => {
+                frame++;
+                for (let i = 0; i < bars.length; i++) {
+                    bars[i].value = (frame + i) % 100;
+                    bars[i].height = 6 + (frame % 3);
+                }
+            };
+            const change = scenario === "widgets" ? fillBars : move;
             window.__run = (n) => {
                 for (let i = 0; i < n; i++) {
-                    move();
+                    change();
                     game.step(1 / 60);
                 }
             };

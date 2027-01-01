@@ -1,4 +1,5 @@
-import { ADDITIVE_SLOT } from "../gpu/SpritePacking";
+import { spriteLightsWgsl } from "../gpu/SpriteLights";
+import { ADDITIVE_SLOT, NORMAL_SLOT, SPRITE_TEXTURE_SLOTS } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
 import {
     FEATURE_ALPHA_TEST,
@@ -634,6 +635,83 @@ ${body}
 }`;
 }
 
+/**
+ * WGSL of the sprites of a batch with lights: the images in slots like `buildSpriteWgsl()`, their normal maps after them,
+ * and the lights in a bind group of their own.
+ *
+ * @internal
+ */
+export function buildLitSpriteWgsl(): string {
+    const slots = Array.from({ length: SPRITE_TEXTURE_SLOTS }, (_, i) => i);
+    const read = (images: string): string =>
+        slots
+            .map((i) => {
+                const label = i === SPRITE_TEXTURE_SLOTS - 1 ? "default" : `case ${i}u`;
+                const uv = `inside(v, vec2f(textureDimensions(image${i})))`;
+                return `        ${label}: { return textureSampleGrad(${images}${i}, sampler${i}, ${uv}, dx, dy); }`;
+            })
+            .join("\n");
+    return `
+struct Run { invSize: vec4f };
+@group(0) @binding(0) var<uniform> run: Run;
+${slots
+    .map(
+        (i) => `@group(1) @binding(${i * 2}) var image${i}: texture_2d<f32>;
+@group(1) @binding(${i * 2 + 1}) var sampler${i}: sampler;
+@group(1) @binding(${SPRITE_TEXTURE_SLOTS * 2 + i}) var normals${i}: texture_2d<f32>;`,
+    )
+    .join("\n")}
+${spriteLightsWgsl("u_", 2)}
+struct V {
+    @builtin(position) p: vec4f, @location(0) uv: vec2f,
+    @location(1) @interpolate(flat, either) uvRect: vec4f, @location(2) @interpolate(flat, either) color: vec4f,
+    @location(3) @interpolate(flat, either) look: u32, @location(4) at: vec2f,
+    @location(5) @interpolate(flat, either) axes: vec4f,
+};
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) origin: vec2f, @location(1) edges: vec4f, @location(2) uvRect: vec4f, @location(3) look: vec2f, @location(4) packed: f32) -> V {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+    let p = origin + edges.xy * corner.x + edges.zw * corner.y;
+    let rgb = u32(packed);
+    let tint = vec3f(vec3u(rgb >> 16u, (rgb >> 8u) & 255u, rgb & 255u)) / 255.0;
+    let flags = u32(look.y);
+    // Premultiplied: without its alpha, a color is added to the picture and hides nothing
+    let color = vec4f(tint, select(1.0, 0.0, (flags & ${ADDITIVE_SLOT}u) != 0u)) * look.x;
+    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), mix(uvRect.xy, uvRect.zw, corner),
+        uvRect, color, flags, p, vec4f(normalize(edges.xy), normalize(edges.zw)));
+}
+// Like drawImage() with a source rectangle, filtering never reads texels outside it
+fn inside(v: V, size: vec2f) -> vec2f {
+    let low = v.uvRect.xy + 0.5 / size;
+    return clamp(v.uv, low, max(low, v.uvRect.zw - 0.5 / size));
+}
+fn colorOf(v: V, dx: vec2f, dy: vec2f) -> vec4f {
+    switch v.look % ${ADDITIVE_SLOT}u {
+${read("image")}
+    }
+}
+fn reliefOf(v: V, dx: vec2f, dy: vec2f) -> vec4f {
+    switch v.look % ${ADDITIVE_SLOT}u {
+${read("normals")}
+    }
+}
+@fragment fn fs(v: V) -> @location(0) vec4f {
+    let dx = dpdx(v.uv);
+    let dy = dpdy(v.uv);
+    var color = colorOf(v, dx, dy);
+    // An additive sprite is light itself
+    if ((v.look & ${ADDITIVE_SLOT}u) == 0u) {
+        var normal = vec3f(0.0);
+        if ((v.look & ${NORMAL_SLOT}u) != 0u) {
+            let n = reliefOf(v, dx, dy).xyz * 2.0 - 1.0;
+            // Green points up, and the axis of the image down
+            normal = normalize(vec3f(n.x * v.axes.xy - n.y * v.axes.zw, max(n.z, 0.01)));
+        }
+        color = vec4f(min(color.rgb * u_lightAt(v.at, normal), vec3f(color.a)), color.a);
+    }
+    return color * v.color;
+}`;
+}
+
 /** Bindings and built-ins of both canvas hooks; engine names start with `brio_`, which hooks may not use. */
 const CANVAS_COMMON = `struct brio_Run { invSize: vec4f };
 @group(0) @binding(0) var<uniform> brio_run: brio_Run;
@@ -662,6 +740,7 @@ ${VERTEX_HOOK_MARKER}
 }`;
 
 const CANVAS_FRAGMENT = `${CANVAS_COMMON}
+${spriteLightsWgsl("brio_", 3)}
 @group(1) @binding(0) var brio_image: texture_2d<f32>;
 @group(1) @binding(1) var brio_sampler: sampler;
 var<private> UV: vec2f;
@@ -700,6 +779,9 @@ ${SURFACE_HOOK_MARKER}
     fragment(&color);
 #endif
     color = clamp(color, vec4f(0.0), vec4f(1.0));
+    if (brio_lights[0].w >= 0.0) {
+        color = vec4f(min(color.rgb * brio_lightAt(v.p.xy, vec3f(0.0)), vec3f(1.0)), color.a);
+    }
     return vec4f(color.rgb * color.a, color.a) * v.opacity;
 }`;
 
@@ -734,6 +816,7 @@ export function buildCanvasWgsl(hooks: BrioShaderHooks): WgslSources {
  * @internal
  */
 export const PLANE_WGSL = `
+${spriteLightsWgsl("u_", 2)}
 struct Run { invSize: vec4f };
 @group(0) @binding(0) var<uniform> run: Run;
 @group(1) @binding(0) var image: texture_2d<f32>;
@@ -745,12 +828,12 @@ struct V {
     // One over the plane size (2), table units per pixel, lines
     @location(2) @interpolate(flat, either) plane: vec4f,
     @location(3) @interpolate(flat, either) fog: vec4f,
-    @location(4) @interpolate(flat, either) repeats: f32,
+    @location(4) @interpolate(flat, either) repeats: f32, @location(5) at: vec2f,
 };
 @vertex fn vs(@builtin(vertex_index) i: u32, @location(0) rect: vec4f, @location(1) plane: vec4f, @location(2) fog: vec4f, @location(3) repeats: f32) -> V {
     let pos = vec2f(f32(i & 1u), f32(i >> 1u)) * rect.zw;
     let p = rect.xy + pos;
-    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), pos, rect.w, plane, fog, repeats);
+    return V(vec4f(p.x * run.invSize.x - 1.0, 1.0 - p.y * run.invSize.y, 0.0, 1.0), pos, rect.w, plane, fog, repeats, p);
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
     let lines = i32(v.plane.w);
@@ -767,7 +850,8 @@ struct V {
     let dy = ((next.xy + next.zw * x) * v.plane.xy - uv) * perPixel;
     var color = textureSampleGrad(image, imageSampler, uv, dx, dy);
     if (v.repeats < 0.5 && (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0)))) { color = vec4f(0.0); }
-    let faded = mix(color.rgb, v.fog.rgb * color.a, clamp(look.y, 0.0, 1.0));
+    var faded = mix(color.rgb, v.fog.rgb * color.a, clamp(look.y, 0.0, 1.0));
+    if (u_lights[0].w >= 0.0) { faded = min(faded * u_lightAt(v.at, vec3f(0.0)), vec3f(color.a)); }
     return vec4f(faded, color.a) * min(look.x, 1.0) * v.fog.a;
 }`;
 

@@ -81,12 +81,12 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-35, WP-36 GPU 2D, 2D visuals | Open | T-01, T-02 |
 | WP-37 text | `BrioText` and `BrioFont` done; bitmap fonts open | T-02 |
 | WP-38 tile maps | Done | T-02 |
-| WP-39, WP-40 2D lights, particles | Particles done (T-03); 2D lights open | T-04, T-03 |
-| WP-41 UI | Open | U-02 |
+| WP-39, WP-40 2D lights, particles | Done (T-03, T-04) | T-04, T-03 |
+| WP-41 UI | Done (U-02) | U-02 |
 | WP-42 post-processing | Open | R-06 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
-| WP-45 input | Input map, injection and virtual controls done | U-02 for canvas-widget controls |
+| WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
 | WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
@@ -987,9 +987,25 @@ and the heap scenario `particles3d`. Decisions:
 - 10,000 particles take 0.1 ms of CPU to move and 0.4 ms to write, in Chromium in a cloud container.
 - Soft particles, which read the depth of the scene, are left for the package that makes that depth readable (R-04).
 
-#### T-04 2D lights `[ ]`
+#### T-04 2D lights `[x]`
 
 P2, M. Depends on T-01. Design: WP-39. Accept: as in WP-39.
+
+Done on 2026-12-31: `BrioLight2D` and `normalMap` of sprites, sheets and atlases. Tests: `tests/objects/BrioLight2D.test.ts`,
+`e2e/lights2d.spec.ts` (golden frame with normal-mapped sprites, colors of every blend, relief of turned and mirrored
+sprites, the 2D canvas) with its WebGPU twin, the parity scene and the heap scenario `lights2d`. Decisions:
+- A light is a `BrioObject2D`: it hangs from others, fades with `opacity`, and is copied, saved and destroyed as they are.
+- Lighting multiplies the sRGB colors of the canvas, the space in which 2D blends. Power falls as `(1 - d^2)^2` with the
+  distance in ranges. The angle to the light counts only on images with a normal map: flat art has no normal to use.
+- Without lights a layer has its full colors. Global lights replace that full light and add up; without one, point lights
+  only brighten. Additive sprites are light themselves, so none reaches them.
+- 16 point lights per layer and view. The block fits the uniforms that WebGL2 guarantees, so nothing is sorted per sprite
+  and batches stay whole. Beyond that the engine warns once.
+- A light is placed by the view of its own layer, so a parallax layer is lit where the lamp is seen.
+- A `"static"` layer keeps its picture and the picture is lit, unless it has normal maps, which need the live sprites.
+- The 2D canvas multiplies the layer by the global light and ignores point lights with one warning.
+- Texts, shapes, particles, tile maps and planes are lit as flat images.
+- Left out, as in WP-39: shadows through `BrioLightOccluder2D`.
 
 #### T-05 Deformable sprites and the interaction field `[ ]`
 
@@ -1210,7 +1226,7 @@ Done: `src/ui` (`BrioUI` as `game.ui`, `BrioStateRegistry` as `game.state`, `Bri
 - **Persistence.** Stored as `{ version, values }` under `state:<name>`; only `defaults` keys load, and a newer stored version is ignored with a report. Writes are debounced (`saveDelay`, 0.25 s) and flushed on `pagehide`, on hiding the page and in `game.end()`; Web Storage writes are synchronous so the `pagehide` flush completes. Stores in saves (C-05) and in MCP introspection (M-02) are left to those packages.
 - Listener and notice errors are reported with `console.error` and do not stop the game; a throwing request handler is game code and stops the frame like an `update()` error, after the other queued requests ran.
 
-#### U-02 Canvas widgets `[ ]`
+#### U-02 Canvas widgets `[x]`
 
 P1, L. Depends on T-02; draws through Canvas2D until T-01 exists. Design: WP-41. Tier: opt-in module. Stone: new `ui`.
 
@@ -1219,6 +1235,25 @@ P1, L. Depends on T-02; draws through Canvas2D until T-01 exists. Design: WP-41.
 - Widgets bind to the state store: `new BrioUIProgressBar({ value: hp.bind("current"), max: hp.bind("max") })`.
 
 Use it for: in-world UI, UI that must appear in captures, post-processing and golden tests, and games that must run inside a worker later. Accept: as in WP-41.
+
+Done on 2026-12-31: `BrioUICanvas` with panel, label, image, button, progress bar, slider and group widgets
+(`src/ui/widgets`), and `store.bind()`. Tests: `tests/ui/BrioUICanvas.test.ts`, the pause button and menu of
+`examples/2d-star-catcher` (`e2e/star-catcher.spec.ts` uses the menu with the keyboard alone and opens it with the mouse),
+and the heap scenario `widgets`. Decisions:
+- The tree is a `BrioUICanvas`, since `BrioUI` was taken by `game.ui` (U-01). A nine-slice is a style of a box in the theme
+  (`sprite` with `insets`), not a widget of its own.
+- Widgets draw through 2D objects that only the layer knows: they stay out of saves, checkpoints and `game.objects`.
+- A press that lands on a widget is claimed at the start of the frame, before the game's code: the device and the actions
+  report nothing until it ends. A panel claims it too, a label does not, and a modal canvas claims every press.
+- Browsers repeat a tap as a mouse press; for 0.7 s and 30 px around it that press follows the tap, so a button that closes a
+  menu does not fire in the game under it.
+- Requests sent by a widget are not recorded: a replay has the press that sent them, and would send them twice.
+- Focus uses the same actions as DOM roots, which go first when one shows a control. What is in line with the focused
+  widget wins over what is nearer to a side.
+- Nothing reacts while `game.pause()` stops the frames, since nothing would be drawn either: a pause menu keeps the frames
+  running, as in the example.
+- Not here: text fields, scrolling and styled runs in a label (use a DOM root), widgets on a layer that a camera moves, and
+  the canvas versions of the virtual stick and button (U-05).
 
 #### U-03 DOM roots `[x]`
 
@@ -1317,7 +1352,7 @@ Done: `src/input/BrioVirtualInput.ts` (`game.input.virtual`), `src/ui/BrioVirtua
 - Controls feed the input map through a new binding device, `"virtual"`, over named controls, rather than calling actions directly: actions stay rebindable and saved in JSON, a stick works with `axis()` and `value()` like a gamepad stick, and the controls are part of recordings and replays as `"virtual"` input events.
 - The DOM controls use pointer events with pointer capture instead of touch events, so each finger stays with the control it pressed, multi-touch needs no identifier bookkeeping, and a mouse can test them on a desktop (`show: "always"`).
 - A stick follows its first finger only; more fingers on it keep it held but do not steer.
-- Only the DOM versions are built here, since U-03 is merged and U-02 is not: the canvas-widget versions will report to the same `game.input.virtual` when U-02 lands.
+- Only the DOM versions are built here, since U-03 was merged and U-02 was not. U-02 has landed since: the canvas-widget versions, which would report to the same `game.input.virtual`, are still open.
 
 #### U-07 React renderer for canvas widgets `[ ]`
 

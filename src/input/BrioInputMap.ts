@@ -500,6 +500,11 @@ export class BrioInputMap<A extends string = string> {
     readonly #recordEvent: BrioInputListener = (event) => {
         this.#recording?.events.push({ frame: this.#recordFrame, event });
     };
+    #pointerSink: BrioInputListener | undefined = undefined;
+    readonly #pointerEvent: BrioInputListener = (event) => {
+        this.#recordEvent(event);
+        this.#pointerSink?.(event);
+    };
 
     /**
      * Receives injected and replayed `"request"` events (`BrioGame` passes them to `game.ui.send()`).
@@ -507,6 +512,16 @@ export class BrioInputMap<A extends string = string> {
      * @internal
      */
     public requestSink: ((name: string, payload: unknown) => void) | undefined = undefined;
+
+    /**
+     * Receives every mouse and touch event, real, injected or replayed, for the canvas widgets.
+     *
+     * @internal Set by `BrioUI`.
+     */
+    public set pointerSink(sink: BrioInputListener | undefined) {
+        this.#pointerSink = sink;
+        this.#attachListeners();
+    }
 
     /**
      * Records a request the game handled, in the frame that handled it, while `record()` runs.
@@ -1076,7 +1091,7 @@ export class BrioInputMap<A extends string = string> {
         if (this.#replay !== undefined) throw new Error("BrioInputMap.record: a replay is running");
         this.#recording = { version: 1, deltas: [], events: [] };
         this.#recordFrame = 0;
-        this.#attachListener(this.#recordEvent);
+        this.#attachListeners();
     }
 
     /**
@@ -1093,7 +1108,7 @@ export class BrioInputMap<A extends string = string> {
         const recording = this.#recording;
         if (recording === undefined) throw new Error("BrioInputMap.stopRecording: not recording");
         this.#recording = undefined;
-        this.#attachListener(undefined);
+        this.#attachListeners();
         return recording;
     }
 
@@ -1347,20 +1362,29 @@ export class BrioInputMap<A extends string = string> {
     // #region --> INTERNALS
 
     #setControllers(controllers: InputMapControllers): void {
-        const listener = this.#recording !== undefined ? this.#recordEvent : undefined;
-        if (listener) this.#attachListener(undefined);
+        const listening = this.#recording !== undefined || this.#pointerSink !== undefined;
+        if (listening) this.#listen(undefined, undefined);
         if ("keyboard" in controllers) this.#keyboard = controllers.keyboard;
         if ("mouse" in controllers) this.#mouse = controllers.mouse;
         if ("gamepad" in controllers) this.#gamepad = controllers.gamepad;
         if ("touch" in controllers) this.#touch = controllers.touch;
-        if (listener) this.#attachListener(listener);
+        if (listening) this.#attachListeners();
     }
 
-    #attachListener(listener: BrioInputListener | undefined): void {
+    /** Listens to what recording and the canvas widgets need, and to nothing else. */
+    #attachListeners(): void {
+        const recorder = this.#recording !== undefined ? this.#recordEvent : undefined;
+        this.#listen(recorder, this.#pointerSink !== undefined ? this.#pointerEvent : recorder);
+    }
+
+    #listen(
+        listener: BrioInputListener | undefined,
+        pointerListener: BrioInputListener | undefined,
+    ): void {
         if (this.#keyboard) this.#keyboard.inputListener = listener;
-        if (this.#mouse) this.#mouse.inputListener = listener;
+        if (this.#mouse) this.#mouse.inputListener = pointerListener;
         if (this.#gamepad) this.#gamepad.inputListener = listener;
-        if (this.#touch) this.#touch.inputListener = listener;
+        if (this.#touch) this.#touch.inputListener = pointerListener;
         this.#virtual.inputListener = listener;
     }
 

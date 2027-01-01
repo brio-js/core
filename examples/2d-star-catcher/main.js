@@ -1,7 +1,7 @@
 // Star Catcher: a complete 2D BrioJS game. Catch the falling stars, dodge the rocks.
 // Shows: scenes (title / play) with preload-load-restart, layers (static + dynamic + ui), BrioText, BrioCamera2D
 // shake, fixedUpdate with render interpolation, collision events, an input map (keyboard + gamepad), seeded
-// randomness, Web Audio buses, and local save data.
+// randomness, Web Audio buses, local save data, and canvas widgets (the pause button and the pause menu).
 import {
     BrioGame,
     BrioScene,
@@ -15,6 +15,12 @@ import {
     BrioCollision,
     BrioInputMap,
     BrioStorage,
+    BrioUIButton,
+    BrioUICanvas,
+    BrioUIGroup,
+    BrioUILabel,
+    BrioUIPanel,
+    BrioUISlider,
 } from "../../dist/index.js";
 import { svgSprite, synthWav } from "../shared/procedural-assets.js";
 
@@ -46,10 +52,20 @@ game.useGamepad();
 game.input
     .bind("left", "ArrowLeft", "a", BrioInputMap.padButton("left"), BrioInputMap.padAxis(0, -1))
     .bind("right", "ArrowRight", "d", BrioInputMap.padButton("right"), BrioInputMap.padAxis(0, 1))
+    .bind("up", "ArrowUp", "w", BrioInputMap.padButton("up"), BrioInputMap.padAxis(1, -1))
+    .bind("down", "ArrowDown", "s", BrioInputMap.padButton("down"), BrioInputMap.padAxis(1, 1))
     .bind("start", " ", "Enter", BrioInputMap.padButton("start"), BrioInputMap.padButton("south"))
     .bind("retry", "r", BrioInputMap.padButton("south"))
     .bind("back", "Escape", BrioInputMap.padButton("select"))
     .bind("mute", "m");
+// The same actions move through the menus
+game.ui.focusNavigation = {
+    up: "up",
+    down: "down",
+    left: "left",
+    right: "right",
+    accept: "start",
+};
 
 // -> ASSETS (procedural: no files to download)
 game.preload(() => [
@@ -186,6 +202,55 @@ const play = new BrioScene("play").load(() => {
 
 game.addScene(title).addScene(play);
 
+// -> INTERFACE (canvas widgets: they are part of the frame, and work with the mouse, fingers, keys and a gamepad)
+let paused = false;
+function setPaused(value) {
+    paused = value;
+    menu.visible = value;
+    if (value) menu.focus(menu.find("resume"));
+}
+
+const controls = new BrioUICanvas(game, { name: "controls", scene: play, padding: 10 });
+const bar = () => new BrioUIPanel({ width: 5, height: 18, style: { fill: "#e2e8f0" } });
+controls.add(
+    new BrioUIButton(
+        "",
+        { anchor: "top-right", padding: 9, gap: 5, onClick: () => !gameOver && setPaused(true) },
+        [bar(), bar()],
+    ),
+);
+
+// "modal" keeps the pointer and the focus in the menu
+const menu = new BrioUICanvas(game, {
+    name: "menu",
+    order: 200,
+    scene: play,
+    modal: true,
+    visible: false,
+});
+menu.add(
+    new BrioUIPanel({ anchor: "center", width: 260, padding: 20, gap: 14 }, [
+        new BrioUILabel("Paused", { style: { size: 28, weight: "bold", align: "center" } }),
+        new BrioUIButton("Resume", { name: "resume", onClick: () => setPaused(false) }),
+        new BrioUIGroup({ layout: "row", gap: 12 }, [
+            new BrioUILabel("Volume"),
+            new BrioUISlider({
+                name: "volume",
+                width: "fill",
+                value: 1,
+                step: 0.1,
+                onChange: (volume) => BrioAudioMixer.setVolume("master", volume),
+            }),
+        ]),
+        new BrioUIButton("Quit to title", { name: "quit", onClick: () => game.ui.send("quit") }),
+    ]),
+);
+// A request runs in the frame after a key press, so the key that quits does not start a new run
+game.ui.onRequest("quit", () => {
+    setPaused(false);
+    game.setScene("title");
+});
+
 // -> GAME STATE (plain JS values; ECS state is restored by scene.restart())
 const speeds = new Map();
 let score = 0;
@@ -224,7 +289,7 @@ function onPlayerTouch(other) {
 
 // Simulation at a fixed 60 Hz: identical behavior on 30, 60, or 144 Hz screens
 game.fixedUpdate((updater, dt) => {
-    if (game.activeScene !== play || gameOver) return;
+    if (game.activeScene !== play || gameOver || paused) return;
     const player = play.objects2D.get("obj_player");
 
     // -1..1, analog on a gamepad stick
@@ -273,6 +338,7 @@ game.update((updater) => {
         if (input.isPressed("back")) game.setScene("title");
         return;
     }
+    if (input.isPressed("back")) setPaused(!paused);
     hud.text = `Score ${score}   Lives ${"*".repeat(lives)}   Best ${best}`;
 });
 

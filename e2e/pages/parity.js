@@ -656,6 +656,108 @@ const tints = {
     },
 };
 
+/** Bumps of 32 pixels as directions of the surface, for the sprites of the lights. */
+function bumps() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext("2d");
+    const image = ctx.createImageData(64, 64);
+    for (let i = 0; i < 64 * 64; i++) {
+        const x = (((i % 64) % 32) - 15.5) / 16;
+        const y = ((Math.floor(i / 64) % 32) - 15.5) / 16;
+        const z = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+        const flat = z === 0;
+        image.data[i * 4] = Math.round((flat ? 0.5 : x * 0.5 + 0.5) * 255);
+        // Green points up
+        image.data[i * 4 + 1] = Math.round((flat ? 0.5 : 0.5 - y * 0.5) * 255);
+        image.data[i * 4 + 2] = Math.round((flat ? 1 : z * 0.5 + 0.5) * 255);
+        image.data[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvas.toDataURL();
+}
+
+/**
+ * Lamps of the three blends over walls with a relief (straight, turned and mirrored), a static layer, a layer that scrolls
+ * slower, a raster plane, a shape, a sprite with a shader and an additive one, under a camera that is zoomed and turned.
+ */
+let floorSprite;
+const lights2d = {
+    dimension: "hybrid",
+    preload: () => {
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#b0a090"/></svg>`;
+        const url = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+        const wall = new B.BrioSprite("spr_wall", url);
+        wall.normalMap = new B.BrioTexture(bumps());
+        floorSprite = new B.BrioSprite("spr_plain", url);
+        return [
+            wall,
+            floorSprite,
+            new B.BrioShader("shd_stripes", {
+                domain: "canvas",
+                fragment:
+                    "void fragment(inout vec4 color) { if (UV.x > 0.5) color.rgb = vec3(0.2, 0.6, 0.9); }",
+                wgsl: {
+                    fragment:
+                        "fn fragment(color: ptr<function, vec4f>) { if (UV.x > 0.5) { *color = vec4f(0.2, 0.6, 0.9, (*color).a); } }",
+                },
+            }),
+            new B.BrioMaterial("mat_stripes", { shader: "shd_stripes" }),
+        ];
+    },
+    load: (game) => {
+        const camera = new B.BrioCamera2D("cam_2d");
+        camera.position = { x: 10, y: 6 };
+        camera.zoom = 1.1;
+        camera.rotation = 0.15;
+        const back = new B.BrioLayer({ name: "back", order: -2, policy: "static" });
+        const far = new B.BrioLayer({
+            name: "far",
+            order: -1,
+            policy: "parallax",
+            scrollFactor: { x: 0.5, y: 0.5 },
+        });
+        const plain = new B.BrioLayer({ name: "plain", order: 3, lightMask: 2 });
+        for (const layer of [back, far, plain]) game.addLayer(layer);
+        back.addPlane(
+            new B.BrioRasterPlane("floor", floorSprite, {
+                rect: { x: 0, y: 0.75, width: 1, height: 0.25 },
+            }),
+        );
+        const add = (name, sprite, x, y, size, layer, change) => {
+            const object = new B.BrioObject2D(name, sprite);
+            object.transform.position = { x, y };
+            object.transform.size = { x: size, y: size };
+            change?.(object);
+            game.addObject(object, layer);
+        };
+        add("backdrop", "spr_plain", -20, -20, 180, "back");
+        add("hill", "spr_plain", 150, 10, 70, "far", (o) => (o.tint = "#90a0ff"));
+        const world = B.DEFAULT_LAYER_NAME;
+        add("wall", "spr_wall", 20, 20, 64, world);
+        add("turned", "spr_wall", 100, 30, 64, world, (o) => (o.transform.rotation = 0.8));
+        add("mirrored", "spr_wall", 30, 95, 64, world, (o) => {
+            o.transform.flip = { x: true, y: false };
+        });
+        add("stripes", "spr_plain", 170, 90, 40, world, (o) => (o.material = "mat_stripes"));
+        add("glow", "spr_plain", 130, 110, 30, world, (o) => {
+            o.blendMode = "additive";
+            o.tint = "#402000";
+        });
+        add("sign", "spr_plain", 200, 140, 20, "plain");
+        const light = (name, x, y, options) => {
+            const lamp = new B.BrioLight2D(name, options);
+            lamp.transform.position = { x, y };
+            game.addObject(lamp);
+        };
+        light("night", 0, 0, { type: "global", color: "#405078", layerMask: 1 });
+        light("torch", 90, 70, { color: "#ffb060", energy: 1.3, range: 90, height: 20 });
+        light("hole", 190, 40, { color: "#ffffff", energy: 0.4, range: 50, blend: "sub" });
+        light("fog", 50, 140, { color: "#60ff80", energy: 0.7, range: 50, blend: "mix" });
+        return [camera];
+    },
+};
+
 /** Light over smoke over a dark picture, both stopped at one moment of the lives of their particles. */
 const particles = {
     dimension: "hybrid",
@@ -964,6 +1066,7 @@ export const scenes = {
     layers,
     particles,
     tints,
+    lights2d,
     split: split(240),
     "split-odd": split(241),
     scaled: scaled("linear"),

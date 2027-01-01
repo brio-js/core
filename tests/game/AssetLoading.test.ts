@@ -7,7 +7,7 @@ import { BrioModel } from "../../src/assets/BrioModel";
 import { BrioShader } from "../../src/assets/BrioShader";
 import { BrioSprite } from "../../src/assets/BrioSprite";
 import { BrioSpriteSheet } from "../../src/assets/BrioSpriteSheet";
-import { TextureRegistry } from "../../src/assets/BrioTexture";
+import { BrioTexture, TextureRegistry } from "../../src/assets/BrioTexture";
 import { BrioScene } from "../../src/core/BrioScene";
 import { BrioConsole } from "../../src/debugging/BrioConsole";
 import { BrioGame } from "../../src/game/BrioGame";
@@ -454,5 +454,42 @@ describe("BrioFont", () => {
         await font.load();
         expect(font.isLoaded).toBe(false);
         expect(report.mock.calls.map(String)[0]).toMatch(/^warn,.*fallback font/);
+    });
+});
+
+describe("normal maps of sprites", () => {
+    const relief = (name: string, src: string, normals: string): BrioSprite => {
+        const sprite = new BrioSprite(name, src);
+        sprite.normalMap = new BrioTexture(normals);
+        return sprite;
+    };
+
+    it("load with the sprite and are freed with the last one that uses them", async () => {
+        const requested = stubImages();
+        const game = newGame();
+        const sprite = relief("spr_wall", "wall.png", "wall_n.png");
+        const twin = relief("spr_twin", "wall.png", "other_n.png");
+        game.preload(() => [sprite, twin]);
+        await game.ready();
+        expect(requested).toContain("wall_n.png");
+        expect(must(sprite.normalMap).element.complete).toBe(true);
+        expect(must(twin.normalMap).src).toBe("other_n.png");
+        const { normalMap } = sprite;
+        game.unloadAsset(sprite);
+        expect(released).toContain(normalMap);
+        expect(released).not.toContain(twin.normalMap);
+    });
+
+    it("fail the load by default, and leave the sprite flat under placeholders", async () => {
+        stubImages((src) => src === "broken.png");
+        const game = newGame();
+        const sprite = relief("spr_wall", "wall.png", "broken.png");
+        await expect(game.loadAssets([sprite])).rejects.toThrow(
+            "Failed to load the normal map of the sprite 'spr_wall' from 'broken.png'",
+        );
+        await game.loadAssets([sprite], { onError: "placeholder" });
+        expect(sprite.normalMap).toBeUndefined();
+        expect(sprite.element.src).toBe("wall.png");
+        expect(sprite.size).toEqual({ x: 8, y: 8 });
     });
 });

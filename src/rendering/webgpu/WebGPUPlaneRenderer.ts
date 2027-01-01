@@ -64,6 +64,7 @@ export class WebGPUPlaneRenderer {
      * @param device Device that owns the pipeline and buffers
      * @param resources Texture uploads and samplers of the backend
      * @param canvasLayout Layout of the bind group with the canvas size (group 0)
+     * @param lightsLayout Layout of the bind group with the 2D lights (group 2)
      * @param format Format of the canvas
      * @param samples Samples per pixel of the canvas
      */
@@ -71,6 +72,7 @@ export class WebGPUPlaneRenderer {
         device: GPUDevice,
         resources: WebGPUResources,
         canvasLayout: GPUBindGroupLayout,
+        lightsLayout: GPUBindGroupLayout,
         format: GPUTextureFormat,
         samples: number,
     ) {
@@ -87,7 +89,9 @@ export class WebGPUPlaneRenderer {
         });
         const module = device.createShaderModule({ code: PLANE_WGSL });
         this.#pipeline = device.createRenderPipeline({
-            layout: device.createPipelineLayout({ bindGroupLayouts: [canvasLayout, this.#layout] }),
+            layout: device.createPipelineLayout({
+                bindGroupLayouts: [canvasLayout, this.#layout, lightsLayout],
+            }),
             vertex: {
                 module,
                 buffers: [
@@ -189,7 +193,7 @@ export class WebGPUPlaneRenderer {
         if (this.#count > 0) this.#planes.upload();
     }
 
-    /** Encodes the draw of one queued plane; the canvas size is bound as group 0. */
+    /** Encodes the draw of one queued plane; the canvas size is bound as group 0 and the lights as group 2. */
     public draw(pass: GPURenderPassEncoder, index: number): void {
         pass.setPipeline(this.#pipeline);
         pass.setVertexBuffer(0, this.#planes.buffer);

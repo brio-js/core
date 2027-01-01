@@ -118,6 +118,7 @@ describe("game.ui.mount", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            listenToPointers: () => {},
         });
         expect(() => ui.mount("hud")).toThrow(/need a document/);
         const canvas = document.createElement("canvas");

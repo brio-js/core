@@ -45,6 +45,7 @@ const SCENES = [
     "layers",
     "particles",
     "tints",
+    "lights2d",
     "split",
     "split-odd",
     "scaled",

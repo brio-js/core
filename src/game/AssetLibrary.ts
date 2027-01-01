@@ -67,7 +67,8 @@ function kindOf(asset: PreloadAsset): BrioAssetKind {
 function sourceOf(asset: PreloadAsset): string | undefined {
     if (asset instanceof BrioSprite) {
         const rect = asset.sourceRect;
-        return rect ? `${asset.src}|${rect.x},${rect.y},${rect.width},${rect.height}` : asset.src;
+        const image = asset.normalMap ? `${asset.src}|${asset.normalMap.src}` : asset.src;
+        return rect ? `${image}|${rect.x},${rect.y},${rect.width},${rect.height}` : image;
     }
     if (asset instanceof BrioSpriteSheet) {
         const { cellWidth, cellHeight, columns, rows } = asset;
@@ -368,6 +369,7 @@ export class AssetLibrary {
         if (asset instanceof BrioSprite) {
             this.#host.releaseSprite(asset, this.#showsImage(asset.src));
             this.#freeImage(asset.texture);
+            if (asset.normalMap) this.#freeImage(asset.normalMap);
         } else if (asset instanceof BrioSpriteSheet || asset instanceof BrioAtlas) {
             this.#freeImage(asset.texture);
         } else if (asset instanceof BrioAudio) {
@@ -406,16 +408,30 @@ export class AssetLibrary {
     /** Frees `texture` (GPU copies and decoded bitmap) unless a loaded asset still shows it. */
     #freeImage(texture: BrioTexture): void {
         const a = this.#assets;
-        for (const sprite of a.sprites.values()) if (sprite.texture === texture) return;
+        for (const sprite of a.sprites.values()) {
+            if (sprite.texture === texture || sprite.normalMap === texture) return;
+        }
         for (const sheet of a.spriteSheets.values()) if (sheet.texture === texture) return;
         for (const atlas of a.atlases.values()) if (atlas.texture === texture) return;
         for (const material of a.materials.values()) {
             if (material.textures.includes(texture)) return;
         }
-        for (const asset of this.#owners.keys()) if (imageOf(asset) === texture) return;
+        for (const asset of this.#owners.keys()) {
+            if (imageOf(asset) === texture) return;
+            if (asset instanceof BrioSprite && asset.normalMap === texture) return;
+        }
         this.#host.releaseTexture(texture);
         texture.dispose();
         TextureRegistry.release(texture);
+    }
+}
+
+/** Loads the image of `texture`, which is `what` for the message of a failure. */
+async function loadImage(texture: BrioTexture, what: string, files: AssetFiles): Promise<void> {
+    try {
+        await texture.loadImage(files);
+    } catch (cause) {
+        throw new Error(`Failed to load ${what} from '${texture.src}'.`, { cause });
     }
 }
 
@@ -425,13 +441,12 @@ async function loadFiles(
     files: AssetFiles,
 ): Promise<void> {
     if (asset instanceof BrioSprite) {
-        try {
-            await asset.texture.loadImage(files);
-        } catch (cause) {
-            throw new Error(`Failed to load the sprite '${asset.name}' from '${asset.src}'.`, {
-                cause,
-            });
-        }
+        const { normalMap } = asset;
+        await Promise.all([
+            loadImage(asset.texture, `the sprite '${asset.name}'`, files),
+            normalMap &&
+                loadImage(normalMap, `the normal map of the sprite '${asset.name}'`, files),
+        ]);
         asset.measure();
     } else if (asset instanceof BrioSpriteSheet) {
         try {
@@ -454,6 +469,13 @@ async function showPlaceholder(
     asset: Exclude<PreloadAsset, BrioMesh | BrioMaterial>,
 ): Promise<void> {
     if (asset instanceof BrioSprite) {
+        const relief = asset.normalMap;
+        asset.normalMap = undefined;
+        // Only the normal map is missing: the sprite is drawn without its relief
+        if (relief && asset.element.naturalWidth > 0) {
+            asset.measure();
+            return;
+        }
         // Regions of the image keep their place, so the sprite covers the whole of it
         const rect = asset.sourceRect;
         await asset.texture.usePlaceholder(

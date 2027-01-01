@@ -69,6 +69,13 @@ export class BrioAtlas {
     }
 
     /**
+     * Normal map of the whole atlas, given to the sprites created from now on (`BrioSprite.normalMap`).
+     *
+     * @default undefined
+     */
+    public normalMap?: BrioTexture;
+
+    /**
      * Unique identifier of the `BrioAtlas`.
      *
      * @example
@@ -203,6 +210,7 @@ export class BrioAtlas {
             region,
         );
         sprite.size = { x: region.width, y: region.height };
+        sprite.normalMap = this.normalMap;
         return sprite;
     }
 

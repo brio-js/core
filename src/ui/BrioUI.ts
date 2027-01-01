@@ -1,4 +1,5 @@
 import { BrioConsole } from "../debugging/BrioConsole";
+import type { BrioInputEvent, BrioInputListener } from "../input/BrioInputEvents";
 import { BrioStateRegistry } from "./BrioStateRegistry";
 import { BrioDOMRoot, type BrioDOMRootOptions, type BrioDOMRootView } from "./BrioDOMRoot";
 
@@ -42,6 +43,8 @@ export interface BrioUIHost {
     openScenes(): readonly BrioUIOwner[];
     /** Records a handled request while `game.input.record()` runs. */
     recordRequest(name: string, payload: unknown): void;
+    /** Receives every mouse and touch event from now on, or none with `undefined`. */
+    listenToPointers(sink: BrioInputListener | undefined): void;
 }
 
 /**
@@ -72,12 +75,46 @@ export interface BrioUIView extends BrioDOMRootView {
     isPressed(action: string): boolean;
 }
 
+/**
+ * A tree of canvas widgets, as `game.ui` drives it. The widgets are an optional module, so the core only knows this.
+ *
+ * @internal
+ */
+export interface BrioUISurface {
+    /**
+     * Handles the pointer events of the frame, before the game code runs. Those that stay in it become `undefined`.
+     *
+     * @param covered Whether the mouse is on a surface above this one
+     * @returns Whether the mouse is on this one, or cannot reach those below
+     */
+    beginFrame(
+        events: (BrioInputEvent | undefined)[],
+        deltaTime: number,
+        covered: boolean,
+    ): boolean;
+    /** Whether focus navigation goes to this surface: it is shown and has something to focus. */
+    readonly takesFocus: boolean;
+    /** Moves the focus, or changes the focused slider. */
+    navigate(dx: number, dy: number): void;
+    /** Activates the focused widget. */
+    accept(): void;
+    /** Whether nothing under this surface takes the pointer or the focus. */
+    readonly isModal: boolean;
+    /** Places the widgets, before the frame is drawn. */
+    layout(): void;
+    /** Position among the surfaces: higher ones are drawn later and take the pointer first. */
+    readonly order: number;
+    dispose(): void;
+}
+
 const FOCUSABLE =
     'a[href],button,input,select,textarea,summary,[tabindex]:not([tabindex="-1"]),[contenteditable=""],[contenteditable="true"]';
 
 interface QueuedMessage {
     readonly name: string;
     readonly payload: unknown;
+    /** Sent by a canvas widget: a replay sends it again on its own, from the recorded pointer and keys. */
+    readonly isDerived: boolean;
 }
 
 /** Whether the optional focus navigation `action` was pressed this frame. */
@@ -142,6 +179,14 @@ export class BrioUI {
     #resizeObserver: ResizeObserver | undefined = undefined;
     #paused = false;
     #rootCount = 0;
+    /** Trees of canvas widgets, the one on top last. */
+    readonly #surfaces: BrioUISurface[] = [];
+    readonly #pointerEvents: (BrioInputEvent | undefined)[] = [];
+    readonly #pointerSink = (event: BrioInputEvent): void => {
+        this.#pointerEvents.push(event);
+    };
+    /** Whether the code of canvas widgets runs now. */
+    #inSurface = false;
     /** Focus navigation actions, or `undefined` (the default) to leave focus to the browser. */
     public focusNavigation: BrioFocusNavigation | undefined = undefined;
     #inFrame = false;
@@ -218,7 +263,11 @@ export class BrioUI {
      * ```
      */
     public send<P = unknown>(name: string, payload?: P): void {
-        this.#requests.push({ name, payload: copyPayload(payload) });
+        this.#requests.push({
+            name,
+            payload: copyPayload(payload),
+            isDerived: this.#inSurface,
+        });
         this.#schedule();
     }
 
@@ -235,7 +284,7 @@ export class BrioUI {
      */
     public notify<P = unknown>(name: string, payload?: P): void {
         if (!this.#listeners.has(name)) return;
-        this.#notices.push({ name, payload: copyPayload(payload) });
+        this.#notices.push({ name, payload: copyPayload(payload), isDerived: false });
         this.#schedule();
     }
 
@@ -273,6 +322,8 @@ export class BrioUI {
         this.#paused = value;
         for (const root of this.#roots) root.setPaused(value);
         if (value) this.#schedule();
+        // Canvas widgets do not react without frames: what the player pressed meanwhile is not for them
+        else this.#pointerEvents.length = 0;
     }
 
     // #region --> DOM ROOTS
@@ -391,10 +442,98 @@ export class BrioUI {
         this.#resizeObserver.observe(view.container);
     }
 
+    // #endregion
+
+    // #region --> CANVAS WIDGETS
+
+    /**
+     * Connects a tree of canvas widgets to the frame.
+     *
+     * @internal Called by `BrioUICanvas`.
+     */
+    public addSurface(surface: BrioUISurface): void {
+        this.#surfaces.push(surface);
+        this.#host.listenToPointers(this.#pointerSink);
+    }
+
+    /** @internal Called by `BrioUICanvas`. */
+    public removeSurface(surface: BrioUISurface): void {
+        const i = this.#surfaces.indexOf(surface);
+        if (i >= 0) this.#surfaces.splice(i, 1);
+        if (this.#surfaces.length === 0) this.#host.listenToPointers(undefined);
+    }
+
+    /**
+     * Places the canvas widgets that changed.
+     *
+     * @internal Called by `BrioGame` before it draws a frame.
+     */
+    public layoutSurfaces(): void {
+        for (let i = 0; i < this.#surfaces.length; i++) this.#surfaces[i].layout();
+    }
+
+    /** Gives the pointer events to the surfaces, the one on top first. */
+    #updateSurfaces(deltaTime: number): void {
+        const surfaces = this.#surfaces;
+        if (surfaces.length === 0) return;
+        // Insertion sort: the order rarely changes, and `sort()` allocates
+        for (let i = 1; i < surfaces.length; i++) {
+            const surface = surfaces[i];
+            let j = i - 1;
+            for (; j >= 0 && surfaces[j].order > surface.order; j--) surfaces[j + 1] = surfaces[j];
+            surfaces[j + 1] = surface;
+        }
+        const events = this.#pointerEvents;
+        this.#inSurface = true;
+        try {
+            let covered = false;
+            for (let i = surfaces.length - 1; i >= 0; i--) {
+                // A handler may remove surfaces, its own among them
+                if (i >= surfaces.length) continue;
+                covered = surfaces[i].beginFrame(events, deltaTime, covered) || covered;
+            }
+        } finally {
+            this.#inSurface = false;
+            if (events.length > 0) events.length = 0;
+        }
+    }
+
+    /** The surface that focus navigation moves in: the highest one with something to focus. */
+    #focusedSurface(): BrioUISurface | undefined {
+        for (let i = this.#surfaces.length - 1; i >= 0; i--) {
+            const surface = this.#surfaces[i];
+            if (surface.takesFocus) return surface;
+            if (surface.isModal) return undefined;
+        }
+        return undefined;
+    }
+
+    #navigateSurfaces(nav: BrioFocusNavigation, view: BrioUIView): void {
+        const surface = this.#focusedSurface();
+        if (!surface) return;
+        this.#inSurface = true;
+        try {
+            const dx = (pressed(view, nav.right) ? 1 : 0) - (pressed(view, nav.left) ? 1 : 0);
+            const dy = (pressed(view, nav.down) ? 1 : 0) - (pressed(view, nav.up) ? 1 : 0);
+            if (dx !== 0 || dy !== 0) surface.navigate(dx, dy);
+            if (pressed(view, nav.accept)) surface.accept();
+        } finally {
+            this.#inSurface = false;
+        }
+    }
+
+    // #endregion
+
     #navigateFocus(): void {
         const nav = this.focusNavigation;
         const view = this.#view;
-        if (nav === undefined || view === undefined || this.#roots.length === 0) return;
+        if (nav === undefined || view === undefined) return;
+        // DOM roots are above the canvas, so theirs is the focus while they show a control
+        if (this.#surfaces.length > 0 && !this.#hasControls()) {
+            this.#navigateSurfaces(nav, view);
+            return;
+        }
+        if (this.#roots.length === 0) return;
         // Runs every frame while navigation is on: a helper function instead of a closure created per frame
         if (pressed(view, nav.accept)) {
             const focused = this.#focusedInRoots();
@@ -439,6 +578,14 @@ export class BrioUI {
         best?.focus();
     }
 
+    /** Whether a shown DOM root has a control to focus. */
+    #hasControls(): boolean {
+        for (const root of this.#roots) {
+            if (root.isShown && root.element.querySelector(FOCUSABLE)) return true;
+        }
+        return false;
+    }
+
     #focusedInRoots(): HTMLElement | undefined {
         const active = typeof document !== "undefined" ? document.activeElement : null;
         if (!(active instanceof HTMLElement)) return undefined;
@@ -449,16 +596,16 @@ export class BrioUI {
         return undefined;
     }
 
-    // #endregion
-
     /**
      * Runs the handlers of the requests queued before this frame. Requests sent by the handlers wait for the next
      * frame.
      *
      * @internal Called by `BrioGame` at the start of a frame, after the input frame opens.
+     * @param deltaTime Real seconds since the last frame
      */
-    public beginFrame(): void {
+    public beginFrame(deltaTime: number = 0): void {
         this.#inFrame = true;
+        this.#updateSurfaces(deltaTime);
         this.#handleRequests();
         this.#navigateFocus();
     }
@@ -485,6 +632,7 @@ export class BrioUI {
         this.#notices = [];
         this.#warned.clear();
         for (const root of [...this.#roots]) root.remove();
+        for (const surface of [...this.#surfaces]) surface.dispose();
         this.#resizeObserver?.disconnect();
         this.#resizeObserver = undefined;
         this.focusNavigation = undefined;
@@ -512,7 +660,7 @@ export class BrioUI {
         let failed = false;
         const scene = this.#host.activeScene();
         for (let i = 0; i < requests.length; i++) {
-            const { name, payload } = requests[i];
+            const { name, payload, isDerived } = requests[i];
             const owners = this.#handlers.get(name);
             const handler =
                 (scene !== undefined ? owners?.get(scene) : undefined) ??
@@ -528,7 +676,7 @@ export class BrioUI {
                 }
                 continue;
             }
-            this.#host.recordRequest(name, payload);
+            if (!isDerived) this.#host.recordRequest(name, payload);
             try {
                 handler(payload);
             } catch (error) {

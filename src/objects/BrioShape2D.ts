@@ -80,6 +80,19 @@ let rasterVersion = 0;
 /** One white pixel, stretched and tinted into rectangles and lines: they share batches with sprites. */
 let whitePixel: Surface | undefined;
 const frame = new Affine2D();
+/**
+ * The parallelogram being queued, in the pixels of its shape: a corner, then two sides. Numbers passed as arguments
+ * would each be an object in every frame.
+ */
+const quad = new Float64Array(6);
+
+function setBox(x: number, y: number, width: number, height: number): void {
+    quad[0] = x;
+    quad[1] = y;
+    quad[2] = width;
+    quad[3] = quad[4] = 0;
+    quad[5] = height;
+}
 
 function createSurface(): Surface {
     if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(1, 1);
@@ -245,7 +258,7 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
     public set geometry(value: BrioShapeGeometry) {
         this.#geometry = value;
         this.#measure();
-        this.#changed();
+        this.#reshaped();
     }
 
     /** Color inside, or `""` for none. */
@@ -256,7 +269,7 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         if (color === this.#fill) return;
         inkOf(color, NO_TINT);
         this.#fill = color;
-        this.#changed();
+        this.#recolored();
     }
 
     /** Color of the outline, or `""` for none. */
@@ -267,7 +280,7 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         if (color === this.#stroke) return;
         inkOf(color, NO_TINT);
         this.#stroke = color;
-        this.#changed();
+        this.#recolored();
     }
 
     /** Width of the outline, centered on the edge. */
@@ -278,7 +291,7 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         if (value === this.#strokeWidth) return;
         this.#strokeWidth = Math.max(0, value);
         this.#measure();
-        this.#changed();
+        this.#reshaped();
     }
 
     /** @internal */
@@ -390,10 +403,16 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         if (this.#geometry !== state.geometry) this.geometry = state.geometry;
     }
 
-    #changed(): void {
-        this.#inkTint = -1;
+    /** The shape changed, and its colors did not: a bar that grows in every frame does not read them again. */
+    #reshaped(): void {
         this.#revision++;
         this.transform.markDirty();
+    }
+
+    /** A color changed. */
+    #recolored(): void {
+        this.#inkTint = -1;
+        this.#reshaped();
     }
 
     /** Colors multiplied by the tint of the object, read again when one of them changed. */
@@ -424,7 +443,9 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
                 bottom = i === 0 ? point.y : Math.max(bottom, point.y);
             }
         }
-        this.transform.size = { x: Math.max(0, right), y: Math.max(0, bottom) };
+        const size = this.transform.size;
+        size.x = Math.max(0, right);
+        size.y = Math.max(0, bottom);
         const margin = this.#strokeWidth / 2;
         this.#bounds[0] = left - margin;
         this.#bounds[1] = top - margin;
@@ -474,22 +495,22 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         }
     }
 
-    /** Queues a parallelogram of one color: its corner and two sides, in the pixels of the shape. */
+    /** Queues the parallelogram in `quad` in one color. */
     #queueBox(
         queue: (draw: Readonly<SpriteDraw>) => boolean,
         m: Readonly<Affine2D>,
         draw: SpriteDraw,
         ink: Ink,
         opacity: number,
-        x: number,
-        y: number,
-        ux: number,
-        uy: number,
-        vx: number,
-        vy: number,
     ): number {
         const image = whiteImage();
         if (!image) return -1;
+        const x = quad[0];
+        const y = quad[1];
+        const ux = quad[2];
+        const uy = quad[3];
+        const vx = quad[4];
+        const vy = quad[5];
         if ((ux === 0 && uy === 0) || (vx === 0 && vy === 0)) return 0;
         draw.image = image;
         draw.version = 0;
@@ -522,9 +543,13 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         if (!ink || length === 0) return 0;
         const nx = (-dy / length) * this.#strokeWidth;
         const ny = (dx / length) * this.#strokeWidth;
-        const x = from.x - nx / 2;
-        const y = from.y - ny / 2;
-        return this.#queueBox(queue, m, draw, ink, opacity, x, y, dx, dy, nx, ny);
+        quad[0] = from.x - nx / 2;
+        quad[1] = from.y - ny / 2;
+        quad[2] = dx;
+        quad[3] = dy;
+        quad[4] = nx;
+        quad[5] = ny;
+        return this.#queueBox(queue, m, draw, ink, opacity);
     }
 
     #queueRectangle(
@@ -533,11 +558,14 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         draw: SpriteDraw,
         opacity: number,
     ): number {
-        const { x: width, y: height } = this.transform.size;
+        const size = this.transform.size;
+        const width = size.x;
+        const height = size.y;
         let queued = 0;
         const fill = this.#fillInk;
         if (fill) {
-            const drawn = this.#queueBox(queue, m, draw, fill, opacity, 0, 0, width, 0, 0, height);
+            setBox(0, 0, width, height);
+            const drawn = this.#queueBox(queue, m, draw, fill, opacity);
             if (drawn < 0) return -1;
             queued += drawn;
         }
@@ -548,17 +576,18 @@ export class BrioShape2D extends BrioObject2D implements SelfDrawn2D {
         const across = width + w;
         // An outline wider than the rectangle covers it whole
         if (w >= width || w >= height) {
-            const box = [-h, -h, across, 0, 0, height + w] as const;
-            return queued + Math.max(0, this.#queueBox(queue, m, draw, stroke, opacity, ...box));
+            setBox(-h, -h, across, height + w);
+            return queued + Math.max(0, this.#queueBox(queue, m, draw, stroke, opacity));
         }
         const inside = height - w;
-        queued += Math.max(
-            0,
-            this.#queueBox(queue, m, draw, stroke, opacity, -h, -h, across, 0, 0, w),
-        );
-        this.#queueBox(queue, m, draw, stroke, opacity, -h, height - h, across, 0, 0, w);
-        this.#queueBox(queue, m, draw, stroke, opacity, -h, h, w, 0, 0, inside);
-        this.#queueBox(queue, m, draw, stroke, opacity, width - h, h, w, 0, 0, inside);
+        setBox(-h, -h, across, w);
+        queued += Math.max(0, this.#queueBox(queue, m, draw, stroke, opacity));
+        setBox(-h, height - h, across, w);
+        this.#queueBox(queue, m, draw, stroke, opacity);
+        setBox(-h, h, w, inside);
+        this.#queueBox(queue, m, draw, stroke, opacity);
+        setBox(width - h, h, w, inside);
+        this.#queueBox(queue, m, draw, stroke, opacity);
         return queued + 3;
     }
 
