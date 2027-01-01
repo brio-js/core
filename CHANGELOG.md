@@ -32,12 +32,16 @@ While the major version is `0`, minor releases may include breaking changes.
   and changes only the picture. `BRIO_QUALITY` holds the settings behind the names.
 - Guide [From an empty folder to an installable game](./docs/guides/SHIP_A_GAME.md) (X-03): a build that installs from the browser
   and runs without a network, a desktop program with Electron and a mobile project with Capacitor.
+- **Touch controls drawn in the game** (U-06): `BrioUIVirtualStick` and `BrioUIVirtualButton`, widgets of a `BrioUICanvas` that drive
+  the same `{ device: "virtual", control }` bindings as the HTML ones. `floating: true` brings the stick under the finger. Their
+  looks are `virtualStick` and `virtualButton` of the theme.
 - Example `2d-meadow`: a walk through grass and flowers that bend, with flowers that swing on after a touch.
 
 ### Fixed
 
 - Objects of one material could be drawn together although only some of them receive shadows (`receiveShadow`), and then all
   looked like the first. The order of the draws left out the features added in 0.8 to 0.10.
+- With two fingers on one slider of a canvas interface, only the first moves it.
 - A `BrioShader` that fails to compile is reported once per version, and not once for each kind of mesh that uses it.
 
 ## [0.10.0] - 2027-01-01

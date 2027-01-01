@@ -55,16 +55,25 @@ export class BrioVirtualInput {
             x,
             y,
         });
-        let state = this.#controls.get(event.control);
+        this.apply(event.control, event.down, x, y);
+    }
+
+    /**
+     * Applies a state without recording it: a canvas widget reports what a pointer did, and a replay has the pointer.
+     *
+     * @internal
+     */
+    public apply(control: string, down: boolean, x: number, y: number): void {
+        let state = this.#controls.get(control);
         if (state === undefined) {
             state = { x: 0, y: 0, down: false, pressedEdge: false, releasedEdge: false };
-            this.#controls.set(event.control, state);
+            this.#controls.set(control, state);
         }
-        if (event.down && !state.down) state.pressedEdge = true;
-        if (!event.down && state.down) state.releasedEdge = true;
-        state.down = event.down;
-        state.x = event.down ? x : 0;
-        state.y = event.down ? y : 0;
+        if (down && !state.down) state.pressedEdge = true;
+        if (!down && state.down) state.releasedEdge = true;
+        state.down = down;
+        state.x = down ? x : 0;
+        state.y = down ? y : 0;
     }
 
     /**

@@ -90,6 +90,10 @@ import { BrioUIImage as UIImage } from "./ui/widgets/BrioUIImage";
 import { BrioUIButton as UIButton } from "./ui/widgets/BrioUIButton";
 import { BrioUIProgressBar as UIProgressBar } from "./ui/widgets/BrioUIProgressBar";
 import { BrioUISlider as UISlider } from "./ui/widgets/BrioUISlider";
+import {
+    BrioUIVirtualButton as UIVirtualButton,
+    BrioUIVirtualStick as UIVirtualStick,
+} from "./ui/widgets/BrioUIVirtualControls";
 import { BrioUIWidget as UIWidget } from "./ui/widgets/BrioUIWidget";
 import { BrioLoadingTracker as LoadingTracker } from "./game/BrioLoadingTracker";
 import { BrioSceneLoad as SceneLoad } from "./game/BrioSceneLoad";
@@ -292,6 +296,11 @@ export type { BrioUIImageOptions } from "./ui/widgets/BrioUIImage";
 export type { BrioUIButtonOptions } from "./ui/widgets/BrioUIButton";
 export type { BrioUIProgressBarOptions } from "./ui/widgets/BrioUIProgressBar";
 export type { BrioUISliderOptions } from "./ui/widgets/BrioUISlider";
+export type {
+    BrioUIVirtualButtonOptions,
+    BrioUIVirtualControlOptions,
+    BrioUIVirtualStickOptions,
+} from "./ui/widgets/BrioUIVirtualControls";
 export type { BrioUIAnchor, BrioUISize, BrioUIWidgetOptions } from "./ui/widgets/BrioUIWidget";
 export type {
     BrioUIBoxStyle,
@@ -302,6 +311,8 @@ export type {
     BrioUITextStyle,
     BrioUITheme,
     BrioUIThemeOptions,
+    BrioUIVirtualButtonStyle,
+    BrioUIVirtualStickStyle,
 } from "./ui/widgets/BrioUITheme";
 export type { LightingEnvironment } from "./rendering/lighting";
 export type { BrioRandomSeed } from "./math/BrioRandom";
@@ -684,6 +695,8 @@ export {
     UIButton as BrioUIButton,
     UIProgressBar as BrioUIProgressBar,
     UISlider as BrioUISlider,
+    UIVirtualButton as BrioUIVirtualButton,
+    UIVirtualStick as BrioUIVirtualStick,
     UIWidget as BrioUIWidget,
     TextReveal as BrioTextReveal,
     parseTextMarkup,
@@ -834,6 +847,8 @@ const Brio = {
     UIButton,
     UIProgressBar,
     UISlider,
+    UIVirtualButton,
+    UIVirtualStick,
     UIWidget,
     TextReveal,
     parseTextMarkup,

@@ -296,7 +296,15 @@ After each build, copy it into the app and open the project:
 npm run build && npx cap sync && npx cap open android
 ```
 
-A phone has no keyboard: call `game.useTouch()` and read `game.touch`, or show buttons (see [Core concepts](../../README.md#core-concepts)).
+A phone has no keyboard. In `src/main.js`, import `BrioUICanvas` and `BrioUIVirtualStick` too, and add a stick for the thumb, which
+shows itself on touch screens only:
+
+```js
+const controls = new BrioUICanvas(game, { name: "controls", padding: 24 });
+controls.add(new BrioUIVirtualStick({ control: "move", anchor: "bottom-left" }));
+game.input.bind("left", "ArrowLeft", "a", { device: "virtual", control: "move", axis: 0, direction: -1 });
+game.input.bind("right", "ArrowRight", "d", { device: "virtual", control: "move", axis: 0, direction: 1 });
+```
 
 ## 6. Before you publish
 

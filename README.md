@@ -288,7 +288,7 @@ versions (see the breaking changes in [`CHANGELOG.md`](./CHANGELOG.md)).
 | Tweens and sprite animation | `BrioTween` with easing curves and per-object sprite clips (`BrioSpriteAnimator`), since v0.3; a state machine for sprite and skeletal clips (`BrioAnimationStateMachine`), with blend spaces and root motion for skeletons, since v0.6; inverse kinematics, look-at and spring bones (`@brio-js/core/procedural`) and `BrioSpring` since v0.7 |
 | Tools | Systems with frame phases, a profiler with a stats overlay, frame capture, and input injection, recording and replay (since v0.3) |
 | Storage | `state`, `session`, `local`, and IndexedDB in v0.2; per-game namespaces, OPFS files, file export and import, and quota handling since v0.3 |
-| Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets for menus and HUDs (since v0.9); the React package is planned |
+| Interface | State stores, requests and notices, DOM roots over the canvas, touch controls, and a dialogue runner with text reveal (since v0.3); canvas widgets for menus and HUDs (since v0.9), and for touch controls (on `develop`); the React package is planned |
 
 Known issues and the roadmap are tracked in [`docs/ROADMAP.md`](./docs/ROADMAP.md); release notes are in
 [`CHANGELOG.md`](./CHANGELOG.md).

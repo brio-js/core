@@ -1,3 +1,4 @@
+import type { BrioVirtualInput } from "../../input/BrioVirtualInput";
 import type { BrioObject2D } from "../../objects/BrioObject2D";
 import type { Vec2 } from "../../math/vec2";
 import type { BrioStateBinding } from "../BrioStateStore";
@@ -70,6 +71,8 @@ export interface BrioUIWidgetHost {
     hide(object: BrioObject2D): void;
     /** Size of a loaded sprite. */
     spriteSize(name: string): Readonly<Vec2> | undefined;
+    /** On-screen controls of the game. */
+    readonly virtualInput: BrioVirtualInput;
     /** Forgets a widget that left: the focus, the mouse over it, the finger on it. */
     forget(widget: BrioUIWidget): void;
 }
@@ -116,7 +119,8 @@ export function isBinding<T>(value: T | BrioStateBinding<T>): value is BrioState
 
 /**
  * Base of the canvas widgets: a box in the tree of a `BrioUICanvas`. The widgets are `BrioUIGroup`, `BrioUIPanel`,
- * `BrioUILabel`, `BrioUIImage`, `BrioUIButton`, `BrioUIProgressBar` and `BrioUISlider`.
+ * `BrioUILabel`, `BrioUIImage`, `BrioUIButton`, `BrioUIProgressBar`, `BrioUISlider`, `BrioUIVirtualButton` and
+ * `BrioUIVirtualStick`.
  */
 export abstract class BrioUIWidget {
     /** Name for `canvas.find()`. */
@@ -282,8 +286,9 @@ export abstract class BrioUIWidget {
         for (const child of this.children) child.unmount();
         for (const disconnect of this.#connected) disconnect();
         this.#connected.length = 0;
-        for (const part of this.parts) part.dispose();
+        // First, because a control that a finger holds draws itself once more when it is let go
         host.forget(this);
+        for (const part of this.parts) part.dispose();
         this.#hovered = this.#pressed = this.#shown = false;
         this.onUnmount();
         this.host = undefined;
@@ -383,9 +388,14 @@ export abstract class BrioUIWidget {
         return this.#active;
     }
 
-    /** Whether it can be focused and pressed. @internal */
+    /** Whether it reacts to a press. @internal */
     public get isInteractive(): boolean {
         return false;
+    }
+
+    /** Whether the keyboard and gamepads can focus it. @internal */
+    public get isFocusable(): boolean {
+        return this.isInteractive;
     }
 
     /** Whether it has a box that takes presses by default. @internal */
@@ -421,7 +431,13 @@ export abstract class BrioUIWidget {
     /** Changes its look after `isHovered`, `isPressed` or `isActive` changed. @internal */
     protected restyle(): void {}
 
-    /** A pointer went down on it, or moved while it holds it. @internal */
+    /** The first pointer went down on it. `drag()` follows. @internal */
+    public grab(_x: number, _y: number): void {}
+
+    /** The last pointer that held it left, or it can no longer react. @internal */
+    public letGo(): void {}
+
+    /** The first pointer went down on it, or moved while it holds it. @internal */
     public drag(_x: number, _y: number): void {}
 
     /** A press ended on it, or the accept action ran on it. @internal */

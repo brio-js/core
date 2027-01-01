@@ -86,7 +86,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-42 post-processing | Done (R-06, Q-03) | R-06, Q-03 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
-| WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
+| WP-45 input | Input map, injection and virtual controls, as HTML and as canvas widgets, done | U-06 |
 | WP-46 physics | Bodies in the `rigidBody` buffer and the fixed-phase step done (P-01 slice 1); queries and `game.pick` done (P-02); controller and mesh colliders done (P-03, P-04); colliders in the buffer open | P-01 to P-04 |
 | WP-47 spatial audio | Positional audio (S-01), music (S-03) and the voice budget with custom buses (S-02), reverb zones and occlusion (S-04) done | S-04 |
 | WP-48 profiler | Stats overlay, profiler, GPU timer, wireframe and bounds views and frame capture done (X-01); the other views come with their packages | X-01 |
@@ -1375,8 +1375,7 @@ and the heap scenario `widgets`. Decisions:
   widget wins over what is nearer to a side.
 - Nothing reacts while `game.pause()` stops the frames, since nothing would be drawn either: a pause menu keeps the frames
   running, as in the example.
-- Not here: text fields, scrolling and styled runs in a label (use a DOM root), widgets on a layer that a camera moves, and
-  the canvas versions of the virtual stick and button (U-05).
+- Not here: text fields, scrolling and styled runs in a label (use a DOM root), and widgets on a layer that a camera moves.
 
 #### U-03 DOM roots `[x]`
 
@@ -1475,7 +1474,15 @@ Done: `src/input/BrioVirtualInput.ts` (`game.input.virtual`), `src/ui/BrioVirtua
 - Controls feed the input map through a new binding device, `"virtual"`, over named controls, rather than calling actions directly: actions stay rebindable and saved in JSON, a stick works with `axis()` and `value()` like a gamepad stick, and the controls are part of recordings and replays as `"virtual"` input events.
 - The DOM controls use pointer events with pointer capture instead of touch events, so each finger stays with the control it pressed, multi-touch needs no identifier bookkeeping, and a mouse can test them on a desktop (`show: "always"`).
 - A stick follows its first finger only; more fingers on it keep it held but do not steer.
-- Only the DOM versions are built here, since U-03 was merged and U-02 was not. U-02 has landed since: the canvas-widget versions, which would report to the same `game.input.virtual`, are still open.
+- Only the DOM versions are built here, since U-03 was merged and U-02 was not. The canvas versions came later (below).
+
+Done (2027-01-01): `BrioUIVirtualStick` and `BrioUIVirtualButton` (`src/ui/widgets/BrioUIVirtualControls.ts`), which report to the same
+`game.input.virtual`. Tests: `tests/ui/BrioUIVirtualControls.test.ts` and `e2e/touch-controls.spec.ts`. Decisions:
+
+- They are pressed like buttons but never focused: a menu on the same canvas keeps the keyboard and gamepads.
+- What they report is not recorded, as with the requests of widgets: a replay has the touches that moved them.
+- The widget box is the area that takes the finger, so the `zone` of the HTML stick is `floating: true` with a larger box.
+- A control that is hidden, disabled or removed under a finger is let go, or its action would stay down.
 
 #### U-07 React renderer for canvas widgets `[ ]`
 

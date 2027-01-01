@@ -26,6 +26,7 @@ const METHODS = [
     "lineTo",
     "rect",
     "arc",
+    "arcTo",
     "clip",
     "fill",
     "stroke",
