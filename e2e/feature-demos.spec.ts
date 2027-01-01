@@ -1,4 +1,12 @@
-import { advanceFrames, expect, hideTexts, openExample, test, textOf } from "./fixtures";
+import {
+    advanceFrames,
+    expect,
+    hideTexts,
+    openExample,
+    skipFrames,
+    test,
+    textOf,
+} from "./fixtures";
 import type { Page } from "@playwright/test";
 
 // Whole flows of the demos of raster planes, layer scaling, glTF skeletons and level of detail: load, play by themselves,
@@ -37,7 +45,7 @@ test.describe("2d-raster-rally", () => {
 
     test("races by itself and matches its golden frames", async ({ page }) => {
         await openExample(page, PAGE, { frozen: true });
-        await advanceFrames(page, 150);
+        await skipFrames(page, 150);
         expect(await textOf(page, "txt_hud")).toMatch(/lap 1 .*autopilot\nperspective plane/);
         expect(await page.evaluate(() => window.__game().renderStats.rasterPlanes)).toBe(3);
         await hideTexts(page);
@@ -52,20 +60,20 @@ test.describe("2d-raster-rally", () => {
         await openExample(page, PAGE, { frozen: true });
         await advanceFrames(page, 2);
         await page.keyboard.down("ArrowUp");
-        await advanceFrames(page, 60);
+        await skipFrames(page, 60);
         await page.keyboard.up("ArrowUp");
         const text = await textOf(page, "txt_hud");
         expect(text).not.toContain("autopilot");
         expect(Number(/(\d+) km\/h/.exec(text)?.[1])).toBeGreaterThan(60);
         await page.keyboard.down("e");
-        await advanceFrames(page, 60);
+        await skipFrames(page, 60);
         await page.keyboard.up("e");
         expect(Number(/height (\d+)/.exec(await textOf(page, "txt_hud"))?.[1])).toBeGreaterThan(80);
     });
 
     test("draws on the 2D canvas alone", async ({ page }) => {
         await openExample(page, `${PAGE}?backend=canvas2d`, { frozen: true });
-        await advanceFrames(page, 30);
+        await skipFrames(page, 30);
         const stats = await page.evaluate(() => {
             const { rasterPlanes, gpuSprites2D } = window.__game().renderStats;
             return { rasterPlanes, gpuSprites2D };
@@ -81,7 +89,7 @@ test.describe("2d-scaling-arena", () => {
 
     test("zooms with the distance and matches its golden frame", async ({ page }) => {
         await openExample(page, PAGE, { frozen: true });
-        await advanceFrames(page, 20);
+        await skipFrames(page, 20);
         const zooms = [await zoomOf(page)];
         await hideTexts(page);
         await expect(page.locator("#game canvas")).toHaveScreenshot("arena.png");
@@ -106,9 +114,9 @@ test.describe("2d-scaling-arena", () => {
     test("walks and strikes with the keyboard", async ({ page }) => {
         await openExample(page, PAGE, { frozen: true });
         await page.keyboard.down("d");
-        await advanceFrames(page, 60);
+        await skipFrames(page, 60);
         const before = await positionOf(page, "obj_ember");
-        await advanceFrames(page, 40);
+        await skipFrames(page, 40);
         expect((await positionOf(page, "obj_ember")).x).toBeGreaterThan(before.x + 40);
         await page.keyboard.up("d");
         await page.keyboard.down("j");
@@ -128,7 +136,7 @@ test.describe("3d-skeleton-parade", () => {
 
     test("loads the skeleton, walks by itself and matches its golden frame", async ({ page }) => {
         await openExample(page, PAGE, { frozen: true });
-        await advanceFrames(page, 50);
+        await skipFrames(page, 50);
         const text = await textOf(page, "txt_hud");
         expect(text).toContain("7 skeletons of 17 bones");
         expect(text).toContain("clip: Walk");
@@ -150,14 +158,14 @@ test.describe("3d-skeleton-parade", () => {
         await page.keyboard.up("Shift");
         await page.keyboard.up("w");
         await page.keyboard.down("e");
-        await advanceFrames(page, 15);
+        await skipFrames(page, 15);
         await page.keyboard.up("e");
         expect(await textOf(page, "txt_hud")).toContain("clip: Idle + Wave (arm layer)");
         await page.keyboard.press("Space");
         await advanceFrames(page, 6);
         expect(await textOf(page, "txt_hud")).toContain("clip: Jump");
         expect((await positionOf(page, "obj_hero")).y).toBeGreaterThan(0.1);
-        await advanceFrames(page, 50);
+        await skipFrames(page, 50);
         expect(await textOf(page, "txt_hud")).toContain("clip: Idle");
     });
 });

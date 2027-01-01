@@ -697,7 +697,58 @@ export const SCENES = {
     },
 
     "post-processed": {
-        description: "one lit scene through the effect chain (bloom, color grading)",
-        pending: "R-06 (HDR target, MSAA and effect chain)",
+        description:
+            "400 lit cubes and 25 lamps through the effect chain (bloom, ACES tone mapping, color grading, vignette)",
+        objects: 425,
+        async build(B) {
+            const game = createGame(B, "3d", this.objects + 16);
+            // An identity lookup table, 16 colors per side
+            const table = new ImageData(256, 16);
+            for (let i = 0; i < 256 * 16; i++) {
+                table.data.set([(i % 16) * 17, (i >> 8) * 17, ((i >> 4) % 16) * 17, 255], i * 4);
+            }
+            const image = new B.BrioTexture("table", await createImageBitmap(table));
+            game.preload(() => [
+                B.BrioMesh.createBox("mesh_box", 0.8, 0.8, 0.8),
+                new B.BrioMaterial("mat_box", { color: "#8aa4c8" }),
+                new B.BrioMaterial("mat_lamp", { emissive: "#ffb347", emissiveIntensity: 5 }),
+            ]);
+            game.load(() => {
+                const out = [
+                    new B.BrioCamera3D("cam", {
+                        position: { x: 0, y: 12, z: 18 },
+                        target: { x: 0, y: 0, z: 0 },
+                        aspect: WIDTH / HEIGHT,
+                        toneMapping: "aces",
+                        effects: [
+                            new B.BrioBloom(),
+                            new B.BrioColorGrading({ image }),
+                            new B.BrioVignette(),
+                        ],
+                    }),
+                    new B.BrioLight("sun", "directional"),
+                ];
+                for (let i = 0; i < this.objects; i++) {
+                    const lamp = i >= 400;
+                    const box = new B.BrioObject3D(
+                        `box_${i}`,
+                        "mesh_box",
+                        lamp ? "mat_lamp" : "mat_box",
+                    );
+                    const [side, step] = lamp ? [5, 4] : [20, 1];
+                    const at = (n) => (n - (side - 1) / 2) * step;
+                    const n = lamp ? i - 400 : i;
+                    box.transform.position = {
+                        x: at(n % side),
+                        y: lamp ? 1 : 0,
+                        z: at(Math.floor(n / side)),
+                    };
+                    out.push(box);
+                }
+                return out;
+            });
+            await game.ready();
+            return { game, tick() {} };
+        },
     },
 };

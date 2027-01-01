@@ -90,6 +90,6 @@ Defined in [`scenes.js`](./scenes.js), built with the public API only:
 | `lod-10k`                | 10,000 instanced spheres with 3 levels of detail       | Level of detail (R-09)                |
 | `lod-10k-off`            | The same spheres without levels                        | For comparison                        |
 | `skinned-16`             | 16 skinned characters of 60 bones and 7,680 triangles  | GPU skinning (A-03)                   |
-| `post-processed`         | One scene through the effect chain                     | Pending R-06                          |
+| `post-processed`         | One scene through the effect chain                     | Ready                                 |
 
 Add a scene when a package needs a measurement, and keep existing ids stable so results stay comparable.

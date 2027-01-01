@@ -1,7 +1,7 @@
 import { BrioTween, type BrioTweenEase } from "../animation/BrioTween";
 import { BrioSystemScheduler, type BrioSystemPhase } from "./BrioSystems";
 import { DynamicResolution, type BrioDynamicResolutionSettings } from "./DynamicResolution";
-import type { UpscaleFilter } from "../rendering/contracts/RenderBackend";
+import type { AntialiasMode, UpscaleFilter } from "../rendering/contracts/RenderBackend";
 import { BrioSprite } from "../assets/BrioSprite";
 import { BrioModel } from "../assets/BrioModel";
 import { BrioMesh } from "../assets/BrioMesh";
@@ -144,6 +144,17 @@ export interface BrioGameConfig {
      * shader. Under an explicit `"webgpu"`, the materials of that shader use the built-in shader.
      */
     renderBackend?: RenderBackendType | "auto";
+    /**
+     * How jagged edges are smoothed (defaults to `"msaa"`):
+     * - `"msaa"`: several samples per pixel, four where the device has them. Sharp, and the best choice on most devices.
+     * - `"fxaa"`: one pass over the picture of each 3D camera (see `BrioFXAA`). It needs less memory at high resolutions, and
+     *   also smooths edges inside textures, but softens fine detail a little.
+     * - `"none"`: hard edges, for a blocky look or the weakest devices.
+     *
+     * It is read when the game starts. The edges of sprites turned by the GPU 2D renderer are smoothed by `"msaa"` only, and
+     * `Canvas2DBackend` always smooths.
+     */
+    antialias?: AntialiasMode;
     /**
      * Who draws 2D sprites (T-01, defaults to `"auto"`):
      * - `"auto"`: the GPU 2D renderer when WebGPU or WebGL2 is available, otherwise the 2D canvas.
@@ -630,6 +641,8 @@ export class BrioGame {
     #backend3D?: RenderBackend;
     /** `BrioGameConfig.renderBackend`. */
     #preferredBackend: RenderBackendType | "auto" = "auto";
+    /** `BrioGameConfig.antialias`. */
+    #antialias: AntialiasMode = "msaa";
     /** `BrioGameConfig.renderer2D`. */
     #renderer2D: "auto" | "gpu" | "canvas2d" = DEFAULT_RENDERER_2D;
     /** Backend being replaced, so two reasons to leave it start one replacement. */
@@ -880,6 +893,7 @@ export class BrioGame {
             maxEntities = widthOrConfig.maxEntities ?? 4096;
             this.#ctxSettings = widthOrConfig.contextSettings ?? {};
             this.#preferredBackend = widthOrConfig.renderBackend ?? "auto";
+            this.#antialias = widthOrConfig.antialias ?? "msaa";
             this.#renderer2D = widthOrConfig.renderer2D ?? DEFAULT_RENDERER_2D;
             this.maxDeltaTime = widthOrConfig.maxDeltaTime ?? 0.1;
             this.fixedTimestep = widthOrConfig.fixedTimestep ?? 0;
@@ -990,12 +1004,13 @@ export class BrioGame {
 
     /** Initializes the first backend of the cascade that works, starting with `preferred`. */
     #initBackend(preferred: RenderBackendType | "auto"): Promise<RenderBackend | undefined> {
-        return BrioRenderer.initBackend(this.#canvas, preferred, (type, error) => {
+        const onFailure = (type: RenderBackendType, error?: unknown): void =>
             this.#console.out(
                 "warn",
                 `Graphics backend '${type}' failed to initialize${error ? ` (${error})` : ""}; trying the next one.`,
             );
-        });
+        const antialias = this.#antialias;
+        return BrioRenderer.initBackend(this.#canvas, preferred, onFailure, { antialias });
     }
 
     /** Draws with `backend` from now on: 3D passes, and 2D sprites when `renderer2D` allows it. */

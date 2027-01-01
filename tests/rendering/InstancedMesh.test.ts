@@ -374,6 +374,21 @@ describe("WebGL2Backend instanced meshes", () => {
             dataOf(set),
         );
         render(backend, submission);
+        // The map shows these casters already
+        expect(instancedCounts()).toEqual([]);
+        dataOf(set);
+        set.setMatrixAt(0, Matrix4.create());
+        submission.reset();
+        submission.add(
+            mesh,
+            new BrioMaterial("mat"),
+            Matrix4.create(),
+            1,
+            SHADOW_CAST,
+            true,
+            dataOf(set),
+        );
+        render(backend, submission);
         expect(instancedCounts()).toEqual([2, 1]);
     });
 

@@ -1,5 +1,10 @@
 import { PlatformAdapter } from "../tools/PlatformAdapter";
-import { LegacyRenderBackend, RenderBackend, RenderBackendType } from "./contracts/RenderBackend";
+import type {
+    LegacyRenderBackend,
+    RenderBackend,
+    RenderBackendOptions,
+    RenderBackendType,
+} from "./contracts/RenderBackend";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 
 /**
@@ -119,6 +124,7 @@ export class BrioRenderer {
      * Instantiates the backend chosen by `selectBestBackendType(preferred)`, loading its module on demand.
      *
      * @param preferred Preferred backend or `"auto"`
+     * @param options Settings for the backend
      * @returns Promise resolving to an uninitialized `RenderBackend` (call `init(surface)` before rendering)
      * @example
      * ```ts
@@ -128,11 +134,12 @@ export class BrioRenderer {
      */
     public static async createBackend(
         preferred: RenderBackendType | "auto" = "auto",
+        options: RenderBackendOptions = {},
     ): Promise<RenderBackend> {
         const type = this.selectBestBackendType(preferred);
         const factory = this.#factories.get(type);
         if (!factory) throw new Error(`BrioRenderer: no backend is registered for '${type}'.`);
-        return adaptRenderBackend(await factory());
+        return adaptRenderBackend(await factory(options));
     }
 
     /**
@@ -143,6 +150,7 @@ export class BrioRenderer {
      * @param surface Target rendering surface
      * @param preferred Preferred backend or `"auto"`
      * @param onFailure Optional callback invoked for each backend that failed, with the error when `init()` threw
+     * @param options Settings for the backend that is created
      * @returns The initialized backend, or `undefined` when every candidate (including `"canvas2d"`) failed
      * @example
      * ```ts
@@ -153,6 +161,7 @@ export class BrioRenderer {
         surface: HTMLCanvasElement | OffscreenCanvas,
         preferred: RenderBackendType | "auto" = "auto",
         onFailure?: (type: RenderBackendType, error?: unknown) => void,
+        options: RenderBackendOptions = {},
     ): Promise<RenderBackend | undefined> {
         const candidates = this.backendCandidates(preferred);
         for (let i = 0; i < candidates.length; i++) {
@@ -163,7 +172,7 @@ export class BrioRenderer {
             let error: unknown;
             try {
                 // A factory that cannot load its module (offline chunk, CSP) counts as a failed backend
-                backend = adaptRenderBackend(await factory());
+                backend = adaptRenderBackend(await factory(options));
                 ready = await backend.init(surface);
             } catch (err) {
                 error = err;
@@ -180,21 +189,24 @@ export class BrioRenderer {
  * Creates (or resolves) an uninitialized `RenderBackend`; registered through `BrioRenderer.registerBackend()`. A
  * `LegacyRenderBackend` (first render contract) is accepted and wrapped so it runs under render contract v2.
  */
-export type RenderBackendFactory = () =>
-    | RenderBackend
-    | LegacyRenderBackend
-    | Promise<RenderBackend | LegacyRenderBackend>;
+export type RenderBackendFactory = (
+    options: RenderBackendOptions,
+) => RenderBackend | LegacyRenderBackend | Promise<RenderBackend | LegacyRenderBackend>;
 
 /** Loads the WebGPU backend module on demand (code-split by bundlers). */
-async function loadWebGPUBackend(): Promise<RenderBackend> {
+async function loadWebGPUBackend(options: RenderBackendOptions): Promise<RenderBackend> {
     const { WebGPUBackend } = await import("./WebGPUBackend");
-    return new WebGPUBackend();
+    const { antialias = "msaa" } = options;
+    return new WebGPUBackend({
+        sampleCount: antialias === "msaa" ? 4 : 1,
+        fxaa: antialias === "fxaa",
+    });
 }
 
 /** Loads the WebGL2 backend module on demand (code-split by bundlers). */
-async function loadWebGL2Backend(): Promise<RenderBackend> {
+async function loadWebGL2Backend(options: RenderBackendOptions): Promise<RenderBackend> {
     const { WebGL2Backend } = await import("./WebGL2Backend");
-    return new WebGL2Backend();
+    return new WebGL2Backend(options);
 }
 
 /** Loads the Canvas2D software backend module on demand (code-split by bundlers). */

@@ -83,6 +83,11 @@ export interface SubmittedDraw {
      */
     shadowOnly: boolean;
     /**
+     * Bounding sphere in the world (center, radius), so that shadow maps leave out casters that do not reach them; a
+     * negative radius when unknown. Written by `RenderSubmission.bound()`.
+     */
+    readonly sphere: Float64Array;
+    /**
      * Instances of the draw (`BrioInstancedMesh`): the mesh is drawn once per instance, at `world` of each instance
      * (`world` above then only places the draw for sorting). `undefined` for a single draw.
      */
@@ -211,6 +216,7 @@ export class RenderSubmission {
                 skin: undefined,
                 lightsLow: -1,
                 lightsHigh: 0,
+                sphere: new Float64Array(4),
             };
             this.#draws.push(draw);
         }
@@ -224,7 +230,18 @@ export class RenderSubmission {
         draw.skin = skin;
         draw.lightsLow = lightsLow;
         draw.lightsHigh = lightsHigh;
+        draw.sphere[3] = -1;
         this.#count++;
         if (this.#count > this.#used) this.#used = this.#count;
+    }
+
+    /**
+     * Gives the last draw its bounding sphere. It travels in an array, because fractional numbers passed to a call are
+     * boxed, one allocation each per draw and frame.
+     *
+     * @param sphere Center and radius in the world, copied
+     */
+    public bound(sphere: Float64Array): void {
+        if (this.#count > 0) this.#draws[this.#count - 1].sphere.set(sphere);
     }
 }

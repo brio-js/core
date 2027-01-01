@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
-import { advanceFrames, expect, hideTexts, openExample, test } from "../fixtures";
+import { expect, hideTexts, openExample, skipFrames, test } from "../fixtures";
 import type { ParityPage } from "./page";
 
 // Golden frames of the examples on WebGPU, which `renderBackend: "auto"` picks in this project. Each frame is compared
@@ -97,6 +97,13 @@ const EXAMPLES: readonly Example[] = [
         hide: true,
         webgl2: "../feature-demos.spec.ts-snapshots/museum-chromium-linux.png",
     },
+    {
+        name: "retro-room",
+        path: "/examples/3d-retro-room/",
+        frames: 30,
+        hide: false,
+        webgl2: "../retro.spec.ts-snapshots/room-chromium-linux.png",
+    },
 ];
 
 /** Fraction of pixels of the shown game canvas that differ by more than 8 levels from an image file. */
@@ -132,7 +139,7 @@ for (const example of EXAMPLES) {
                 game.renderFrame = renderFrame;
                 game.step(1 / 60);
             }, example.frames);
-        } else await advanceFrames(page, example.frames);
+        } else await skipFrames(page, example.frames);
         if (example.hide) await hideTexts(page);
         // The screenshot waits for the frames still queued on the GPU, which takes seconds on a CI runner: reading a pixel
         // waits for them here

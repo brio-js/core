@@ -16,12 +16,15 @@ export type ShaderParameterValue = number | readonly number[] | CSSColor;
  * - `"lambert"`: Lambertian diffuse shading with interpolated vertex normals (smooth look).
  *
  * Every lit mode receives all the lights of the pass. `Canvas2DBackend` shades one color per triangle in every mode
- * and treats `"standard"` and `"toon"` like `"lambert"`.
+ * and treats `"standard"`, `"toon"` and `"vertex"` like `"lambert"`.
  * - `"standard"`: Physically based metallic-roughness shading (GGX specular highlights, Fresnel and reflections of
  *   the hemisphere sky), configured by `roughness` and `metalness` like glTF materials.
  * - `"toon"`: Cartoon look, whose light falls in `toonSteps` plain steps instead of a gradient.
+ * - `"vertex"`: Like `"lambert"`, with the lights computed at the vertices and blended over each triangle, as old
+ *   consoles did: a small light shows the triangles of a coarse mesh. Shadows and ambient light stay per pixel. Both
+ *   sides of a `doubleSided` material get the light of the front, and a `normalMap` does not change it.
  */
-export type MaterialShadingMode = "unlit" | "flat" | "lambert" | "standard" | "toon";
+export type MaterialShadingMode = "unlit" | "flat" | "lambert" | "standard" | "toon" | "vertex";
 
 /**
  * Configuration options for creating a `BrioMaterial`.
@@ -88,7 +91,8 @@ export type MaterialAlphaMode = "opaque" | "mask" | "blend";
 
 /**
  * Defines the surface appearance (`BrioMaterial`) of a 3D `BrioMesh`, specifying base `color`,
- * `shading` mode (`"unlit"`, `"flat"`, `"lambert"`, `"toon"`, `"standard"` with `roughness` and `metalness`), `opacity`,
+ * `shading` mode (`"unlit"`, `"flat"`, `"lambert"`, `"vertex"`, `"toon"`, `"standard"` with `roughness` and
+ * `metalness`), `opacity`,
  * `wireframe`, optional `texture`, face culling (`doubleSided`), alpha testing (`alphaCutoff`), `emissive` light,
  * and optional custom shader hooks (`shader` and `parameters`). `normalMap`, `metallicRoughnessMap`, `occlusionMap` and
  * `emissiveMap` add detail on the GPU backends; `Canvas2DBackend` ignores every texture.

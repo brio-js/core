@@ -6,6 +6,59 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something
+else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap` and `sampleMapLevel` in the fragment hook.
+`@brio-js/xr` needs 0.1.0-beta.7 or later with this version.
+
+### Added
+
+- **Shadows of lamps** (R-07): `castShadow: true` on a `"point"` or `"spot"` light. A view has up to 16 shadow maps, tiles of
+  one texture: a spot takes one and a point light six. The lights that do not fit, in the order of the scene, light without a
+  shadow, and the console says so once. WebGPU and WebGL2.
+- **Cascades** (R-07): `shadow: { cascades: 3, range: 80 }` on a directional light lays up to four shadow maps one after the
+  other away from the camera, so that shadows are sharp nearby and still there far away. `1`, the default, keeps the box
+  around the camera target.
+- **Shadows that stand still** (R-07): `shadow: { autoUpdate: false }` keeps the shadow of a light as it was drawn until
+  `light.updateShadow()`, which draws it again.
+- **Texture options** (R-02): `wrapU` and `wrapV` wrap an image in its own way along each axis, and `"mirror"` is a third
+  wrap mode; `minFilter` and `magFilter` separate how an image looks from afar and up close, and `mipmaps` turns its smaller
+  copies on or off. `filter` and `wrap` still set everything at once.
+- **Textures from pixels** (R-02): `BrioTexture.fromData(label, data, width, height)` for lookup tables, noise and anything
+  else a game computes.
+- **Camera effects** (R-06): `camera.effects = [new BrioBloom(), new BrioVignette()]` on a `BrioCamera3D`. Ready-made ones
+  are `BrioBloom` (light spreads around lamps and highlights), `BrioVignette`, `BrioColorGrading` (a lookup table image) and
+  `BrioPixelate`. A camera with effects draws into an image that keeps light brighter than white, so what glows is what
+  shines. WebGPU and WebGL2; `Canvas2DBackend` draws without them and says so once. A camera without enabled effects draws
+  as before and allocates nothing.
+- **Your own effects** (R-06): `new BrioScreenEffect({ shader })` with a `BrioShader` of `domain: "screen"`, which reads
+  the picture with `sampleScreen()` and an image with `sampleImage()`. `stage: "scene"` runs it on the light of the scene,
+  before tone mapping; `"picture"` after it, at the resolution of the 3D pass; `"display"`, the default, on the finished
+  picture.
+- **Anti-aliasing modes** (Q-03): `antialias` in the game configuration. `"msaa"`, the default, is what games had;
+  `"fxaa"` smooths the picture of every 3D camera in one pass; `"none"` draws hard edges. `BrioFXAA` is the same pass as an
+  effect of one camera.
+- **Look of old consoles** (R-13): `shading: "vertex"` computes the lights at the vertices, `BrioDither` draws the picture
+  with few colors mixed by a pattern of dots, and the shader include `<brio/retro>` has vertex snapping, texture
+  coordinates without perspective and three-point texture filtering. Each is used on its own; the example `3d-retro-room`
+  has a switch for each one.
+- **More for surface shaders** (R-04): a hook `void clip(inout vec4 position)` after the projection, values that go from the
+  vertex hook to the fragment hook (`varying` in GLSL, `struct BrioVaryings` in WGSL), and the built-ins `RESOLUTION`, `UV`
+  (vertex hook), `COLOR`, `MAP_SIZE`, `sampleMap()` and `sampleMapLevel()`, which read the texture of the material.
+- **Shader includes** (R-04): a line `#include <name>` in a hook of any domain brings code that shaders share, registered
+  with `BrioShader.registerInclude()`. Errors keep the lines of the hook.
+- The factory of `BrioRenderer.registerBackend()` receives the options of the game (`RenderBackendOptions`), and
+  `RenderCapabilities.effects` and `RenderPassDescriptor.effects` are part of the render contract.
+
+### Changed
+
+- glTF models keep the samplers of their textures (R-02): an image that the file clamps, mirrors or draws without smoothing
+  looks like that in the game too. Until now every one of them was tiled and smoothed. `toGLB()` writes them back.
+- A shadow map is drawn again only when something in it or its light changed: a scene at rest draws no shadows after its
+  first frame, and an object that moves redraws only the maps it is in.
+  The map of a directional light follows the camera, so a camera that moves draws it.
+
 ## [0.9.0] - 2026-12-31
 
 Code written for 0.8 needs no change. `@brio-js/xr` needs 0.1.0-beta.6 or later with this version.
@@ -975,7 +1028,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/brio-js/core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/brio-js/core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0

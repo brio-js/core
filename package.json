@@ -1,6 +1,6 @@
 {
     "name": "@brio-js/core",
-    "version": "0.9.0",
+    "version": "0.10.0",
     "description": "Zero-dependency 2D and 3D web game engine in TypeScript: a friendly API over an ECS core, with WebGPU, WebGL2, audio, input and save states.",
     "keywords": [
         "game-engine",

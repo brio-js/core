@@ -7,7 +7,6 @@ import { MAX_INSTANCES_PER_DRAW } from "./InstancePacking";
 import {
     FEATURE_LIT,
     FEATURE_PARTICLES,
-    FEATURE_SHADOW,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
     materialFeatures,
@@ -35,6 +34,13 @@ export interface DrawItem extends RenderItem {
     instances: SubmittedInstances | undefined;
     /** First joint matrix of the item in `DrawQueue.skins`, `-1` for a rigid one. */
     skinBase: number;
+    /** Bounding sphere in the world, for the shadow maps; a negative radius when unknown. */
+    readonly sphere: Float64Array;
+    /** The bits of `world`, to compare it. */
+    readonly worldBits: Int32Array;
+    /** Joint matrices or instances of the item, as the number of their object and its version (`0` without any). */
+    poseId: number;
+    poseVersion: number;
 }
 
 /** What a queue asks its backend while it reads a submission. @internal */
@@ -60,6 +66,7 @@ function createDrawItem(): DrawItem {
         new Uint16Array(0),
     );
     unusedMaterial ??= new BrioMaterial("mat_unused");
+    const world = new Float32Array(16);
     return {
         stateKey: 0,
         meshKey: 0,
@@ -68,7 +75,7 @@ function createDrawItem(): DrawItem {
         depth: 0,
         mesh: unusedMesh,
         material: unusedMaterial,
-        world: new Float32Array(16),
+        world,
         features: 0,
         opacity: 1,
         castsShadow: false,
@@ -76,6 +83,10 @@ function createDrawItem(): DrawItem {
         shader: undefined,
         instances: undefined,
         skinBase: -1,
+        sphere: new Float64Array(4),
+        worldBits: new Int32Array(world.buffer),
+        poseId: 0,
+        poseVersion: 0,
     };
 }
 
@@ -99,6 +110,9 @@ export class DrawQueue {
     /** Mesh ids for the render list's mesh grouping (`RenderItem.meshKey`). */
     readonly #meshIds = new WeakMap<BrioMesh, number>();
     #nextMeshId: number = 1;
+    /** Numbers of the instance sets, for `DrawItem.poseId`. */
+    readonly #setIds = new WeakMap<SubmittedInstances, number>();
+    #nextSetId: number = 1;
     /** Whether the pass queued items with instance data (cleared from the pool after the pass). */
     #instanceItems: boolean = false;
 
@@ -114,20 +128,27 @@ export class DrawQueue {
      * @param submission Draws of the pass; read now, so it can be reset right after
      * @param viewProjection Array holding the view-projection of the pass, which gives the depths to sort by
      * @param at Offset of the matrix in that array
-     * @param shadows Whether a directional light casts shadows
+     * @param shadows `FEATURE_*` bits of the surfaces that receive shadows, `0` while no light casts any
      */
     public submit(
         submission: Readonly<RenderSubmission>,
         viewProjection: Float32Array,
         at: number,
-        shadows: boolean,
+        shadows: number,
     ): void {
         const draws = submission.draws;
         for (let i = 0; i < submission.count; i++) {
             const draw = draws[i];
             if (draw.shadowOnly) {
-                if (!shadows) continue;
-                this.addCaster(draw.mesh, draw.material, draw.world, draw.instances, draw.skin);
+                if (shadows === 0) continue;
+                this.addCaster(
+                    draw.mesh,
+                    draw.material,
+                    draw.world,
+                    draw.instances,
+                    draw.skin,
+                    draw.sphere,
+                );
             } else {
                 this.add(
                     draw.mesh,
@@ -142,6 +163,7 @@ export class DrawQueue {
                     draw.skin,
                     draw.lightsLow,
                     draw.lightsHigh,
+                    draw.sphere,
                 );
             }
         }
@@ -156,11 +178,12 @@ export class DrawQueue {
         shadowFlags: number,
         viewProjection: Float32Array,
         at: number,
-        shadows: boolean,
+        shadows: number,
         instances?: SubmittedInstances,
         skin?: SubmittedSkin,
         lightsLow: number = -1,
         lightsHigh: number = 0,
+        sphere?: Float64Array,
     ): void {
         if (mesh.indices.length === 0 || opacity <= 0) return;
         if (instances && instances.count === 0) return;
@@ -175,7 +198,7 @@ export class DrawQueue {
         if (mesh.colors && !material.wireframe) item.features |= FEATURE_VERTEX_COLORS;
         // Without instancing the list keeps its former order (state, then front-to-back across meshes). A set of
         // instances (key 0) sorts ahead of the single items of its state, so it never splits their runs
-        item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
+        item.meshKey = this.autoInstancing && !instances ? this.meshId(mesh) : 0;
         const vp = viewProjection;
         item.depth =
             vp[at + 3] * worldMatrix[12] +
@@ -190,17 +213,18 @@ export class DrawQueue {
         item.castsShadow = (shadowFlags & SHADOW_CAST) !== 0;
         item.shadowOnly = false;
         item.instances = instances;
+        this.#describeCaster(item, sphere, skin);
         if (instances) {
             this.#instanceItems = true;
             if (instances.particles) item.features |= FEATURE_PARTICLES;
         }
         item.shader = this.#source.shaderOf(material);
         if (
-            shadows &&
+            shadows !== 0 &&
             (shadowFlags & SHADOW_RECEIVE) !== 0 &&
             (item.features & FEATURE_LIT) !== 0
         ) {
-            item.features |= FEATURE_SHADOW;
+            item.features |= shadows;
         }
         // Grouped by program (features), then material: the order of the former two-field comparison
         item.stateKey = packStateKey(item.features, this.#materialId(material));
@@ -215,6 +239,7 @@ export class DrawQueue {
         worldMatrix: Mat4,
         instances?: SubmittedInstances,
         skin?: SubmittedSkin,
+        sphere?: Float64Array,
     ): void {
         if (mesh.indices.length === 0 || material.wireframe) return;
         if (instances && instances.count === 0) return;
@@ -224,7 +249,7 @@ export class DrawQueue {
         item.world.set(worldMatrix);
         item.features = 0;
         item.skinBase = this.#skinBase(mesh, skin);
-        item.meshKey = this.autoInstancing && !instances ? this.#meshId(mesh) : 0;
+        item.meshKey = this.autoInstancing && !instances ? this.meshId(mesh) : 0;
         item.lightsLow = -1;
         item.lightsHigh = 0;
         item.depth = 0;
@@ -234,6 +259,7 @@ export class DrawQueue {
         item.shader = undefined;
         item.instances = instances;
         if (instances) this.#instanceItems = true;
+        this.#describeCaster(item, sphere, skin);
         item.stateKey = 0;
         this.list.push(item, false);
     }
@@ -271,23 +297,20 @@ export class DrawQueue {
     }
 
     /**
-     * Index after the last shadow caster that merges with the one at `start`. Casters are grouped by mesh within a
-     * material (the color order), and only the mesh and the culling matter to the map.
+     * Index after the last of `count` shadow casters that merges with the one at `start`. Casters are grouped by mesh
+     * within a material (the color order), and only the mesh and the culling matter to the map.
      */
-    public casterRunEnd(start: number): number {
-        const opaque = this.list.opaque;
-        const item = opaque[start];
+    public casterRunEnd(casters: readonly DrawItem[], start: number, count: number): number {
+        const item = casters[start];
         let end = start + 1;
         if (!this.autoInstancing || item.instances) return end;
-        const limit = Math.min(this.list.opaqueCount, start + MAX_INSTANCES_PER_DRAW);
+        const limit = Math.min(count, start + MAX_INSTANCES_PER_DRAW);
         while (end < limit) {
-            const next = opaque[end];
+            const next = casters[end];
             if (
-                !next.castsShadow ||
                 next.instances ||
                 next.mesh !== item.mesh ||
                 next.skinBase < 0 !== item.skinBase < 0 ||
-                next.material.wireframe ||
                 next.material.doubleSided !== item.material.doubleSided
             ) {
                 break;
@@ -295,13 +318,6 @@ export class DrawQueue {
             end++;
         }
         return end;
-    }
-
-    /** Whether any opaque item of the pass casts a shadow. */
-    public get hasCasters(): boolean {
-        const opaque = this.list.opaque;
-        for (let i = 0; i < this.list.opaqueCount; i++) if (opaque[i].castsShadow) return true;
-        return false;
     }
 
     /**
@@ -325,7 +341,30 @@ export class DrawQueue {
         return skin && mesh.joints && mesh.weights ? this.skins.assign(skin) : -1;
     }
 
-    #meshId(mesh: BrioMesh): number {
+    /** Writes what the shadow maps want to know about `item`, whose instances are set already. */
+    #describeCaster(
+        item: DrawItem,
+        sphere: Float64Array | undefined,
+        skin: SubmittedSkin | undefined,
+    ): void {
+        if (sphere) item.sphere.set(sphere);
+        else item.sphere[3] = -1;
+        const { instances } = item;
+        item.poseId = 0;
+        item.poseVersion = 0;
+        if (instances) {
+            let id = this.#setIds.get(instances);
+            if (id === undefined) this.#setIds.set(instances, (id = this.#nextSetId++));
+            item.poseId = id;
+            item.poseVersion = instances.version;
+        } else if (skin && item.skinBase >= 0) {
+            item.poseId = skin.id;
+            item.poseVersion = skin.version;
+        }
+    }
+
+    /** Number of `mesh`, the same for as long as it lives. */
+    public meshId(mesh: BrioMesh): number {
         let id = this.#meshIds.get(mesh);
         if (id === undefined) {
             id = this.#nextMeshId++;
