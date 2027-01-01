@@ -1809,7 +1809,7 @@ Done on 2026-12-10: `game.saves` (slots, `configure({ version, migrate, storage 
 - Migrators rewrite only the game-owned part (`data`, `stores`, `participants`); world data is versioned by the engine.
 - The dialogue position is saved through `game.saves.register("dialogue", { save: () => dialogue.save(), load })`, not automatically, because a game may run several dialogues. Animator state joins with A-04, which creates the animator. Autosave rotation is left to game code (`list()` gives the slots by date).
 
-#### C-06 Scene documents `[ ]`
+#### C-06 Scene documents `[x]`
 
 P2, L. Depends on F-04, A-07. Decision DL-10. Tier: opt-in module. Stones: `scenes`, `assets`.
 
@@ -1819,6 +1819,17 @@ P2, L. Depends on F-04, A-07. Decision DL-10. Tier: opt-in module. Stones: `scen
 - Hot reload: applying a changed document patches the running scene where it can and reports what needed a restart.
 
 Why: agents edit data more reliably than imperative code (MCP study), and documents make scenes diffable in version control. Accept: round trip equality; an invalid document is rejected before anything changes.
+
+Done on 2027-01-01: `sceneFromDocument()`, `sceneToDocument()`, `applySceneDocument()` and `checkSceneDocument()` in
+`@brio-js/core/documents`, and the schema in `dist/meta/scene.schema.json` (`@brio-js/core/scene.schema.json`). Both parts of the
+acceptance are in `tests/documents/SceneDocument.test.ts`, and `examples/3d-scene-document` edits a scene while it runs. Decisions
+taken here:
+
+- Functions in an entry of its own in place of `scene.toDocument()` and `BrioScene.fromDocument()`, since a method would put the
+  module in every game.
+- A reload compares two versions of the document and not the document with the scene, so what the game moved stays.
+- Not in version 1 of the format: tile maps, particles, instanced and skinned meshes (a model brings its own), shaders, and
+  clips and rigs as data. `sceneToDocument()` lists what it leaves out. A kind that is added later does not break old documents.
 
 #### C-07 World streaming `[ ]`
 

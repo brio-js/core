@@ -27,6 +27,14 @@ export interface BrioSectorOptions {
     readonly volume?: BrioSectorVolume | readonly BrioSectorVolume[];
 }
 
+/** What `BrioSectors.describe()` tells about a sector. */
+export interface BrioSectorDescription {
+    /** Boxes and spheres of the sector. */
+    readonly volume: readonly BrioSectorVolume[];
+    /** Names of the sectors it sees. */
+    readonly sees: readonly string[];
+}
+
 /** Floats per volume: `0`, min (3), max (3) for a box; `1`, center (3), squared radius for a sphere. */
 const VOLUME_STRIDE = 7;
 
@@ -88,6 +96,27 @@ export class BrioSectors {
     /** Names of the sectors, in the order they were first named. */
     public get names(): string[] {
         return this.#list.map((sector) => sector.name);
+    }
+
+    /**
+     * Volumes of a sector and the sectors it sees now.
+     *
+     * @param name Name of the sector
+     * @returns What `define()` takes to make it again, or `undefined` when it does not exist
+     */
+    public describe(name: string): BrioSectorDescription | undefined {
+        const sector = this.#byName.get(name);
+        if (!sector) return undefined;
+        const volume: BrioSectorVolume[] = [];
+        for (let at = 0; at < sector.volumes.length; at += VOLUME_STRIDE) {
+            const [kind, x, y, z, a, b, c] = sector.volumes.subarray(at, at + VOLUME_STRIDE);
+            volume.push(
+                kind === 1
+                    ? { center: { x, y, z }, radius: Math.sqrt(a) }
+                    : { min: { x, y, z }, max: { x: a, y: b, z: c } },
+            );
+        }
+        return { volume, sees: sector.links.map((link) => link.name) };
     }
 
     /**

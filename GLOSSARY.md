@@ -120,6 +120,16 @@ _Avoid_: Backend, Store (for the tier itself)
 The storage tiers of one game, isolated from other games on the same origin by key prefix, database name and folder.
 _Avoid_: Profile, Bucket
 
+### Scene Document (`BrioSceneDocument`)
+
+A scene written as JSON data: its assets, layers, cameras, lights, objects, prefabs and sectors, but not its behavior.
+`sceneFromDocument()` of `@brio-js/core/documents` makes the scene, and code finds its objects by name.
+
+### Scene Prefab
+
+A kind of object named in the `prefabs` of a scene document. An object of the document with `prefab` is a copy of it, whose own
+properties replace those of the prefab. Not to be confused with the object that `game.instantiate()` clones.
+
 ## Rendering, Cameras & Composition
 
 **Text (`BrioText`)**:

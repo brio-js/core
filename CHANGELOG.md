@@ -8,6 +8,15 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ### Added
 
+- **Scenes as JSON documents** (C-06), in a separate entry, `@brio-js/core/documents`. `sceneFromDocument()` makes a scene from a
+  file with its assets, layers, cameras, lights, objects, prefabs and sectors, after checking all of it: a document with a
+  mistake makes nothing and lists every problem with its path. `sceneToDocument()` writes a scene back, and one that did not
+  change gives the same text. `applySceneDocument()` changes a running scene to a new version of its file and says what only a
+  new scene can show. Code still decides what things do, and finds them by name. The JSON Schema for editors and tools is
+  `@brio-js/core/scene.schema.json`.
+- `camera.bounds`, `camera.followLerp` and `camera.deadzone` of a `BrioCamera2D`, and `sectors.describe(name)`, give back what
+  `setBounds()`, `follow()` and `define()` were given.
+- Example `3d-scene-document`: a harbor written as JSON that changes while you edit it.
 - **Second texture coordinates** (R-02): `mesh.setUVs2()` gives a mesh a second layout, and `material.uvs2Maps` names the maps
   that read it, such as occlusion or light baked for one room over walls whose texture repeats. glTF `TEXCOORD_1` and the
   `texCoord` of each texture are read and written.

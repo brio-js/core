@@ -23,6 +23,11 @@ const START_BUDGETS = {
         code: 'import * as all from "@src/animation/BrioSkinBinder";\nconsole.log(all);',
         budget: 7.9,
     },
+    // What it adds to a game comes on top of the classes that it makes, which a game has already
+    "@brio-js/core/documents and a 3D game": {
+        code: 'import { BrioGame } from "@root";\nimport * as all from "@src/documents/index";\nconsole.log(BrioGame, all);',
+        budget: 180,
+    },
     "@brio-js/core/meshopt": {
         code: 'import * as all from "@src/assets/plugins/meshopt";\nconsole.log(all);',
         budget: 4.3,

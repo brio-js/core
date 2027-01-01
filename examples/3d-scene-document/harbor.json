@@ -1,0 +1,307 @@
+{
+    "$schema": "../../dist/meta/scene.schema.json",
+    "format": "brio-scene",
+    "version": 1,
+    "name": "harbor",
+    "assets": [
+        {
+            "type": "mesh",
+            "name": "mesh_sea",
+            "shape": "plane",
+            "width": 40,
+            "depth": 40
+        },
+        {
+            "type": "mesh",
+            "name": "mesh_pier",
+            "shape": "box",
+            "width": 2.8,
+            "height": 0.2,
+            "depth": 5
+        },
+        {
+            "type": "mesh",
+            "name": "mesh_hull",
+            "shape": "capsule",
+            "radius": 0.55,
+            "height": 2.8,
+            "radialSegments": 20
+        },
+        {
+            "type": "mesh",
+            "name": "mesh_post",
+            "shape": "cylinder",
+            "radiusTop": 0.06,
+            "radiusBottom": 0.08,
+            "height": 1.6
+        },
+        {
+            "type": "mesh",
+            "name": "mesh_globe",
+            "shape": "sphere",
+            "radius": 0.18,
+            "segments": 16
+        },
+        {
+            "type": "mesh",
+            "name": "mesh_crate",
+            "shape": "box",
+            "width": 0.7,
+            "height": 0.7,
+            "depth": 0.7
+        },
+        {
+            "type": "material",
+            "name": "mat_sea",
+            "shading": "standard",
+            "color": "#1c3d52",
+            "roughness": 0.25
+        },
+        {
+            "type": "material",
+            "name": "mat_wood",
+            "shading": "standard",
+            "color": "#7a5536",
+            "roughness": 0.9
+        },
+        {
+            "type": "material",
+            "name": "mat_crate",
+            "shading": "standard",
+            "color": "#a9844f",
+            "roughness": 0.8
+        },
+        {
+            "type": "material",
+            "name": "mat_hull",
+            "shading": "standard",
+            "color": "#b8443a",
+            "roughness": 0.5
+        },
+        {
+            "type": "material",
+            "name": "mat_lamp",
+            "shading": "unlit",
+            "color": "#ffdf9e"
+        }
+    ],
+    "cameras": [
+        {
+            "type": "3d",
+            "name": "cam_main",
+            "position": {
+                "x": 1.5,
+                "y": 3.4,
+                "z": 7.2
+            },
+            "target": {
+                "x": -0.3,
+                "y": 0.1,
+                "z": 0
+            },
+            "clearColor": "#26324a",
+            "fog": {
+                "mode": "linear",
+                "color": "#26324a",
+                "near": 9,
+                "far": 22
+            }
+        }
+    ],
+    "lights": [
+        {
+            "name": "dusk",
+            "type": "hemisphere",
+            "color": "#8ea4d8",
+            "groundColor": "#20242e",
+            "intensity": 0.7
+        },
+        {
+            "name": "moon",
+            "type": "directional",
+            "color": "#a8bcff",
+            "direction": {
+                "x": -0.5,
+                "y": -1,
+                "z": -0.6
+            },
+            "intensity": 0.6,
+            "castShadow": true
+        }
+    ],
+    "prefabs": {
+        "crate": {
+            "type": "3d",
+            "mesh": "mesh_crate",
+            "material": "mat_crate",
+            "castShadow": true
+        },
+        "lamp": {
+            "type": "3d",
+            "mesh": "mesh_post",
+            "material": "mat_wood",
+            "children": [
+                {
+                    "type": "3d",
+                    "name": "globe",
+                    "mesh": "mesh_globe",
+                    "material": "mat_lamp",
+                    "position": {
+                        "x": 0,
+                        "y": 0.85,
+                        "z": 0
+                    }
+                }
+            ],
+            "lights": [
+                {
+                    "name": "glow",
+                    "type": "point",
+                    "color": "#ffc070",
+                    "intensity": 5,
+                    "range": 5,
+                    "position": {
+                        "x": 0,
+                        "y": 0.85,
+                        "z": 0
+                    }
+                }
+            ]
+        }
+    },
+    "objects": [
+        {
+            "type": "3d",
+            "name": "sea",
+            "mesh": "mesh_sea",
+            "material": "mat_sea",
+            "position": {
+                "x": 0,
+                "y": -0.6,
+                "z": 0
+            }
+        },
+        {
+            "type": "3d",
+            "name": "pier",
+            "mesh": "mesh_pier",
+            "material": "mat_wood",
+            "position": {
+                "x": -1.6,
+                "y": -0.1,
+                "z": 0
+            }
+        },
+        {
+            "type": "3d",
+            "name": "boat",
+            "position": {
+                "x": 2.1,
+                "y": -0.3,
+                "z": 0.4
+            },
+            "rotation": {
+                "x": 0,
+                "y": 0.3,
+                "z": 0
+            },
+            "children": [
+                {
+                    "type": "3d",
+                    "name": "hull",
+                    "mesh": "mesh_hull",
+                    "material": "mat_hull",
+                    "rotation": {
+                        "x": 1.5708,
+                        "y": 0,
+                        "z": 0
+                    },
+                    "scale": {
+                        "x": 1,
+                        "y": 1,
+                        "z": 0.55
+                    },
+                    "castShadow": true
+                },
+                {
+                    "type": "3d",
+                    "name": "mast",
+                    "mesh": "mesh_post",
+                    "material": "mat_wood",
+                    "position": {
+                        "x": 0,
+                        "y": 0.95,
+                        "z": -0.3
+                    }
+                },
+                {
+                    "type": "3d",
+                    "name": "cabin",
+                    "mesh": "mesh_crate",
+                    "material": "mat_crate",
+                    "position": {
+                        "x": 0,
+                        "y": 0.45,
+                        "z": 0.55
+                    }
+                }
+            ]
+        },
+        {
+            "prefab": "lamp",
+            "name": "lamp_near",
+            "position": {
+                "x": -0.5,
+                "y": 0.8,
+                "z": 1.8
+            }
+        },
+        {
+            "prefab": "lamp",
+            "name": "lamp_far",
+            "position": {
+                "x": -0.5,
+                "y": 0.8,
+                "z": -1.8
+            }
+        },
+        {
+            "prefab": "crate",
+            "name": "crate_1",
+            "position": {
+                "x": -2.3,
+                "y": 0.35,
+                "z": 0.9
+            }
+        },
+        {
+            "prefab": "crate",
+            "name": "crate_2",
+            "position": {
+                "x": -2.5,
+                "y": 0.35,
+                "z": -0.3
+            },
+            "rotation": {
+                "x": 0,
+                "y": 0.5,
+                "z": 0
+            }
+        },
+        {
+            "prefab": "crate",
+            "name": "crate_3",
+            "position": {
+                "x": -2.35,
+                "y": 1.05,
+                "z": 0.4
+            },
+            "rotation": {
+                "x": 0,
+                "y": 0.2,
+                "z": 0
+            },
+            "material": "mat_hull"
+        }
+    ]
+}

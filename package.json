@@ -60,6 +60,12 @@
             "import": "./dist/animation/BrioSkinBinder.js",
             "default": "./dist/animation/BrioSkinBinder.js"
         },
+        "./documents": {
+            "types": "./dist/documents/index.d.ts",
+            "import": "./dist/documents/index.js",
+            "default": "./dist/documents/index.js"
+        },
+        "./scene.schema.json": "./dist/meta/scene.schema.json",
         "./package.json": "./package.json"
     },
     "files": [
@@ -77,7 +83,7 @@
         "access": "public"
     },
     "scripts": {
-        "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && ts-add-js-extension --dir=dist",
+        "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && ts-add-js-extension --dir=dist && node scripts/write-scene-schema.mjs",
         "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json && node scripts/check-type-escapes.mjs",
         "test": "vitest run",
         "test:watch": "vitest",

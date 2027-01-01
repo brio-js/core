@@ -460,7 +460,12 @@ export type { BrioBoneDefinition } from "./animation/BrioSkeleton";
 export type { BrioTweenEase } from "./animation/BrioTween";
 export type { BrioEasingFunction, BrioEasingName } from "./animation/BrioEasing";
 export type { BrioRegistry } from "./core/BrioRegistry";
-export type { BrioSectorOptions, BrioSectors, BrioSectorVolume } from "./core/BrioSectors";
+export type {
+    BrioSectorDescription,
+    BrioSectorOptions,
+    BrioSectors,
+    BrioSectorVolume,
+} from "./core/BrioSectors";
 export type { BrioTimerHandle } from "./core/BrioTimer";
 export type { BrioUpdater } from "./game/BrioUpdater";
 export type { CollisionListeners } from "./physics/BrioCollisionEvents";

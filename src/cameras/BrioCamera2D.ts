@@ -256,6 +256,21 @@ export class BrioCamera2D {
         return this.#target;
     }
 
+    /** Fraction of the distance to the target covered per 60 Hz frame, as given to `follow()`. */
+    public get followLerp(): number {
+        return this.#followLerp;
+    }
+
+    /** Size of the area where the target moves without panning the camera, as given to `follow()`. */
+    public get deadzone(): Readonly<Vec2> {
+        return this.#deadzone;
+    }
+
+    /** World rectangle that confines the view, set with `setBounds()`. */
+    public get bounds(): Readonly<CameraBounds2D> | undefined {
+        return this.#bounds;
+    }
+
     /**
      * Configures the camera to follow `target` with optional smooth interpolation (`lerpFactor`) and a `deadzone`.
      *

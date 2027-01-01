@@ -58,7 +58,7 @@ Last updated: 2027-01-01 (v0.11.0).
 ## Later
 
 - Joints between bodies.
-- Declarative scene documents (`BrioSceneDocument`) and the MCP server for agentic game authoring
+- The MCP server for agentic game authoring (the scene documents that it needs are done)
   ([ADR-0006](./adr/0006-mcp-agentic-game-authoring.md)).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
@@ -71,6 +71,7 @@ Last updated: 2027-01-01 (v0.11.0).
 - Four reference examples, each played by a test from start to end and replayed: a 3D platform game, a dense 3D level, a 2D
   action game and a visual novel (X-04).
 - Blend spaces of two values, characters turned by their clips, and poses computed less often for small characters (A-05).
+- Scenes as JSON documents, with a JSON Schema, written back and edited while the game runs (C-06).
 
 ## Done in v0.11.0
 
