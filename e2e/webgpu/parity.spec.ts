@@ -64,6 +64,8 @@ const SCENES = [
     "effect-pixelate",
     "effect-custom",
     "effect-scene-stage",
+    "effect-fxaa",
+    "effect-fxaa-scaled",
     "effect-none",
     "effect-clear",
     "effect-split",

@@ -83,7 +83,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-38 tile maps | Done | T-02 |
 | WP-39, WP-40 2D lights, particles | Done (T-03, T-04) | T-04, T-03 |
 | WP-41 UI | Done (U-02) | U-02 |
-| WP-42 post-processing | Done (R-06), except FXAA | R-06, Q-03 |
+| WP-42 post-processing | Done (R-06, Q-03) | R-06, Q-03 |
 | WP-43 canvas scaling | Done, except the `"fill"` and `"stretch"` modes, which no package asks for (Q-01) | - |
 | WP-44 camera controllers | Pointer Lock, controllers, follow, shake and render-target cameras done | P-05 |
 | WP-45 input | Input map, injection and virtual controls done; their canvas-widget versions are open | U-05 |
@@ -376,21 +376,21 @@ P1, L. Depends on R-01, R-04 (for the `screen` domain). Design: WP-18, WP-42. St
 Accept: one golden per effect and per tone mapping operator; a disabled chain allocates no target.
 
 Done on 2027-01-01: `camera.effects`, `BrioBloom`, `BrioVignette`, `BrioColorGrading`, `BrioPixelate`, `BrioScreenEffect`,
-the `"screen"` shader domain and `BrioGameConfig.antialias`, on `EffectChain`, `WebGL2Effects` and `WebGPUEffects`. Tests:
+the `"screen"` shader domain, and MSAA that follows the samples of the canvas, on `EffectChain`, `WebGL2Effects` and `WebGPUEffects`. Tests:
 `tests/rendering/CameraEffects.test.ts`, `e2e/effects.spec.ts` (golden frames, allocation, broken shaders, hard edges,
 contexts without float images) with its WebGPU twin, 14 parity scenes and the heap scenario `effects3d`. Decisions:
 - The chain exists only for a pass whose camera has an enabled effect. Every other pass keeps the tone mapping of its
   materials and the samples of the canvas, which costs nothing and suits tiled GPUs (XR study).
-- Order: scene, `"scene"` effects and bloom, tone mapping with the sRGB encoding, enlarging (Q-01), `"display"` effects.
+- Order: scene, `"scene"` effects and bloom, tone mapping with the sRGB encoding, `"picture"` effects (Q-03), enlarging
+  (Q-01), `"display"` effects.
   The list orders the effects of one stage only. Q-02 replaces the enlarging step.
 - With effects, translucent objects blend in linear light and `clearColor` takes the tone mapping of the picture, so a
   camera with them is not identical to one without where those apply. Exposure stays in the materials: a bloom threshold
   is compared with the exposed light.
 - Images are exactly as large as their pass, come from a pool, and are freed 60 frames after their last use.
-- Without float color buffers (WebGL2 on old phones) the materials map the tones, `"display"` effects run, and the others
+- Without float color buffers (WebGL2 on old phones) the materials map the tones, and the effects before tone mapping
   are left out with one warning. A WebGPU device of the compatibility level has float images without antialiasing.
 - Cameras with a `renderTarget` and the passes of an XR session ignore effects.
-- FXAA, which WP-42 lists, is left for Q-03.
 
 #### R-07 Shadows completion `[ ]`
 
@@ -1109,13 +1109,22 @@ P2, M. Depends on Q-01, R-06, Q-03. Decision DL-05 (confirmed; ADR 0007, update 
 
 Accept: golden per preset; the effect costs nothing when off; measured gain recorded with F-03.
 
-#### Q-03 Anti-aliasing `[ ]`
+#### Q-03 Anti-aliasing `[x]`
 
 P1, S. Depends on R-06.
 
 - `antialias: "none" | "msaa" | "fxaa"`. FXAA runs after tone mapping. Apply the note of ADR 0007 on the origin of the three.js FXAA port, or write the pass from NVIDIA's paper as original code.
 
 Accept: golden per mode.
+
+Done on 2027-01-01: `BrioGameConfig.antialias`, `BrioFXAA` and the `"picture"` effect stage. Tests: golden per mode in
+`e2e/effects.spec.ts`, parity scenes `effect-fxaa` and `effect-fxaa-scaled`, `tests/rendering/CameraEffects.test.ts`.
+Decisions:
+- FXAA is original code from the description in NVIDIA's white paper (ADR 0007), as a `"screen"` shader like any other.
+- It runs before enlarging, as the render study orders, so Q-02 gets an anti-aliased input.
+- The mode `"fxaa"` adds the pass to every 3D camera on the canvas, before the effects of the camera. It has the samples of
+  `"none"`, so sprites turned by the GPU 2D renderer keep hard edges: 2D has no pass of its own to smooth.
+- `"msaa"` stays the default: it is sharper, and WebGPU and WebGL2 resolve it in tile memory on phones.
 
 #### Q-04 Temporal anti-aliasing and temporal upscaling `[ ]`
 

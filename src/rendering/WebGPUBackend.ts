@@ -63,6 +63,7 @@ import {
     type LightingEnvironment,
 } from "./lighting";
 import { CompilerWatch } from "./webgpu/CompilerWatch";
+import { BrioFXAA } from "./effects/BrioFXAA";
 import { SCENE_FORMAT, WebGPUEffects } from "./webgpu/WebGPUEffects";
 import { WebGPUScaledTarget } from "./webgpu/WebGPUScaledTarget";
 import { GpuArena } from "./webgpu/GpuArena";
@@ -142,6 +143,8 @@ const SETTLE_MS = 100;
 export interface WebGPUBackendOptions {
     /** Samples per pixel of the canvas: `4` (the default) or `1`, without antialiasing. */
     sampleCount?: 1 | 4;
+    /** Whether every 3D pass on the canvas goes through `BrioFXAA`. */
+    fxaa?: boolean;
     /** Feature level of the first adapter request (defaults to `"core"`). */
     featureLevel?: "core" | "compatibility";
 }
@@ -316,7 +319,7 @@ export class WebGPUBackend implements RenderBackend {
     #reducedWidth: number = 0;
     #reducedHeight: number = 0;
     #upscale: UpscaleFilter = "linear";
-    readonly #chain = new EffectChain();
+    readonly #chain: EffectChain;
     /** Whether the pass draws into the image that its effects start from, `#reducedWidth x #reducedHeight` as well. */
     #effected: boolean = false;
     /** Where the effects draw, rewritten by every pass that has some. */
@@ -372,6 +375,7 @@ export class WebGPUBackend implements RenderBackend {
      */
     constructor(options: WebGPUBackendOptions = {}) {
         this.#sampleCount = options.sampleCount ?? 4;
+        this.#chain = new EffectChain(options.fxaa ? new BrioFXAA() : undefined);
         this.#featureLevel = options.featureLevel ?? "core";
         this.#passData[3] = 1;
         this.#passData[PASS_ENCODE] = 1;
@@ -642,7 +646,7 @@ export class WebGPUBackend implements RenderBackend {
         this.#height = Math.min(height, y + h) - this.#y;
         if (this.#width <= 0 || this.#height <= 0) return;
         this.#open = true;
-        this.#chain.collect(target ? undefined : pass.effects);
+        this.#chain.collect(pass.effects, !target);
         const effected = this.#chain.active;
         this.#effected = effected;
         // Render targets and effects take linear light; the canvas takes sRGB values

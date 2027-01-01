@@ -42,7 +42,7 @@ function isReady(effect: BrioScreenEffect): boolean {
 /**
  * The effects of one pass by stage, shared by the GPU backends. A chain with an effect draws the scene into a float
  * image; `scene` effects change it, one pass applies the tone mapping and the sRGB encoding that the materials apply
- * otherwise, the picture is enlarged if it was drawn smaller, and `display` effects finish it.
+ * otherwise, `picture` effects work on the result, it is enlarged if it was drawn smaller, and `display` effects finish it.
  *
  * @internal
  */
@@ -50,20 +50,37 @@ export class EffectChain {
     /** Effects before tone mapping; only the first `sceneCount` belong to this pass. */
     public readonly scene: BrioEffect[] = [];
     public sceneCount: number = 0;
-    /** Effects after it; only the first `displayCount` belong to this pass. */
+    /** Effects between tone mapping and enlarging; only the first `pictureCount` belong to this pass. */
+    public readonly picture: BrioScreenEffect[] = [];
+    public pictureCount: number = 0;
+    /** Effects after both; only the first `displayCount` belong to this pass. */
     public readonly display: BrioScreenEffect[] = [];
     public displayCount: number = 0;
+    readonly #always: BrioScreenEffect | undefined;
+
+    /** @param always `"picture"` effect of every pass on the canvas: the anti-aliasing of the game */
+    public constructor(always?: BrioScreenEffect) {
+        this.#always = always;
+    }
 
     /** Whether the pass has effects. */
     public get active(): boolean {
-        return this.sceneCount + this.displayCount > 0;
+        return this.sceneCount + this.pictureCount + this.displayCount > 0;
     }
 
-    /** Takes the effects that can be drawn now. */
-    public collect(effects: readonly BrioEffect[] | undefined): void {
+    /**
+     * Takes the effects that can be drawn now.
+     *
+     * @param effects Effects of the camera
+     * @param onCanvas Whether the pass draws into the canvas; no other pass has effects
+     */
+    public collect(effects: readonly BrioEffect[] | undefined, onCanvas: boolean): void {
         // Counted, because an array emptied with `length = 0` allocates again when it is filled
         this.sceneCount = 0;
+        this.pictureCount = 0;
         this.displayCount = 0;
+        if (!onCanvas) return;
+        if (this.#always) this.picture[this.pictureCount++] = this.#always;
         if (!effects) return;
         for (let i = 0; i < effects.length; i++) {
             const effect = effects[i];
@@ -71,6 +88,7 @@ export class EffectChain {
             if (effect.kind === "bloom") this.scene[this.sceneCount++] = effect;
             else if (!isReady(effect)) continue;
             else if (effect.stage === "scene") this.scene[this.sceneCount++] = effect;
+            else if (effect.stage === "picture") this.picture[this.pictureCount++] = effect;
             else this.display[this.displayCount++] = effect;
         }
     }

@@ -1,5 +1,10 @@
 import { PlatformAdapter } from "../tools/PlatformAdapter";
-import { LegacyRenderBackend, RenderBackend, RenderBackendType } from "./contracts/RenderBackend";
+import type {
+    LegacyRenderBackend,
+    RenderBackend,
+    RenderBackendOptions,
+    RenderBackendType,
+} from "./contracts/RenderBackend";
 import { adaptRenderBackend } from "./LegacyBackendAdapter";
 
 /**
@@ -180,12 +185,6 @@ export class BrioRenderer {
     }
 }
 
-/** Settings that `BrioRenderer` passes to the factory of a backend. */
-export interface RenderBackendOptions {
-    /** Whether the edges of 3D objects are smoothed with several samples per pixel (defaults to `true`). */
-    antialias?: boolean;
-}
-
 /**
  * Creates (or resolves) an uninitialized `RenderBackend`; registered through `BrioRenderer.registerBackend()`. A
  * `LegacyRenderBackend` (first render contract) is accepted and wrapped so it runs under render contract v2.
@@ -197,13 +196,17 @@ export type RenderBackendFactory = (
 /** Loads the WebGPU backend module on demand (code-split by bundlers). */
 async function loadWebGPUBackend(options: RenderBackendOptions): Promise<RenderBackend> {
     const { WebGPUBackend } = await import("./WebGPUBackend");
-    return new WebGPUBackend({ sampleCount: options.antialias === false ? 1 : 4 });
+    const { antialias = "msaa" } = options;
+    return new WebGPUBackend({
+        sampleCount: antialias === "msaa" ? 4 : 1,
+        fxaa: antialias === "fxaa",
+    });
 }
 
 /** Loads the WebGL2 backend module on demand (code-split by bundlers). */
 async function loadWebGL2Backend(options: RenderBackendOptions): Promise<RenderBackend> {
     const { WebGL2Backend } = await import("./WebGL2Backend");
-    return new WebGL2Backend({ antialias: options.antialias });
+    return new WebGL2Backend(options);
 }
 
 /** Loads the Canvas2D software backend module on demand (code-split by bundlers). */

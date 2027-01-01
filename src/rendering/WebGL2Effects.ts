@@ -90,6 +90,8 @@ export interface EffectOptions {
     linear(this: void, color: string): Float32Array;
     /** Resolves a CSS color to sRGB floats. */
     srgb(this: void, color: string): Float32Array;
+    /** Effect of every pass on the canvas. */
+    readonly always: BrioScreenEffect | undefined;
     /** Counts the images. */
     readonly memory: GpuMemory;
 }
@@ -103,7 +105,7 @@ export interface EffectOptions {
  */
 export class WebGL2Effects {
     /** Effects of the current pass. */
-    public readonly chain = new EffectChain();
+    public readonly chain: EffectChain;
     readonly #options: EffectOptions;
     readonly #images: PoolImage[] = [];
     readonly #scenes: SceneImage[] = [];
@@ -128,6 +130,7 @@ export class WebGL2Effects {
     /** @param options Resources of the backend */
     public constructor(options: EffectOptions) {
         this.#options = options;
+        this.chain = new EffectChain(options.always);
     }
 
     /** Forgets the GL objects without deleting them: their context was lost. */
@@ -247,21 +250,23 @@ export class WebGL2Effects {
             }
         } else if (chain.sceneCount > 0) this.#warnScene();
 
-        // The display effects that can be drawn, so the last one draws into the canvas
-        let last = -1;
-        for (let i = 0; i < chain.displayCount; i++) {
-            if (this.#programOf(gl, chain.display[i].shader) && this.#imageOf(gl, chain.display[i]))
-                last = i;
-        }
+        // The last step draws into the canvas
+        const lastPicture = this.#lastOf(gl, chain.picture, chain.pictureCount);
+        const last = this.#lastOf(gl, chain.display, chain.displayCount);
         const scaled = width !== out.width || height !== out.height;
         if (scene.float) {
-            const target = scaled || last >= 0 ? this.#take(gl, width, height, false) : undefined;
+            const more = scaled || lastPicture >= 0 || last >= 0;
+            const target = more ? this.#take(gl, width, height, false) : undefined;
             this.#draw(gl, tone, image, target, out, out.toneMapping, 1);
             image.busy = false;
             if (!target) return;
             image = target;
         }
-        if (scaled || last < 0) {
+        for (let i = 0; i <= lastPicture; i++) {
+            const final = i === lastPicture && !scaled && last < 0;
+            image = this.#drawEffect(gl, image, chain.picture[i], out, final);
+        }
+        if (scaled || (lastPicture < 0 && last < 0)) {
             const target = last >= 0 ? this.#take(gl, out.width, out.height, false) : undefined;
             this.#filter(gl, image, out.upscale);
             this.#draw(gl, copy, image, target, out, 0, 0);
@@ -273,6 +278,18 @@ export class WebGL2Effects {
             image = this.#drawEffect(gl, image, chain.display[i], out, i === last);
         }
         image.busy = false;
+    }
+
+    /** Index of the last of the first `count` effects that can be drawn, or `-1`. */
+    #lastOf(
+        gl: WebGL2RenderingContext,
+        effects: readonly BrioScreenEffect[],
+        count: number,
+    ): number {
+        for (let i = count - 1; i >= 0; i--) {
+            if (this.#programOf(gl, effects[i].shader) && this.#imageOf(gl, effects[i])) return i;
+        }
+        return -1;
     }
 
     /** Draws `effect`, and returns the image that holds the picture now. */

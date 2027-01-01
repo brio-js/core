@@ -226,9 +226,13 @@ _Avoid_: Resolution Scale, Pixel Ratio (canvas pixels per logical pixel, which a
 A change to the finished picture of a 3D camera, such as `BrioBloom` or a `BrioScreenEffect` with a shader of the `"screen"` domain. The effects of a pass form its effect chain.
 _Avoid_: Post-Process, Filter (for the engine object)
 
-**Effect Stage (`"scene"`, `"display"`)**:
-When a Camera Effect runs: on the linear light of the scene, before tone mapping and enlarging, or on the sRGB picture after both.
+**Effect Stage (`"scene"`, `"picture"`, `"display"`)**:
+When a Camera Effect runs: on the linear light of the scene, before tone mapping; on the sRGB picture at the resolution of the 3D pass; or on the same picture after it was enlarged to the canvas.
 _Avoid_: Slot, Before/After Upscale
+
+**Anti-Aliasing Mode (`antialias`)**:
+How a game smooths jagged edges: `"msaa"` takes several samples per pixel, `"fxaa"` smooths the finished picture (`BrioFXAA`), `"none"` leaves them.
+_Avoid_: Smoothing (used by sprites and images)
 
 **Dynamic Resolution (`game.rendering.dynamicResolution`)**:
 A Render Scale the engine chooses from the time between frames, between two limits.

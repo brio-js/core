@@ -105,7 +105,7 @@ export function testEffects(backend: "webgl2" | "webgpu"): void {
         pageErrors.length = 0;
     });
 
-    test("antialias: false draws hard edges, with effects and without", async ({ page }) => {
+    test("antialias chooses how the edges look, with effects and without", async ({ page }) => {
         await page.goto("/e2e/pages/blank.html");
         const colors = await page.evaluate(
             async ({ path, backend }) => {
@@ -130,14 +130,18 @@ export function testEffects(backend: "webgl2" | "webgpu"): void {
                     const { data } = parity.pixels(game);
                     return new Set(new Uint32Array(data.buffer)).size;
                 };
-                const smooth = [await count(false), await count(true)];
-                parity.disableAntialiasing();
-                return { smooth, hard: [await count(false), await count(true)] };
+                const counts: Record<string, number[]> = {};
+                for (const mode of ["msaa", "fxaa", "none"] as const) {
+                    parity.setAntialias(mode);
+                    counts[mode] = [await count(false), await count(true)];
+                }
+                return counts;
             },
             { path: PARITY, backend },
         );
-        expect(Math.min(...colors.smooth)).toBeGreaterThan(2);
-        expect(colors.hard).toEqual([2, 2]);
+        expect(Math.min(...colors.msaa)).toBeGreaterThan(2);
+        expect(Math.min(...colors.fxaa)).toBeGreaterThan(4);
+        expect(colors.none).toEqual([2, 2]);
     });
 }
 

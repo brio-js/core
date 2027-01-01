@@ -9,11 +9,13 @@ import { BrioRenderTarget } from "../../src/rendering/BrioRenderTarget";
 import {
     BrioBloom,
     BrioColorGrading,
+    BrioFXAA,
     BrioPixelate,
     BrioScreenEffect,
     BrioVignette,
 } from "../../src/rendering/effects/index";
 import type {
+    AntialiasMode,
     RenderBackend,
     RenderCapabilities,
     RenderPassDescriptor,
@@ -68,6 +70,10 @@ describe("effects", () => {
         const pixelate = new BrioPixelate({ size: 8 });
         pixelate.size = 5;
         expect(pixelate.parameters).toEqual({ uSize: 5 });
+        const fxaa = new BrioFXAA({ softness: 0.2 });
+        expect(fxaa).toMatchObject({ softness: 0.2, stage: "picture" });
+        fxaa.softness = 1;
+        expect(fxaa.parameters).toEqual({ uSoftness: 1 });
         const image = new BrioTexture("lut.png");
         const grading = new BrioColorGrading({ image, strength: 0.4 });
         expect(grading.image).toBe(image);
@@ -93,11 +99,27 @@ describe("EffectChain", () => {
         const pixelate = new BrioPixelate();
         const early = new BrioScreenEffect({ shader: screenShader(), stage: "scene" });
         const chain = new EffectChain();
-        chain.collect([vignette, early, pixelate, bloom]);
+        const fxaa = new BrioFXAA();
+        chain.collect([vignette, early, pixelate, fxaa, bloom], true);
         expect(chain.scene.slice(0, chain.sceneCount)).toEqual([early, bloom]);
         expect(chain.display.slice(0, chain.displayCount)).toEqual([vignette, pixelate]);
+        expect(chain.picture.slice(0, chain.pictureCount)).toEqual([fxaa]);
         expect(chain.active).toBe(true);
-        chain.collect(undefined);
+        chain.collect([bloom], false);
+        expect(chain.active).toBe(false);
+        chain.collect(undefined, true);
+        expect(chain.active).toBe(false);
+    });
+
+    it("puts the anti-aliasing of the game before the effects of a camera, on the canvas only", () => {
+        const always = new BrioFXAA();
+        const own = new BrioScreenEffect({ shader: screenShader(), stage: "picture" });
+        const chain = new EffectChain(always);
+        chain.collect([own], true);
+        expect(chain.picture.slice(0, chain.pictureCount)).toEqual([always, own]);
+        chain.collect(undefined, true);
+        expect(chain.active).toBe(true);
+        chain.collect(undefined, false);
         expect(chain.active).toBe(false);
     });
 
@@ -111,7 +133,7 @@ describe("EffectChain", () => {
         });
         const grading = new BrioColorGrading({ image: new BrioTexture("lut.png") });
         const chain = new EffectChain();
-        chain.collect([...off, loading, grading]);
+        chain.collect([...off, loading, grading], true);
         expect(chain.active).toBe(false);
     });
 });
@@ -150,7 +172,7 @@ describe("camera effects in a game", () => {
     const passes: RenderPassDescriptor[] = [];
 
     /** A game on a backend that records its passes, and the options of `initBackend()`. */
-    async function start(effects: boolean, antialias?: boolean) {
+    async function start(effects: boolean, antialias?: AntialiasMode) {
         passes.length = 0;
         stubCanvasContext(() => createRecordingContext().ctx);
         const backend = fake<RenderBackend>({
@@ -203,8 +225,8 @@ describe("camera effects in a game", () => {
     });
 
     it("come with the antialias option of the game", async () => {
-        expect((await start(true)).options).toEqual({ antialias: true });
-        expect((await start(true, false)).options).toEqual({ antialias: false });
+        expect((await start(true)).options).toEqual({ antialias: "msaa" });
+        expect((await start(true, "fxaa")).options).toEqual({ antialias: "fxaa" });
     });
 });
 
@@ -221,7 +243,7 @@ describe("WebGL2Backend antialias", () => {
             fake<HTMLCanvasElement["getContext"]>(getContext),
         );
         await new WebGL2Backend().init(document.createElement("canvas"));
-        await new WebGL2Backend({ antialias: false }).init(document.createElement("canvas"));
+        await new WebGL2Backend({ antialias: "none" }).init(document.createElement("canvas"));
         expect(asked).toEqual([true, false]);
     });
 });

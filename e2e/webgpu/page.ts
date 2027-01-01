@@ -1,4 +1,10 @@
-import type { BrioGame, BrioModel, BrioShaderOptions, RenderBackend } from "../../src/index";
+import type {
+    AntialiasMode,
+    BrioGame,
+    BrioModel,
+    BrioShaderOptions,
+    RenderBackend,
+} from "../../src/index";
 import type { BrioSkinBindOptions } from "../../src/animation/BrioSkinBinder";
 import type { WebGPUBackend } from "../../src/rendering/WebGPUBackend";
 
@@ -39,6 +45,7 @@ export interface ParityPage {
     /** The scene of models with a tube at the end of their clip `bend`. */
     bentRow(models: readonly BrioModel[]): ParityScene;
     disableAntialiasing(): void;
+    setAntialias(mode: AntialiasMode): void;
     useCompatibilityDevice(): void;
     settle(backend: RenderBackend | undefined): Promise<void>;
     start(scene: ParityScene, backend: string): Promise<BrioGame>;

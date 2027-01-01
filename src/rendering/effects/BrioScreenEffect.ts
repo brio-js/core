@@ -6,10 +6,12 @@ import type { BrioTexture } from "../../assets/BrioTexture";
  * When a `BrioScreenEffect` runs:
  * - `"scene"`: on the light of the scene, before tone mapping and at the resolution of the 3D pass (`renderScale`).
  *   Colors are linear and may exceed 1.
+ * - `"picture"`: after tone mapping and before enlarging, at the resolution of the 3D pass, for effects that look at
+ *   neighboring pixels, such as `BrioFXAA`. Colors are sRGB values from 0 to 1.
  * - `"display"`: on the picture as it is shown, after tone mapping and enlarging, at the resolution of the canvas.
  *   Colors are sRGB values from 0 to 1.
  */
-export type BrioEffectStage = "scene" | "display";
+export type BrioEffectStage = "scene" | "picture" | "display";
 
 /** Options of a `BrioScreenEffect`. */
 export interface BrioScreenEffectOptions {
@@ -71,7 +73,7 @@ export class BrioScreenEffect {
     public readonly stage: BrioEffectStage;
     /**
      * Values of the parameters of the shader by name, like `BrioMaterial.parameters`: numbers, vectors and CSS colors. A
-     * color arrives as the stage reads colors: linear in `"scene"`, sRGB in `"display"`.
+     * color arrives as the stage reads colors: linear in `"scene"`, sRGB in the others.
      */
     public readonly parameters: Record<string, ShaderParameterValue>;
     /**

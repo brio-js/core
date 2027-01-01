@@ -20,6 +20,7 @@ import {
     type UpscaleFilter,
     type RenderMemory,
     type SpriteImage,
+    type RenderBackendOptions,
 } from "./contracts/RenderBackend";
 import { writeLightSet } from "./lightSelection";
 import { CanvasComposite } from "./gpu/CanvasComposite";
@@ -73,6 +74,7 @@ import { GlslCompileError } from "./gpu/ShaderReport";
 import { SpriteRunRect } from "./gpu/SpritePacking";
 import { isReduced, scaledSize } from "./gpu/SceneSize";
 import { SRGB_GLSL, TONE_MAP_GLSL } from "./gpu/ToneMapping";
+import { BrioFXAA } from "./effects/BrioFXAA";
 import { WebGL2Effects } from "./WebGL2Effects";
 import { WebGL2ScaledTarget } from "./WebGL2ScaledTarget";
 import { isRenderTarget, renderTargetAttachment, type BrioRenderTarget } from "./BrioRenderTarget";
@@ -1208,13 +1210,7 @@ export class WebGL2Backend implements RenderBackend {
     readonly #sprites = new WebGL2SpriteBatcher((color) => this.#colors.srgb(color), this.#memory);
     readonly #planes = new WebGL2PlaneRenderer();
     /** Effects of the 3D passes (`RenderPassDescriptor.effects`). */
-    readonly #effects = new WebGL2Effects({
-        imageOf: (image) => this.#textureFor(image, true),
-        white: (gl) => this.#whiteTexture(gl),
-        linear: this.#linearColor,
-        srgb: (color) => this.#colors.srgb(color),
-        memory: this.#memory,
-    });
+    readonly #effects: WebGL2Effects;
     /** Raster planes drawn in the open run. */
     #planeDraws = 0;
     /** Canvas rectangle of the open sprite run and what was drawn in it. */
@@ -1230,9 +1226,18 @@ export class WebGL2Backend implements RenderBackend {
         instancedDraws: 0,
     };
 
-    /** @param options Whether the picture is antialiased (`antialias`, on by default) */
-    constructor(options: { antialias?: boolean | undefined } = {}) {
-        this.#antialias = options.antialias ?? true;
+    /** @param options How edges are smoothed (`antialias`, `"msaa"` by default) */
+    constructor(options: RenderBackendOptions = {}) {
+        const { antialias = "msaa" } = options;
+        this.#antialias = antialias === "msaa";
+        this.#effects = new WebGL2Effects({
+            imageOf: (image) => this.#textureFor(image, true),
+            white: (gl) => this.#whiteTexture(gl),
+            linear: this.#linearColor,
+            srgb: (color) => this.#colors.srgb(color),
+            always: antialias === "fxaa" ? new BrioFXAA() : undefined,
+            memory: this.#memory,
+        });
         // Exposure 1 until a pass sets its parameters
         this.#passData[3] = 1;
         // Output encoding flag (uTimeParams.y): the canvas takes sRGB-encoded values
@@ -1470,7 +1475,7 @@ export class WebGL2Backend implements RenderBackend {
      */
     public beginPass(pass: Readonly<RenderPassDescriptor>): void {
         this.#upscale = pass.upscale ?? "linear";
-        this.#effects.chain.collect(pass.effects);
+        this.#effects.chain.collect(pass.effects, !pass.target && !this.presentationTarget);
         this.#beginPassCore(
             pass.viewport,
             pass.clearColor,

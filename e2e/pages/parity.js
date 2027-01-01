@@ -11,9 +11,14 @@ export { B, WebGPUBackend };
  * drivers resolve edges differently, so only aliased images can be compared pixel by pixel.
  */
 export function disableAntialiasing() {
-    antialias = false;
+    setAntialias("none");
 }
-let antialias = true;
+
+/** Sets the `antialias` option of the games started from now on. */
+export function setAntialias(mode) {
+    antialias = mode;
+}
+let antialias = "msaa";
 
 /** Creates the WebGPU device at the compatibility feature level (OpenGL ES 3.1 class devices). */
 export function useCompatibilityDevice() {
@@ -1210,6 +1215,13 @@ export const scenes = {
             { toneMapping: "neutral" },
         ),
         reach: 3,
+    },
+    "effect-fxaa": effects(() => [new B.BrioFXAA()]),
+    "effect-fxaa-scaled": {
+        ...effects(() => [new B.BrioFXAA({ softness: 1 }), new B.BrioVignette()], {
+            renderScale: 0.5,
+        }),
+        reach: 2,
     },
     "effect-none": effects(() => [new B.BrioVignette({ strength: 0 })]),
     "effect-clear": effects(() => [new B.BrioBloom()], { clearColor: undefined }),

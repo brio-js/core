@@ -132,6 +132,7 @@ import { BrioRenderTarget } from "./rendering/BrioRenderTarget";
 import {
     BrioBloom,
     BrioColorGrading,
+    BrioFXAA,
     BrioPixelate,
     BrioScreenEffect,
     BrioVignette,
@@ -157,7 +158,7 @@ export type {
 export type { ComponentStorageLayout } from "./ecs/ComponentStorage";
 export type { ViewportPreset } from "./core/BrioViewport";
 export type { CompositorStats } from "./rendering/BrioCompositor";
-export type { RenderBackendFactory, RenderBackendOptions } from "./rendering/BrioRenderer";
+export type { RenderBackendFactory } from "./rendering/BrioRenderer";
 export type { CanvasBackground } from "./game/BrioCanvasBackground";
 export type { CanvasFPSPosition } from "./game/BrioSpriteRenderer";
 export type { UpdaterObjectParam } from "./game/BrioUpdater";
@@ -504,6 +505,8 @@ export type {
     SpriteDraw,
     SpriteImage,
     UpscaleFilter,
+    AntialiasMode,
+    RenderBackendOptions,
     RenderMemory,
 } from "./rendering/contracts/RenderBackend";
 export type { BrioDynamicResolutionSettings } from "./game/DynamicResolution";
@@ -536,6 +539,7 @@ export type { StaticBatchSource, StaticPlacement } from "./objects/BrioStaticBat
 export type {
     BrioBloomOptions,
     BrioColorGradingOptions,
+    BrioFXAAOptions,
     BrioEffect,
     BrioEffectStage,
     BrioPixelateOptions,
@@ -705,6 +709,7 @@ export {
     BrioRenderTarget,
     BrioBloom,
     BrioColorGrading,
+    BrioFXAA,
     BrioPixelate,
     BrioScreenEffect,
     BrioVignette,
@@ -846,6 +851,7 @@ const Brio = {
     RenderTarget: BrioRenderTarget,
     Bloom: BrioBloom,
     ColorGrading: BrioColorGrading,
+    FXAA: BrioFXAA,
     Pixelate: BrioPixelate,
     ScreenEffect: BrioScreenEffect,
     Vignette: BrioVignette,

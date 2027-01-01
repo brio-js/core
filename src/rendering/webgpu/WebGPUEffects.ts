@@ -247,19 +247,21 @@ export class WebGPUEffects {
             else image = this.#planEffect(image, effect, out);
         }
 
-        // The display effects that can be drawn, so the last one draws into the canvas
-        let last = -1;
-        for (let i = 0; i < chain.displayCount; i++) {
-            const effect = chain.display[i];
-            if (this.#programOf(effect.shader) && this.#imageOf(effect)) last = i;
-        }
+        // The last step draws into the canvas
+        const lastPicture = this.#lastOf(chain.picture, chain.pictureCount);
+        const last = this.#lastOf(chain.display, chain.displayCount);
         const scaled = width !== out.width || height !== out.height;
         const tone = (this.#tone ??= this.#builtIn(TONE_PASS_WGSL));
-        const mapped = scaled || last >= 0 ? this.#take(width, height, false) : undefined;
+        const more = scaled || lastPicture >= 0 || last >= 0;
+        const mapped = more ? this.#take(width, height, false) : undefined;
         this.#step(tone, image, mapped, out, out.toneMapping, 1);
         image.busy = false;
         if (!mapped) return this.#upload();
         image = mapped;
+        for (let i = 0; i <= lastPicture; i++) {
+            const final = i === lastPicture && !scaled && last < 0;
+            image = this.#planEffect(image, chain.picture[i], out, final);
+        }
         if (scaled) {
             const copy = (this.#copy ??= this.#builtIn(COPY_PASS_WGSL));
             const target = last >= 0 ? this.#take(out.width, out.height, false) : undefined;
@@ -323,6 +325,14 @@ export class WebGPUEffects {
                 { binding: 1, resource: { buffer, size: MAX_PARAMETER_FLOATS * 4 } },
             ],
         });
+    }
+
+    /** Index of the last of the first `count` effects that can be drawn, or `-1`. */
+    #lastOf(effects: readonly BrioScreenEffect[], count: number): number {
+        for (let i = count - 1; i >= 0; i--) {
+            if (this.#programOf(effects[i].shader) && this.#imageOf(effects[i])) return i;
+        }
+        return -1;
     }
 
     /** Plans `effect`, and returns the image that holds the picture after it. */

@@ -244,7 +244,7 @@ node e2e/serve.mjs 8080   # zero-dependency static server; then open http://loca
 | **Screen** | `pixelRatio` keeps the game sharp on high-DPI screens; `game.useFullScreen("fit")` scales a fixed logical resolution to the window. Since v0.7, `"integer"` keeps pixel art even, and `game.rendering.renderScale` draws 3D with fewer pixels under a sharp interface. |
 | **Layers and cameras** | `BrioLayer` planes (`static` cached, `parallax`, `dynamic` culled, `ui` in screen space); one pass per `BrioCamera2D` / `BrioCamera3D` viewport for split-screen and minimaps. |
 | **Rendering backends** | The cascade picks WebGPU when available, then WebGL2, and moves to the next backend if one fails to initialize, ending with the Canvas2D rasterizer. `renderBackend` chooses where it starts. |
-| **Camera effects** | Since v0.10, `camera.effects` adds bloom, vignette, color grading, pixelation and your own screen shaders to a 3D camera. |
+| **Camera effects** | Since v0.10, `camera.effects` adds bloom, vignette, color grading, pixelation and your own screen shaders to a 3D camera, and `antialias` chooses between MSAA, FXAA and hard edges. |
 | **Lights** | `BrioLight` (`directional`, `ambient`, `hemisphere`, `point` and `spot`) per game or scene; without lights a default sky-and-sun rig is used. |
 | **Models** | `BrioModel` loads GLB, glTF, and OBJ/MTL with textures; names are namespaced as `"<model>/<name>"`. |
 

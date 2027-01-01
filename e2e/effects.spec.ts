@@ -27,6 +27,20 @@ for (const name of [
     });
 }
 
+for (const mode of ["msaa", "fxaa", "none"] as const) {
+    test(`antialias: "${mode}"`, async ({ page }) => {
+        await page.goto("/e2e/pages/blank.html");
+        await page.evaluate(async (mode) => {
+            const parity = (await import("/e2e/pages/parity.js" as string)) as ParityPage;
+            parity.setAntialias(mode);
+            await parity.start(parity.scenes.standard, "webgl2");
+        }, mode);
+        await expect(page.locator("canvas")).toHaveScreenshot(`antialias-${mode}.png`, {
+            maxDiffPixels: 20,
+        });
+    });
+}
+
 test("effects that change nothing leave the picture as it was", async ({ page }) => {
     await page.goto("/e2e/pages/blank.html");
     const result = await page.evaluate(async () => {

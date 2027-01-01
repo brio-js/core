@@ -3,6 +3,7 @@ import type { BrioScreenEffect } from "./BrioScreenEffect";
 
 export { BrioBloom, type BrioBloomOptions } from "./BrioBloom";
 export { BrioColorGrading, type BrioColorGradingOptions } from "./BrioColorGrading";
+export { BrioFXAA, type BrioFXAAOptions } from "./BrioFXAA";
 export { BrioPixelate, type BrioPixelateOptions } from "./BrioPixelate";
 export {
     BrioScreenEffect,

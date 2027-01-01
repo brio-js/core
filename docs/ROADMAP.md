@@ -68,7 +68,8 @@ Last updated: 2026-12-31 (v0.9.0).
 ## Done on `develop`
 
 - Camera effects (R-06): bloom, vignette, color grading, pixelation and custom screen shaders over a float image with
-  tone mapping in one pass, and `antialias` in the game configuration.
+  tone mapping in one pass.
+- Anti-aliasing modes (Q-03): `antialias: "msaa" | "fxaa" | "none"`.
 
 ## Done in v0.9.0
 

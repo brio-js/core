@@ -98,6 +98,15 @@ export interface RenderCapabilities {
 /** Smallest `RenderPassDescriptor.renderScale`. */
 export const MIN_RENDER_SCALE = 0.25;
 
+/** How jagged edges are smoothed (see `BrioGameConfig.antialias`). */
+export type AntialiasMode = "none" | "msaa" | "fxaa";
+
+/** Settings of the game that `BrioRenderer` passes to the factory of a backend. */
+export interface RenderBackendOptions {
+    /** How the edges of 3D objects are smoothed (defaults to `"msaa"`). */
+    antialias?: AntialiasMode;
+}
+
 /**
  * How a 3D pass drawn at a lower resolution is enlarged to its viewport:
  * - `"linear"`: neighboring pixels are blended, which hides the lower resolution;

@@ -17,8 +17,11 @@ Code written for 0.9 needs no change.
   as before and allocates nothing.
 - **Your own effects** (R-06): `new BrioScreenEffect({ shader })` with a `BrioShader` of `domain: "screen"`, which reads
   the picture with `sampleScreen()` and an image with `sampleImage()`. `stage: "scene"` runs it on the light of the scene,
-  before tone mapping; `"display"`, the default, on the finished picture.
-- `antialias: false` in the game configuration draws hard edges, which also saves memory and time on weak devices.
+  before tone mapping; `"picture"` after it, at the resolution of the 3D pass; `"display"`, the default, on the finished
+  picture.
+- **Anti-aliasing modes** (Q-03): `antialias` in the game configuration. `"msaa"`, the default, is what games had;
+  `"fxaa"` smooths the picture of every 3D camera in one pass; `"none"` draws hard edges. `BrioFXAA` is the same pass as an
+  effect of one camera.
 - The factory of `BrioRenderer.registerBackend()` receives the options of the game (`RenderBackendOptions`), and
   `RenderCapabilities.effects` and `RenderPassDescriptor.effects` are part of the render contract.
 

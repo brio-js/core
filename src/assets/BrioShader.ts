@@ -153,8 +153,8 @@ let nextShaderId = 1;
  * are drawn without the shader.
  *
  * A shader with `domain: "screen"` changes the picture of a 3D camera, as part of a `BrioScreenEffect`. Its one hook,
- * `void fragment(inout vec4 color)`, edits the color of a pixel, not multiplied by alpha: sRGB values in the `"display"`
- * stage, linear light that may exceed 1 in the `"scene"` stage. Built-ins: `TIME`, `RESOLUTION` (size of the picture in
+ * `void fragment(inout vec4 color)`, edits the color of a pixel, not multiplied by alpha: sRGB values, or
+ * linear light that may exceed 1 in the `"scene"` stage. Built-ins: `TIME`, `RESOLUTION` (size of the picture in
  * pixels), `UV` (position in the picture, from the top-left corner), `vec4 sampleScreen(vec2 uv)`, which reads the
  * picture at another position, and `vec4 sampleImage(vec2 uv)` with `IMAGE_SIZE`, for the image of the effect (white
  * without one).
