@@ -6,6 +6,12 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-01
+
+Code written for 0.10 needs no change, unless a shader of its own uses one of the new built-in names for something else:
+`spriteToWorld` and `worldToSprite` in the `"canvas"` domain, `WORLD_MATRIX` in the vertex hook of the `"surface"` domain, and
+names that start with `BRIO_INFLUENCE`. `@brio-js/xr` needs 0.1.0-beta.8 or later with this version.
+
 ### Added
 
 - **Light from the surroundings** (R-05): `camera.environment = new BrioEnvironment("env_harbor", "harbor.hdr")` lights the
@@ -1069,7 +1075,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/brio-js/core/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/brio-js/core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/brio-js/core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0

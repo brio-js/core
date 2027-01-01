@@ -17,7 +17,7 @@ The "Planned next" and "Later" lists below predate the current plan; the plan's 
 the maintainers choose the scope of the next version. Items merged into `develop` after a release are listed under
 "Done on `develop`".
 
-Last updated: 2027-01-01 (v0.10.0).
+Last updated: 2027-01-01 (v0.11.0).
 
 ## Known issues
 
@@ -64,7 +64,9 @@ Last updated: 2027-01-01 (v0.10.0).
 - Networking and PWA packaging.
 - WebXR (virtual and mixed reality): under study, see [`XR_STUDY_PLAN.md`](./plans/XR_STUDY_PLAN.md).
 
-## Done on `develop`
+## Done in v0.11.0
+
+The details are under `[0.11.0]` in [`CHANGELOG.md`](../CHANGELOG.md).
 
 - Light from the surroundings and a sky, from a panorama or from code (R-05).
 - Sprites that bend, shaders that react to objects, and shader parameters of the whole game (T-05).
