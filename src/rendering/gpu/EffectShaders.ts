@@ -1,4 +1,6 @@
 import type { BrioShaderHooks } from "../../assets/BrioShader";
+import { glslHook } from "../../assets/ShaderIncludes";
+import { insertHook } from "./WgslSource";
 import { SRGB_GLSL, SRGB_WGSL, TONE_MAP_GLSL, TONE_MAP_WGSL } from "./ToneMapping";
 
 // Shaders of the effect chain, in both languages. Each draws one triangle over a whole image or viewport. Engine names
@@ -169,9 +171,7 @@ vec4 sampleScreen(vec2 uv) {
     return brio_straight(textureLod(brio_source, vec2(uv.x, 1.0 - uv.y), 0.0));
 }
 vec4 sampleImage(vec2 uv) { return textureLod(brio_image, uv, 0.0); }
-#line 1 1
-${hooks.fragment ?? ""}
-#line 0 0
+${glslHook(hooks.fragment)}
 void main() {
     vec4 color = sampleScreen(UV);
     fragment(color);
@@ -216,8 +216,5 @@ ${HOOK_MARKER}
     color = vec4f(max(color.rgb, vec3f(0.0)), clamp(color.a, 0.0, 1.0));
     return vec4f(color.rgb * color.a, color.a);
 }`;
-    return {
-        code: code.replace(HOOK_MARKER, () => hooks.fragment ?? ""),
-        hookOffset: code.split("\n").indexOf(HOOK_MARKER),
-    };
+    return insertHook(code, HOOK_MARKER, hooks.fragment, new Set());
 }

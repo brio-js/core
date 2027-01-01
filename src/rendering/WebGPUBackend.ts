@@ -32,6 +32,7 @@ import {
     packLights,
     packPassParameters,
     PASS_ENCODE,
+    PASS_RESOLUTION,
     PASS_FLOATS,
     PASS_TONE_MAPPING,
     PASS_VIEW_PROJ,
@@ -664,6 +665,9 @@ export class WebGPUBackend implements RenderBackend {
         const data = this.#passData;
         packPassParameters(data, parameters, this.#colors);
         data[PASS_ENCODE] = linear ? 0 : 1;
+        const scaled = effected || isReduced(scale);
+        data[PASS_RESOLUTION] = scaled ? this.#reducedWidth : w;
+        data[PASS_RESOLUTION + 1] = scaled ? this.#reducedHeight : h;
         if (effected) {
             const out = this.#effectOutput;
             out.width = this.#width;

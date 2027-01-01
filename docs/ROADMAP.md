@@ -70,6 +70,8 @@ Last updated: 2026-12-31 (v0.9.0).
 - Camera effects (R-06): bloom, vignette, color grading, pixelation and custom screen shaders over a float image with
   tone mapping in one pass.
 - Anti-aliasing modes (Q-03): `antialias: "msaa" | "fxaa" | "none"`.
+- Low-fidelity rendering kit (R-13): `shading: "vertex"`, `BrioDither`, the include `<brio/retro>` and an example, on top
+  of a `clip()` hook, varyings, texture access and includes for surface shaders (part of R-04).
 
 ## Done in v0.9.0
 

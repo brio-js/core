@@ -1,5 +1,6 @@
 import type { BrioMaterial } from "../assets/BrioMaterial";
 import type { BrioShader, BrioShaderHooks } from "../assets/BrioShader";
+import { glslHook } from "../assets/ShaderIncludes";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { glslErrors } from "./gpu/ShaderReport";
@@ -11,11 +12,6 @@ const BUILT_INS = `uniform highp float brio_time;
 uniform highp vec2 brio_invSize;
 #define TIME brio_time
 #define RESOLUTION (2.0 / brio_invSize)`;
-
-/** `hook` as source string 1, so driver errors carry the lines of the user's code. */
-function numbered(hook: string | undefined): string {
-    return hook ? `#line 1 1\n${hook}\n#line 0 0` : "";
-}
 
 /**
  * GLSL of a sprite batch drawn with the hooks of a `BrioShader` whose domain is `"canvas"`. The instance attributes are
@@ -40,7 +36,7 @@ out highp vec2 brio_box;
 flat out highp vec4 brio_rect;
 flat out highp vec2 brio_size;
 flat out highp float brio_opacity;
-${numbered(hooks.vertex)}
+${glslHook(hooks.vertex)}
 void main() {
     vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
     brio_box = corner;
@@ -76,7 +72,7 @@ vec4 sampleSprite(vec2 uv) {
     vec4 texel = textureGrad(brio_image, at, brio_dx, brio_dy);
     return texel.a > 0.0 ? vec4(texel.rgb / texel.a, texel.a) : vec4(0.0);
 }
-${numbered(hooks.fragment)}
+${glslHook(hooks.fragment)}
 void main() {
     vec2 span = brio_rect.zw - brio_rect.xy;
     brio_dx = dFdx(brio_box) * span;

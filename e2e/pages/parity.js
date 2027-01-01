@@ -1117,6 +1117,75 @@ function morphs() {
     };
 }
 
+/** The techniques of `<brio/retro>`, each switched by a parameter. */
+const retroShader = () =>
+    new B.BrioShader("shd_retro", {
+        glsl: {
+            vertex: `#include <brio/retro>
+                uniform vec2 uGrid;
+                varying vec3 vAffine;
+                varying float vRise;
+                void clip(inout vec4 position) {
+                    if (uGrid.x > 0.0) position = brio_snap(position, uGrid);
+                    vAffine = brio_affine(UV, position.w);
+                    vRise = position.y / RESOLUTION.y;
+                }`,
+            fragment: `#include <brio/retro>
+                uniform float uAffine;
+                uniform float uFilter;
+                varying vec3 vAffine;
+                varying float vRise;
+                void surface(inout BrioSurface s) {
+                    vec2 uv = uAffine > 0.5 ? brio_affineUv(vAffine) : s.uv;
+                    vec4 texel = sampleMap(uv);
+                    if (uFilter > 0.5) texel = brio_threePoint(uv);
+                    s.baseColor = COLOR.rgb * texel.rgb + vec3(0.0, 0.0, max(vRise * 20.0, 0.0));
+                }`,
+        },
+        wgsl: {
+            vertex: `#include <brio/retro>
+                struct BrioParameters { uGrid: vec2f };
+                struct BrioVaryings { affine: vec3f, rise: f32 };
+                fn clip(position: ptr<function, vec4f>) {
+                    if (parameters.uGrid.x > 0.0) { *position = brio_snap(*position, parameters.uGrid); }
+                    varyings.affine = brio_affine(UV, (*position).w);
+                    varyings.rise = (*position).y / RESOLUTION.y;
+                }`,
+            fragment: `#include <brio/retro>
+                struct BrioParameters { uAffine: f32, uFilter: f32 };
+                struct BrioVaryings { affine: vec3f, rise: f32 };
+                fn surface(s: ptr<function, BrioSurface>) {
+                    let uv = select((*s).uv, brio_affineUv(varyings.affine), parameters.uAffine > 0.5);
+                    var texel = sampleMap(uv);
+                    if (parameters.uFilter > 0.5) { texel = brio_threePoint(uv); }
+                    (*s).baseColor = COLOR.rgb * texel.rgb + vec3f(0.0, 0.0, max(varyings.rise * 20.0, 0.0));
+                }`,
+        },
+    });
+
+/** The still scene with one shader on every object. `textured: false`: the hook reads a texture that is not there. */
+function retro(parameters, { textured = true, ...options } = {}) {
+    const base = still({ ...(textured ? { map: { filter: "nearest" } } : {}), ...options });
+    return {
+        ...base,
+        preload: () => {
+            const assets = base.preload();
+            const shader = retroShader();
+            for (const asset of assets) {
+                if (!(asset instanceof B.BrioMaterial)) continue;
+                asset.shader = shader;
+                Object.assign(asset.parameters, {
+                    uGrid: [0, 0],
+                    uAffine: 0,
+                    uFilter: 0,
+                    ...parameters,
+                });
+            }
+            return [...assets, shader];
+        },
+    };
+}
+
 /** Every scene by name: `preload` and `load` callbacks of a `"3d"` game, and the canvas `size`. */
 export const scenes = {
     unlit: still({ material: { shading: "unlit" } }),
@@ -1124,6 +1193,15 @@ export const scenes = {
     flat: still({ material: { shading: "flat" } }),
     standard: still({ material: { shading: "standard", roughness: 0.35, metalness: 0.4 } }),
     toon: still({ material: { shading: "toon" }, shadow: true, more: lamps }),
+    "vertex-light": still({ material: { shading: "vertex" }, shadow: true, more: lamps }),
+    "vertex-light-texture": still({
+        map: {},
+        material: { ...maps(), shading: "vertex", doubleSided: true },
+        more: manyLamps,
+    }),
+    "retro-snap": retro({ uGrid: [40, 30] }, { textured: false }),
+    "retro-affine": retro({ uAffine: 1 }),
+    "retro-filter": retro({ uFilter: 1 }),
     "toon-maps": still({ map: {}, material: { ...maps(), shading: "toon", toonSteps: 5 } }),
     emissive: still({
         material: { shading: "standard", emissive: "#3060ff", emissiveIntensity: 0.6 },
@@ -1193,6 +1271,7 @@ export const scenes = {
         new B.BrioColorGrading({ image: new B.BrioTexture("table", warmTable), strength: 0.9 }),
     ]),
     "effect-pixelate": effects(() => [new B.BrioPixelate({ size: 7 })]),
+    "effect-dither": effects(() => [new B.BrioDither({ levels: 4, size: 2 })]),
     "effect-custom": effects(() => [
         new B.BrioScreenEffect({
             shader: shift(),

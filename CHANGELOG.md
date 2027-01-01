@@ -6,7 +6,8 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
-Code written for 0.9 needs no change.
+Code written for 0.9 needs no change, unless a surface shader of its own uses one of the new built-in names for something
+else: `RESOLUTION`, `UV` in the vertex hook, or `COLOR`, `MAP_SIZE`, `sampleMap` and `sampleMapLevel` in the fragment hook.
 
 ### Added
 
@@ -22,6 +23,15 @@ Code written for 0.9 needs no change.
 - **Anti-aliasing modes** (Q-03): `antialias` in the game configuration. `"msaa"`, the default, is what games had;
   `"fxaa"` smooths the picture of every 3D camera in one pass; `"none"` draws hard edges. `BrioFXAA` is the same pass as an
   effect of one camera.
+- **Look of old consoles** (R-13): `shading: "vertex"` computes the lights at the vertices, `BrioDither` draws the picture
+  with few colors mixed by a pattern of dots, and the shader include `<brio/retro>` has vertex snapping, texture
+  coordinates without perspective and three-point texture filtering. Each is used on its own; the example `3d-retro-room`
+  has a switch for each one.
+- **More for surface shaders** (R-04): a hook `void clip(inout vec4 position)` after the projection, values that go from the
+  vertex hook to the fragment hook (`varying` in GLSL, `struct BrioVaryings` in WGSL), and the built-ins `RESOLUTION`, `UV`
+  (vertex hook), `COLOR`, `MAP_SIZE`, `sampleMap()` and `sampleMapLevel()`, which read the texture of the material.
+- **Shader includes** (R-04): a line `#include <name>` in a hook of any domain brings code that shaders share, registered
+  with `BrioShader.registerInclude()`. Errors keep the lines of the hook.
 - The factory of `BrioRenderer.registerBackend()` receives the options of the game (`RenderBackendOptions`), and
   `RenderCapabilities.effects` and `RenderPassDescriptor.effects` are part of the render contract.
 

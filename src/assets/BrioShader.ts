@@ -1,4 +1,13 @@
 import { BROWSER_FILES, type AssetFetch, type AssetFiles } from "./assetFetch";
+import {
+    includedCode,
+    registerShaderInclude,
+    reservedName,
+    type BrioShaderInclude,
+    type ShaderLanguage,
+} from "./ShaderIncludes";
+
+export type { BrioShaderInclude } from "./ShaderIncludes";
 
 /**
  * What a `BrioShader` changes:
@@ -16,8 +25,9 @@ export interface BrioShaderVariant {
      */
     fragment?: string;
     /**
-     * Vertex hook (`vertex`): runs per vertex, in object space, before the world transform; in a `"canvas"` shader,
-     * per corner of the sprite. `"screen"` shaders have none.
+     * Vertex hooks: `vertex` runs per vertex, in object space, before the world transform, and `clip` after the
+     * projection, on the position in clip space; define one or both. In a `"canvas"` shader, `vertex` runs per corner of
+     * the sprite. `"screen"` shaders have none.
      */
     vertex?: string;
     /**
@@ -45,8 +55,9 @@ export interface BrioShaderOptions {
      */
     fragment?: string;
     /**
-     * GLSL ES 3.00 code defining `void vertex(inout vec3 position, inout vec3 normal)` in object space, plus any
-     * `uniform` it reads. Runs per vertex before the world transform.
+     * GLSL ES 3.00 code defining `void vertex(inout vec3 position, inout vec3 normal)` in object space, which runs per
+     * vertex before the world transform, `void clip(inout vec4 position)`, which runs after the projection, or both, plus
+     * any `uniform` they read.
      */
     vertex?: string;
     /**
@@ -58,7 +69,8 @@ export interface BrioShaderOptions {
     glsl?: BrioShaderVariant;
     /**
      * The WGSL variant, used by the WebGPU backend: `fn surface(s: ptr<function, BrioSurface>)` and
-     * `fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>)`. A hook that reads
+     * `fn vertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>)` or
+     * `fn clip(position: ptr<function, vec4f>)`. A hook that reads
      * `material.parameters` declares them as `struct BrioParameters { name: type, ... }` (`f32`, `vec2f`, `vec3f` or
      * `vec4f` fields) and reads `parameters.name`.
      */
@@ -99,8 +111,6 @@ export interface BrioShaderCompileResult {
 
 /** Marker line separating the fragment hook from the vertex hook in a shader file. */
 const VERTEX_MARKER = /^\s*\/\/\s*@vertex\s*$/m;
-/** Prefix reserved for engine identifiers: user hooks may not declare names starting with it. */
-const RESERVED_PREFIX = /\bbrio_\w*/;
 
 let nextShaderId = 1;
 
@@ -125,13 +135,32 @@ let nextShaderId = 1;
  * };
  * ```
  *
- * Built-ins available to both hooks: `TIME` (`game.time` in seconds) and `CAMERA_POSITION`. Every
+ * Built-ins available to both hooks: `TIME` (`game.time` in seconds), `CAMERA_POSITION` and `RESOLUTION` (size in
+ * pixels of the picture that the camera draws: its viewport at its render scale). The vertex hook also has `UV`, the
+ * texture coordinates of the mesh. The fragment hook can read the texture of the material with a filter of its own:
+ * `COLOR` is the base color without the texture, `MAP_SIZE` the size of the texture in texels, `vec4 sampleMap(vec2 uv)`
+ * reads it with the filter of the texture, and `vec4 sampleMapLevel(vec2 uv, float level)` from one mipmap level, also
+ * inside a branch. Colors are linear, and a material without a texture reads white.
+ *
+ * `void clip(inout vec4 position)`, next to `vertex()` or in its place, edits the position after the projection, in clip
+ * space: `position.xy / position.w` goes from -1 to 1 over the picture.
+ *
+ * A value can go from the vertex hook to the fragment hook, interpolated over the triangle. In GLSL both hooks declare
+ * it as `varying vec3 vName;`; in WGSL both declare the same `struct BrioVaryings { name: vec3f }`, with up to 6 `f32`,
+ * `vec2f`, `vec3f` or `vec4f` fields, and use `varyings.name`.
+ *
+ * A line `#include <name>` brings code shared between shaders (see `registerInclude()`), placed before the hook.
+ * `<brio/retro>` has the techniques of old consoles: `brio_snap(position, gridSize)` rounds a vertex to a coarse grid in
+ * `clip()`, `brio_affine(uv, w)` and `brio_affineUv(affine)` carry texture coordinates without perspective in a varying,
+ * and `brio_threePoint(uv)` reads the texture blended from three texels.
+ *
+ * Every
  * `material.parameters` entry is uploaded to the uniform of the same name: numbers to `float`, `[x, y]` /
  * `[x, y, z]` / `[x, y, z, w]` arrays to vectors, and CSS color strings to linear `vec3`. Names starting with
  * `brio_` are reserved, and the GLSL program has uniforms of the engine (`uColor` and others) whose names give a
  * "redefinition" error. A shader that fails to compile is logged once, with the lines of the hook, and reported to
  * `onCompile()`; its materials keep the last source that compiled, or the built-in shader if there is none. The Canvas2D
- * fallback draws the plain material, and the shadow pass ignores the vertex hook.
+ * fallback draws the plain material, and the shadow pass ignores the vertex hooks.
  *
  * GLSL (WebGL2) and WGSL (WebGPU) are separate languages, kept as separate variants of one shader: the engine never
  * translates one into the other. Give both (`glsl` and `wgsl`) to run on either backend. Under `renderBackend: "auto"`,
@@ -205,6 +234,27 @@ let nextShaderId = 1;
  * ```
  * @example
  * ```ts
+ * // Vertices that jump between the points of a coarse grid, and a texture that slides over large triangles
+ * new BrioShader("shd_retro", {
+ *     glsl: {
+ *         vertex: `
+ *             #include <brio/retro>
+ *             varying vec3 vAffine;
+ *             void clip(inout vec4 position) {
+ *                 position = brio_snap(position, vec2(320.0, 240.0));
+ *                 vAffine = brio_affine(UV, position.w);
+ *             }`,
+ *         fragment: `
+ *             #include <brio/retro>
+ *             varying vec3 vAffine;
+ *             void surface(inout BrioSurface s) {
+ *                 s.baseColor = COLOR.rgb * brio_threePoint(brio_affineUv(vAffine)).rgb;
+ *             }`,
+ *     },
+ * });
+ * ```
+ * @example
+ * ```ts
  * // A sprite that flashes when hit
  * game.preload(() => [
  *     new BrioShader("shd_flash", {
@@ -255,10 +305,36 @@ export class BrioShader {
         this.#url = glsl.url;
         this.#wgslUrl = options.wgsl?.url;
         this.#maxLength = Math.max(1, options.maxLength ?? 65536);
-        this.#fragment = this.#checked(glsl.fragment);
-        this.#vertex = this.#checked(glsl.vertex);
+        this.#fragment = this.#checked(glsl.fragment, "glsl");
+        this.#vertex = this.#checked(glsl.vertex, "glsl");
         this.#wgsl = this.#checkedHooks(options.wgsl);
         this.#loaded = this.#url === undefined && this.#wgslUrl === undefined;
+    }
+
+    /**
+     * Makes code available to every shader as a line `#include <name>`, to share functions between them. Register it before
+     * the shaders that use it are created or loaded. A later call with the same name changes what is compiled from then on.
+     *
+     * @param name Name between the angle brackets; names that start with `brio/` belong to the engine
+     * @param include The code, in the languages that the shaders are written in
+     * @throws {Error} When the name is not usable
+     * @example
+     * ```ts
+     * BrioShader.registerInclude("waves", {
+     *     glsl: "float wave(float x) { return sin(x) * 0.5 + 0.5; }",
+     *     wgsl: "fn wave(x: f32) -> f32 { return sin(x) * 0.5 + 0.5; }",
+     * });
+     * new BrioShader("shd_pulse", {
+     *     glsl: {
+     *         fragment: `
+     *             #include <waves>
+     *             void surface(inout BrioSurface s) { s.emissive += vec3(wave(TIME)); }`,
+     *     },
+     * });
+     * ```
+     */
+    public static registerInclude(name: string, include: BrioShaderInclude): void {
+        registerShaderInclude(name, include);
     }
 
     /** Unique asset name. */
@@ -317,7 +393,7 @@ export class BrioShader {
         return this.#fragment;
     }
     public set fragment(source: string | undefined) {
-        this.#fragment = this.#checked(source);
+        this.#fragment = this.#checked(source, "glsl");
         this.#version++;
     }
 
@@ -330,7 +406,7 @@ export class BrioShader {
         return this.#vertex;
     }
     public set vertex(source: string | undefined) {
-        this.#vertex = this.#checked(source);
+        this.#vertex = this.#checked(source, "glsl");
         this.#version++;
     }
 
@@ -392,8 +468,8 @@ export class BrioShader {
     public async load(files: AssetFiles = BROWSER_FILES): Promise<this> {
         if (this.#loaded) return this;
         const [glsl, wgsl] = await Promise.all([
-            this.#fetchHooks(this.#url, files.fetch),
-            this.#fetchHooks(this.#wgslUrl, files.fetch),
+            this.#fetchHooks(this.#url, "glsl", files.fetch),
+            this.#fetchHooks(this.#wgslUrl, "wgsl", files.fetch),
         ]);
         if (glsl) {
             this.#fragment = glsl.fragment;
@@ -408,6 +484,7 @@ export class BrioShader {
     /** Fetches a shader file and splits its hooks; `undefined` without a URL. */
     async #fetchHooks(
         url: string | undefined,
+        language: ShaderLanguage,
         fetchFile: AssetFetch,
     ): Promise<BrioShaderHooks | undefined> {
         if (url === undefined) return undefined;
@@ -418,29 +495,38 @@ export class BrioShader {
         const text = await response.text();
         const split = text.split(VERTEX_MARKER);
         return {
-            fragment: this.#check(split[0]),
-            vertex: split.length > 1 ? this.#check(split.slice(1).join("\n")) : undefined,
+            fragment: this.#check(split[0], language),
+            vertex: split.length > 1 ? this.#check(split.slice(1).join("\n"), language) : undefined,
         };
     }
 
     #checkedHooks(hooks: BrioShaderHooks | undefined): BrioShaderHooks | undefined {
         if (!hooks) return undefined;
-        return { fragment: this.#checked(hooks.fragment), vertex: this.#checked(hooks.vertex) };
+        return {
+            fragment: this.#checked(hooks.fragment, "wgsl"),
+            vertex: this.#checked(hooks.vertex, "wgsl"),
+        };
     }
 
-    #checked(source: string | undefined): string | undefined {
-        return source !== undefined ? this.#check(source) : undefined;
+    #checked(source: string | undefined, language: ShaderLanguage): string | undefined {
+        return source !== undefined ? this.#check(source, language) : undefined;
     }
 
-    #check(source: string): string {
+    #check(source: string, language: ShaderLanguage): string {
         if (source.length > this.#maxLength) {
             throw new Error(
                 `Shader '${this.#name}' is ${source.length} characters long (limit ${this.#maxLength}).`,
             );
         }
-        const reserved = RESERVED_PREFIX.exec(source);
-        if (reserved) {
-            throw new Error(`Shader '${this.#name}' uses the reserved name '${reserved[0]}'.`);
+        let reserved: string | undefined;
+        try {
+            includedCode(source, language);
+            reserved = reservedName(source, language);
+        } catch (err) {
+            throw new Error(`Shader '${this.#name}': ${err instanceof Error ? err.message : err}`);
+        }
+        if (reserved !== undefined) {
+            throw new Error(`Shader '${this.#name}' uses the reserved name '${reserved}'.`);
         }
         return source;
     }

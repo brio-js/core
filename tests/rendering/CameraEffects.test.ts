@@ -10,6 +10,7 @@ import {
     BrioBloom,
     BrioColorGrading,
     BrioFXAA,
+    BrioDither,
     BrioPixelate,
     BrioScreenEffect,
     BrioVignette,
@@ -58,6 +59,12 @@ describe("effects", () => {
         });
         expect(new BrioVignette()).toMatchObject({ strength: 0.5, start: 0.4, color: "#000000" });
         expect(new BrioPixelate()).toMatchObject({ size: 4, stage: "display" });
+        expect(new BrioDither()).toMatchObject({
+            levels: 32,
+            strength: 1,
+            size: 1,
+            stage: "display",
+        });
     });
 
     it("write their properties into the parameters of their shader", () => {
@@ -67,6 +74,9 @@ describe("effects", () => {
         vignette.color = "red";
         expect(vignette.parameters).toEqual({ uStrength: 0.9, uStart: 0.3, uColor: "red" });
         expect(vignette.color).toBe("red");
+        const dither = new BrioDither({ levels: 8, strength: 0.5, size: 2 });
+        dither.levels = 16;
+        expect(dither.parameters).toEqual({ uLevels: 16, uStrength: 0.5, uSize: 2 });
         const pixelate = new BrioPixelate({ size: 8 });
         pixelate.size = 5;
         expect(pixelate.parameters).toEqual({ uSize: 5 });

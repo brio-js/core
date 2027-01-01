@@ -3,6 +3,7 @@ import { BrioMaterial } from "../assets/BrioMaterial";
 import { BrioMesh, type BrioMeshAttribute } from "../assets/BrioMesh";
 import { BrioTexture } from "../assets/BrioTexture";
 import type { BrioShader } from "../assets/BrioShader";
+import { definesFunction, glslHook } from "../assets/ShaderIncludes";
 import { ViewportRect } from "../core/BrioViewport";
 import type { Mat4 } from "../math/index";
 import { BrioLight } from "../objects/BrioLight";
@@ -33,6 +34,7 @@ import {
     packLights,
     packPassParameters,
     PASS_ENCODE,
+    PASS_RESOLUTION,
     PASS_FLOATS,
     PASS_TONE_MAPPING,
     PASS_VIEW_PROJ,
@@ -59,6 +61,7 @@ import {
     FEATURE_VERTEX_COLORS,
     FEATURE_STANDARD,
     FEATURE_TOON,
+    FEATURE_VERTEX_LIGHT,
     secondSurfaceParameter,
 } from "./gpu/MaterialFeatures";
 import {
@@ -194,6 +197,7 @@ export function buildShaderSources(
     if (features & FEATURE_ALPHA_TEST) defines.push("#define USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.push("#define STANDARD_SHADING");
     if (features & FEATURE_TOON) defines.push("#define TOON_SHADING");
+    if (features & FEATURE_VERTEX_LIGHT) defines.push("#define VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.push("#define USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.push("#define PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.push("#define USE_DETAIL_MAPS");
@@ -201,6 +205,10 @@ export function buildShaderSources(
     let fragment = FRAGMENT_SHADER;
     const vertexDefines: string[] = [];
     if (features & FEATURE_SKINNED) vertexDefines.push("#define USE_SKINNING");
+    if (features & FEATURE_VERTEX_LIGHT) {
+        vertexDefines.push("#define VERTEX_LIGHT");
+        if (features & FEATURE_SHADOW) vertexDefines.push("#define USE_SHADOW");
+    }
     if (features & FEATURE_PARTICLES) {
         vertexDefines.push("#define USE_PARTICLES");
         defines.push("#define USE_PARTICLES");
@@ -216,15 +224,18 @@ export function buildShaderSources(
     }
     if (hooks?.vertex) {
         vertexDefines.push("#define USE_VERTEX_HOOK");
-        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => `#line 1 1\n${hooks.vertex}\n#line 0 0`);
+        const clips = definesFunction(hooks.vertex, "clip");
+        if (clips) vertexDefines.push("#define CALL_CLIP");
+        // With neither of them, the compiler says what is missing
+        if (!clips || definesFunction(hooks.vertex, "vertex")) {
+            vertexDefines.push("#define CALL_VERTEX");
+        }
+        vertex = vertex.replace(VERTEX_HOOK_MARKER, () => glslHook(hooks.vertex));
     }
     if (hooks?.fragment) {
         defines.push("#define USE_SURFACE_HOOK");
         // Source string 1 holds the hook, so driver errors report lines of the user's code
-        fragment = fragment.replace(
-            SURFACE_HOOK_MARKER,
-            () => `#line 1 1\n${hooks.fragment}\n#line 0 0`,
-        );
+        fragment = fragment.replace(SURFACE_HOOK_MARKER, () => glslHook(hooks.fragment));
     }
     return {
         vertex: `#version 300 es\n${vertexDefines.join("\n")}\n${vertex}`,
@@ -342,6 +353,41 @@ void main() {
 }`,
 };
 
+/** The lights of the pass, and which of them reach the draw. Read by the stage that computes the light. */
+const LIGHTS_GLSL = `layout(std140) uniform BrioLights {
+    vec4 uAmbient;
+    vec4 uSkyColor;
+    vec4 uGroundColor;
+    vec4 uLightCount;
+    vec4 uDirLightDirection[${MAX_DIRECTIONAL_LIGHTS}];
+    vec4 uDirLightColor[${MAX_DIRECTIONAL_LIGHTS}];
+    vec4 uPunctualPosition[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualColor[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualDirection[${MAX_PUNCTUAL_LIGHTS}];
+    vec4 uPunctualCone[${MAX_PUNCTUAL_LIGHTS}];
+};
+// Indices of the point and spot lights of this draw, -1 after the last one
+uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];`;
+
+/** Light that arrives from a point or spot light. */
+const ATTENUATION_GLSL = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
+float punctualAttenuation(int i, float dist, vec3 toLight) {
+    float range = uPunctualPosition[i].w;
+    float attenuation = 1.0 / max(pow(dist, uPunctualCone[i].y), 1e-4);
+    if (range > 0.0) {
+        float ratio = dist / range;
+        float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+        attenuation *= window * window;
+    }
+    if (uPunctualColor[i].w > 1.5) {
+        float cosAngle = dot(-toLight, uPunctualDirection[i].xyz);
+        float cosOuter = uPunctualDirection[i].w;
+        float t = clamp((cosAngle - cosOuter) / max(uPunctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
+        attenuation *= t * t;
+    }
+    return attenuation;
+}`;
+
 /** Line replaced by the `BrioShader` vertex hook. */
 const VERTEX_HOOK_MARKER = "// <brio-vertex-hook>";
 /** Line replaced by the `BrioShader` fragment (surface) hook. */
@@ -387,7 +433,45 @@ ${SKINNING_GLSL}
 #ifdef USE_VERTEX_HOOK
 #define TIME uTimeParams.x
 #define CAMERA_POSITION uCameraPosition.xyz
+#define RESOLUTION uTimeParams.zw
+#define UV aUv
+#define varying out
 ${VERTEX_HOOK_MARKER}
+#endif
+#ifdef VERTEX_LIGHT
+// The light of the vertex, and apart from it that of the light with a shadow, which each pixel may cut off
+out vec3 vLight;
+out vec3 vShadowedLight;
+#ifdef USE_SHADOW
+uniform vec4 uShadowParams;
+#endif
+${LIGHTS_GLSL}
+${ATTENUATION_GLSL}
+void lightVertex(vec3 normal) {
+#ifdef USE_SHADOW
+    int shadowLight = int(uShadowParams.w);
+#else
+    int shadowLight = -1;
+#endif
+    int directionalCount = int(uLightCount.x);
+    int punctualCount = int(uLightCount.y);
+    vLight = vec3(0.0);
+    vShadowedLight = vec3(0.0);
+    for (int i = 0; i < ${MAX_DIRECTIONAL_LIGHTS}; i++) {
+        if (i >= directionalCount) break;
+        vec3 light = uDirLightColor[i].rgb * max(dot(normal, uDirLightDirection[i].xyz), 0.0);
+        if (i == shadowLight) vShadowedLight = light;
+        else vLight += light;
+    }
+    for (int k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        int i = int(uLightSet[k >> 2][k & 3]);
+        if (i < 0 || i >= punctualCount) break;
+        vec3 toLight = uPunctualPosition[i].xyz - vWorldPosition;
+        float dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        vLight += uPunctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+    }
+}
 #endif
 #ifdef USE_PARTICLES
 // The columns of aWorld hold a particle and not a matrix (SubmittedInstances.particles)
@@ -425,7 +509,7 @@ void main() {
 #ifdef USE_SKINNING
     skinVertex(position, normal);
 #endif
-#ifdef USE_VERTEX_HOOK
+#ifdef CALL_VERTEX
     vertex(position, normal);
 #endif
     vec4 worldPosition = uWorld * vec4(position, 1.0);
@@ -438,7 +522,14 @@ void main() {
 #ifdef USE_INSTANCING
     vInstanceColor = aInstanceColor;
 #endif
-    gl_Position = uViewProj * worldPosition;
+#ifdef VERTEX_LIGHT
+    lightVertex(normalize(vNormal));
+#endif
+    vec4 clipPosition = uViewProj * worldPosition;
+#ifdef CALL_CLIP
+    clip(clipPosition);
+#endif
+    gl_Position = clipPosition;
 }
 #endif`;
 
@@ -456,6 +547,10 @@ in float vAdditive;
 #endif
 #ifdef USE_VERTEX_COLORS
 in vec4 vColor;
+#endif
+#ifdef VERTEX_LIGHT
+in vec3 vLight;
+in vec3 vShadowedLight;
 #endif
 uniform vec4 uColor;
 uniform sampler2D uMap;
@@ -485,28 +580,40 @@ layout(std140) uniform BrioPass {
     mat4 uViewProj;
 };
 #ifdef USE_LIGHTING
-layout(std140) uniform BrioLights {
-    vec4 uAmbient;
-    vec4 uSkyColor;
-    vec4 uGroundColor;
-    vec4 uLightCount;
-    vec4 uDirLightDirection[${MAX_DIRECTIONAL_LIGHTS}];
-    vec4 uDirLightColor[${MAX_DIRECTIONAL_LIGHTS}];
-    vec4 uPunctualPosition[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualColor[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualDirection[${MAX_PUNCTUAL_LIGHTS}];
-    vec4 uPunctualCone[${MAX_PUNCTUAL_LIGHTS}];
-};
-// Indices of the point and spot lights of this draw, -1 after the last one
-uniform vec4 uLightSet[${MAX_LIGHTS_PER_DRAW / 4}];
+${LIGHTS_GLSL}
 #endif
 out vec4 fragColor;
 
 const float PI = 3.141592653589793;
-#define TIME uTimeParams.x
-#define CAMERA_POSITION uCameraPosition.xyz
+
+#ifdef USE_MAP
+// The color map, in linear light and not multiplied by alpha
+vec4 straightMap(vec4 texel) {
+#ifdef PREMULTIPLIED_MAP
+    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
+    texel.rgb /= max(texel.a, 1e-4);
+#endif
+    // SRGB8_ALPHA8 storage: the sampler already returns linear values
+    return texel;
+}
+#endif
 
 #ifdef USE_SURFACE_HOOK
+#define TIME uTimeParams.x
+#define CAMERA_POSITION uCameraPosition.xyz
+#define RESOLUTION uTimeParams.zw
+#define COLOR brio_color
+#define varying in
+vec4 brio_color;
+#ifdef USE_MAP
+#define MAP_SIZE vec2(textureSize(uMap, 0))
+vec4 sampleMap(vec2 uv) { return straightMap(texture(uMap, uv)); }
+vec4 sampleMapLevel(vec2 uv, float level) { return straightMap(textureLod(uMap, uv, level)); }
+#else
+#define MAP_SIZE vec2(1.0)
+vec4 sampleMap(vec2 uv) { return vec4(1.0); }
+vec4 sampleMapLevel(vec2 uv, float level) { return vec4(1.0); }
+#endif
 struct BrioSurface {
     vec3 baseColor;
     float opacity;
@@ -523,24 +630,7 @@ ${SURFACE_HOOK_MARKER}
 ${SRGB_GLSL}
 
 #ifdef USE_LIGHTING
-// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
-float punctualAttenuation(int i, float dist, vec3 toLight) {
-    float range = uPunctualPosition[i].w;
-    float attenuation = 1.0 / max(pow(dist, uPunctualCone[i].y), 1e-4);
-    if (range > 0.0) {
-        float ratio = dist / range;
-        float window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-        attenuation *= window * window;
-    }
-    if (uPunctualColor[i].w > 1.5) {
-        float cosAngle = dot(-toLight, uPunctualDirection[i].xyz);
-        float cosOuter = uPunctualDirection[i].w;
-        float t = clamp((cosAngle - cosOuter) / max(uPunctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
-        attenuation *= t * t;
-    }
-    return attenuation;
-}
-
+${ATTENUATION_GLSL}
 #ifdef STANDARD_SHADING
 float distributionGGX(float NoH, float alpha) {
     float a2 = alpha * alpha;
@@ -652,14 +742,11 @@ void main() {
 #ifdef USE_PARTICLES
     base *= vParticle;
 #endif
-#ifdef USE_MAP
-    // SRGB8_ALPHA8 storage: the sampler already returns linear values
-    vec4 texel = texture(uMap, vUv);
-#ifdef PREMULTIPLIED_MAP
-    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
-    texel.rgb /= max(texel.a, 1e-4);
+#ifdef USE_SURFACE_HOOK
+    brio_color = base;
 #endif
-    base *= texel;
+#ifdef USE_MAP
+    base *= straightMap(texture(uMap, vUv));
 #endif
 #ifdef FLAT_SHADED
     vec3 normal = normalize(cross(dFdx(vWorldPosition), dFdy(vWorldPosition)));
@@ -742,6 +829,9 @@ void main() {
     color = lit;
 #else
     vec3 irradiance = ambient;
+#ifdef VERTEX_LIGHT
+    irradiance += vLight + vShadowedLight * shadow;
+#else
 #ifdef TOON_SHADING
     float toonEdge = length(fwidth(normal));
 #define DIFFUSE(light) toonLight(light, toonSteps, toonEdge)
@@ -762,6 +852,7 @@ void main() {
         float lambert = DIFFUSE(max(dot(normal, toLight), 0.0));
         irradiance += uPunctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
+#endif
     color *= irradiance;
 #endif
 #endif
@@ -1990,6 +2081,14 @@ export class WebGL2Backend implements RenderBackend {
         const encode = linear ? 0 : 1;
         if (this.#passData[PASS_ENCODE] !== encode) {
             this.#passData[PASS_ENCODE] = encode;
+            this.#passDirty = true;
+        }
+        if (
+            this.#passData[PASS_RESOLUTION] !== this.#pw ||
+            this.#passData[PASS_RESOLUTION + 1] !== this.#ph
+        ) {
+            this.#passData[PASS_RESOLUTION] = this.#pw;
+            this.#passData[PASS_RESOLUTION + 1] = this.#ph;
             this.#passDirty = true;
         }
         gl.viewport(this.#px, this.#glY, this.#pw, this.#ph);

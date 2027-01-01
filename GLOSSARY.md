@@ -147,12 +147,16 @@ How one tile of a map is turned: axes swapped first, then mirrored.
 _Avoid_: Tile Rotation, Tile Flags
 
 **Shader (`BrioShader`)**:
-Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
+Custom hooks attached to a material (`surface()` per pixel, `vertex()` per vertex, `clip()` after the projection) that change what the built-in pipeline computes; lighting, shadows, fog and tone mapping still apply. Written in one or two Shader Variants.
 _Avoid_: Program, Effect (for the asset)
 
 **Shader Domain (`BrioShader.domain`)**:
 What a `BrioShader` changes: `"surface"`, the materials of 3D objects, or `"canvas"`, the sprites and texts of 2D objects. Each domain has its own hooks and built-ins. A shader used in the other domain is reported once and ignored.
 _Avoid_: Shader Type, Shader Stage
+
+**Shader Include (`BrioShader.registerInclude()`)**:
+Code shared between shaders, brought into a hook by a line `#include <name>`. Names that start with `brio/` belong to the engine.
+_Avoid_: Shader Library, Shader Chunk
 
 **Shader Variant (`BrioShaderVariant`)**:
 The hooks of a `BrioShader` in one language: GLSL for WebGL2 or WGSL for WebGPU. The variants are written separately and never translated into each other.
@@ -313,6 +317,18 @@ _Avoid_: Vertex Paint, Instance Tint (one color for a whole instance)
 **Toon Shading (`shading: "toon"`)**:
 Light in a few plain steps (`toonSteps`) instead of a gradient, for a cartoon look.
 _Avoid_: Cel Shading, Ramp
+
+**Vertex Shading (`shading: "vertex"`)**:
+Lights computed at the vertices of a mesh and blended over its triangles, as old consoles did.
+_Avoid_: Gouraud Shading, Smooth Shading (normals blended and lights computed per pixel)
+
+**Vertex Snapping (`brio_snap()`)**:
+Rounding vertices to a coarse grid on the screen, so that models jitter as they move.
+_Avoid_: Vertex Jitter, Pixel Snap (sprites on whole pixels)
+
+**Affine Texture Mapping (`brio_affine()`)**:
+Texture coordinates blended without perspective, so that textures bend over large triangles.
+_Avoid_: Texture Warping
 
 **Morph Target (`BrioMorphTarget`)**:
 Another shape of a mesh with the same vertices, such as a smile. An object mixes the shapes by a weight each.

@@ -8,6 +8,7 @@ for (const name of [
     "vignette",
     "grading",
     "pixelate",
+    "dither",
     "custom",
     "scene-stage",
     "split",

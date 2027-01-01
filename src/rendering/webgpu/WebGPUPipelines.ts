@@ -187,13 +187,13 @@ export class WebGPUPipelines {
         this.frameLayout = device.createBindGroupLayout({
             entries: [
                 uniform(0, VERTEX | FRAGMENT),
-                uniform(1, FRAGMENT),
+                uniform(1, VERTEX | FRAGMENT),
                 { binding: 2, visibility: FRAGMENT, texture: { sampleType: "depth" } },
                 { binding: 3, visibility: FRAGMENT, sampler: { type: "comparison" } },
             ],
         });
         const materialEntries: GPUBindGroupLayoutEntry[] = [
-            uniform(0, FRAGMENT),
+            uniform(0, VERTEX | FRAGMENT),
             { binding: 1, visibility: FRAGMENT, texture: {} },
             { binding: 2, visibility: FRAGMENT, sampler: {} },
             uniform(3, FRAGMENT),
@@ -268,20 +268,22 @@ export class WebGPUPipelines {
 
     #createVariant(features: number, shader: BrioShader | undefined): ShaderVariant {
         const hooks = shader?.wgsl;
-        let sources = buildWgslSources(features, hooks);
+        let sources: WgslSources | undefined;
         let vertexParameters: readonly ParameterField[] = [];
         let fragmentParameters: readonly ParameterField[] = [];
         let failed = false;
         try {
+            sources = buildWgslSources(features, hooks);
             vertexParameters = parameterLayout(hooks?.vertex);
             fragmentParameters = parameterLayout(hooks?.fragment);
         } catch (err) {
             failed = true;
-            // Never drawn, but its modules must exist
-            sources = buildWgslSources(features);
+            sources = undefined;
             const message = err instanceof Error ? err.message : String(err);
             this.#report(features, shader, shader?.version ?? 0, [{ message }]);
         }
+        // The modules of a failed variant are never drawn with, but must exist
+        sources ??= buildWgslSources(features);
         const device = this.#device;
         const variant: ShaderVariant = {
             features,

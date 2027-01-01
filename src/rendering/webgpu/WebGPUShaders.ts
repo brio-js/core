@@ -1,6 +1,8 @@
 import { spriteLightsWgsl } from "../gpu/SpriteLights";
 import { ADDITIVE_SLOT, NORMAL_SLOT, SPRITE_TEXTURE_SLOTS } from "../gpu/SpritePacking";
 import type { BrioShaderHooks } from "../../assets/BrioShader";
+import { definesFunction } from "../../assets/ShaderIncludes";
+import { insertHook, preprocessWgsl } from "../gpu/WgslSource";
 import {
     FEATURE_ALPHA_TEST,
     FEATURE_DETAIL_MAPS,
@@ -12,6 +14,7 @@ import {
     FEATURE_SHADOW,
     FEATURE_SKINNED,
     FEATURE_VERTEX_COLORS,
+    FEATURE_VERTEX_LIGHT,
     FEATURE_STANDARD,
     FEATURE_TOON,
 } from "../gpu/MaterialFeatures";
@@ -36,7 +39,7 @@ struct BrioPass {
     cameraPosition: vec4f, // w: exposure
     fogColor: vec4f,       // w: mode
     fogParams: vec4f,      // near, far, density, tone mapping
-    timeParams: vec4f,     // time, encode sRGB
+    timeParams: vec4f,     // time, encode sRGB, size of the picture in pixels
     viewProj: mat4x4f,
     shadowMatrix: mat4x4f,
     shadowParams: vec4f,   // depth bias, normal bias, texel, light index
@@ -45,6 +48,7 @@ struct BrioPass {
 @group(0) @binding(0) var<uniform> frame: BrioPass;
 var<private> TIME: f32;
 var<private> CAMERA_POSITION: vec3f;
+var<private> RESOLUTION: vec2f;
 `;
 
 /**
@@ -74,15 +78,95 @@ fn skinVertex(position: ptr<function, vec3f>, normal: ptr<function, vec3f>, join
 }`;
 }
 
+/** Uniforms of the material. */
+const MATERIAL = `struct Material {
+    color: vec4f,
+    emissive: vec4f,  // w: alpha cutoff
+    surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
+    // Indices of the point and spot lights of this draw, -1 after the last one
+    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
+};
+@group(1) @binding(0) var<uniform> material: Material;`;
+
+/** The lights of the pass. */
+const LIGHTS = `struct BrioLights {
+    ambient: vec4f, sky: vec4f, ground: vec4f, count: vec4f,
+    dirDirection: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>, dirColor: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>,
+    punctualPosition: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualColor: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
+    punctualDirection: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualCone: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
+};
+@group(0) @binding(1) var<uniform> lights: BrioLights;`;
+
+/** Light that arrives from a point or spot light. */
+const ATTENUATION = `// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
+fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
+    let range = lights.punctualPosition[i].w;
+    var attenuation = 1.0 / max(pow(dist, lights.punctualCone[i].y), 1e-4);
+    if (range > 0.0) {
+        let ratio = dist / range;
+        let window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
+        attenuation *= window * window;
+    }
+    if (lights.punctualColor[i].w > 1.5) {
+        let cosAngle = dot(-toLight, lights.punctualDirection[i].xyz);
+        let cosOuter = lights.punctualDirection[i].w;
+        let t = clamp((cosAngle - cosOuter) / max(lights.punctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
+        attenuation *= t * t;
+    }
+    return attenuation;
+}`;
+
+/** Lines replaced by the fields of the `BrioVaryings` of a hook. */
+const VARYINGS_MARKER = "//<brio-varyings>";
+const VARYINGS_OUT_MARKER = "//<brio-varyings-out>";
+const VARYINGS_IN_MARKER = "//<brio-varyings-in>";
+/** First location of the varyings of hooks, and how many there can be (a compatibility device has 15 locations). */
+const VARYINGS_LOCATION = 9;
+const MAX_VARYINGS = 6;
+
 const VERTEX = `${PASS}
 #ifdef USE_SKINNING
 ${skinning(2)}
 #endif
 #ifdef USE_VERTEX_HOOK
+var<private> UV: vec2f;
 ${VERTEX_HOOK_MARKER}
 #ifdef VERTEX_PARAMETERS
 @group(1) @binding(4) var<uniform> parameters: BrioParameters;
 #endif
+#ifdef USE_VARYINGS
+var<private> varyings: BrioVaryings;
+#endif
+#endif
+#ifdef VERTEX_LIGHT
+${MATERIAL}
+${LIGHTS}
+${ATTENUATION}
+// Light of a vertex, and apart from it that of the light with a shadow (see the GLSL twin)
+struct VertexLight { light: vec3f, shadowed: vec3f };
+fn lightVertex(normal: vec3f, worldPosition: vec3f) -> VertexLight {
+#ifdef USE_SHADOW
+    let shadowLight = i32(frame.shadowParams.w);
+#else
+    let shadowLight = -1;
+#endif
+    let directionalCount = i32(lights.count.x);
+    let punctualCount = i32(lights.count.y);
+    var out: VertexLight;
+    for (var i = 0; i < directionalCount; i++) {
+        let light = lights.dirColor[i].rgb * max(dot(normal, lights.dirDirection[i].xyz), 0.0);
+        if (i == shadowLight) { out.shadowed = light; } else { out.light += light; }
+    }
+    for (var k = 0; k < ${MAX_LIGHTS_PER_DRAW}; k++) {
+        let i = i32(material.lightSet[k >> 2u][k & 3]);
+        if (i < 0 || i >= punctualCount) { break; }
+        var toLight = lights.punctualPosition[i].xyz - worldPosition;
+        let dist = max(length(toLight), 1e-4);
+        toLight /= dist;
+        out.light += lights.punctualColor[i].rgb * (max(dot(normal, toLight), 0.0) * punctualAttenuation(i, dist, toLight));
+    }
+    return out;
+}
 #endif
 struct VertexIn {
     @location(0) position: vec3f,
@@ -114,6 +198,10 @@ struct Varyings {
 #ifdef USE_VERTEX_COLORS
     @location(6) color: vec4f,
 #endif
+#ifdef VERTEX_LIGHT
+    @location(7) light: vec3f, @location(8) shadowedLight: vec3f,
+#endif
+${VARYINGS_MARKER}
 };
 #ifdef USE_PARTICLES
 // The columns of the instance hold a particle and not a matrix (SubmittedInstances.particles, see the GLSL twin)
@@ -148,12 +236,16 @@ struct Varyings {
 @vertex fn vs(in: VertexIn) -> Varyings {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
+    RESOLUTION = frame.timeParams.zw;
     var position = in.position;
     var normal = in.normal;
 #ifdef USE_SKINNING
     skinVertex(&position, &normal, in.joints, in.weights, in.skinBase);
 #endif
 #ifdef USE_VERTEX_HOOK
+    UV = in.uv;
+#endif
+#ifdef CALL_VERTEX
     vertex(&position, &normal);
 #endif
     let world = mat4x4f(in.w0, in.w1, in.w2, in.w3) * vec4f(position, 1.0);
@@ -167,20 +259,23 @@ struct Varyings {
 #ifdef USE_VERTEX_COLORS
     out.color = in.color;
 #endif
-    out.clip = frame.viewProj * world;
+#ifdef VERTEX_LIGHT
+    let light = lightVertex(normalize(out.normal), world.xyz);
+    out.light = light.light;
+    out.shadowedLight = light.shadowed;
+#endif
+    var clipPosition = frame.viewProj * world;
+#ifdef CALL_CLIP
+    clip(&clipPosition);
+#endif
+${VARYINGS_OUT_MARKER}
+    out.clip = clipPosition;
     return out;
 }
 #endif`;
 
 const FRAGMENT = `${PASS}
-struct Material {
-    color: vec4f,
-    emissive: vec4f,  // w: alpha cutoff
-    surface: vec4f,   // roughness, metalness, normal scale, occlusion strength
-    // Indices of the point and spot lights of this draw, -1 after the last one
-    lightSet: array<vec4f, ${MAX_LIGHTS_PER_DRAW / 4}>,
-};
-@group(1) @binding(0) var<uniform> material: Material;
+${MATERIAL}
 #ifdef USE_MAP
 @group(1) @binding(1) var map: texture_2d<f32>;
 @group(1) @binding(2) var mapSampler: sampler;
@@ -196,13 +291,7 @@ struct Material {
 @group(1) @binding(12) var emissiveSampler: sampler;
 #endif
 #ifdef USE_LIGHTING
-struct BrioLights {
-    ambient: vec4f, sky: vec4f, ground: vec4f, count: vec4f,
-    dirDirection: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>, dirColor: array<vec4f, ${MAX_DIRECTIONAL_LIGHTS}>,
-    punctualPosition: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualColor: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
-    punctualDirection: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>, punctualCone: array<vec4f, ${MAX_PUNCTUAL_LIGHTS}>,
-};
-@group(0) @binding(1) var<uniform> lights: BrioLights;
+${LIGHTS}
 #endif
 #ifdef USE_SHADOW
 @group(0) @binding(2) var shadowMap: texture_depth_2d;
@@ -213,31 +302,48 @@ struct BrioSurface {
     baseColor: vec3f, opacity: f32, normal: vec3f, emissive: vec3f,
     roughness: f32, metalness: f32, worldPosition: vec3f, uv: vec2f,
 };
+#ifdef USE_MAP
+// Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
+fn mapAt(uv: vec2f) -> vec2f {
+#ifdef PREMULTIPLIED_MAP
+    return vec2f(uv.x, 1.0 - uv.y);
+#else
+    return uv;
+#endif
+}
+// The color map, in linear light and not multiplied by alpha
+fn straightMap(texel: vec4f) -> vec4f {
+#ifdef PREMULTIPLIED_MAP
+    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
+    return vec4f(texel.rgb / max(texel.a, 1e-4), texel.a);
+#else
+    return texel;
+#endif
+}
+#endif
 #ifdef USE_SURFACE_HOOK
+var<private> COLOR: vec4f;
+var<private> MAP_SIZE: vec2f = vec2f(1.0);
+#ifdef USE_MAP
+fn sampleMap(uv: vec2f) -> vec4f { return straightMap(textureSample(map, mapSampler, mapAt(uv))); }
+fn sampleMapLevel(uv: vec2f, level: f32) -> vec4f {
+    return straightMap(textureSampleLevel(map, mapSampler, mapAt(uv), level));
+}
+#else
+fn sampleMap(uv: vec2f) -> vec4f { return vec4f(1.0); }
+fn sampleMapLevel(uv: vec2f, level: f32) -> vec4f { return vec4f(1.0); }
+#endif
 ${SURFACE_HOOK_MARKER}
 #ifdef FRAGMENT_PARAMETERS
 @group(1) @binding(3) var<uniform> parameters: BrioParameters;
 #endif
+#ifdef USE_VARYINGS
+var<private> varyings: BrioVaryings;
+#endif
 #endif
 ${SRGB_WGSL}
 #ifdef USE_LIGHTING
-// Distance falloff 1 / d^decay, windowed to zero at the range (KHR_lights_punctual), times the spot cone
-fn punctualAttenuation(i: i32, dist: f32, toLight: vec3f) -> f32 {
-    let range = lights.punctualPosition[i].w;
-    var attenuation = 1.0 / max(pow(dist, lights.punctualCone[i].y), 1e-4);
-    if (range > 0.0) {
-        let ratio = dist / range;
-        let window = clamp(1.0 - ratio * ratio * ratio * ratio, 0.0, 1.0);
-        attenuation *= window * window;
-    }
-    if (lights.punctualColor[i].w > 1.5) {
-        let cosAngle = dot(-toLight, lights.punctualDirection[i].xyz);
-        let cosOuter = lights.punctualDirection[i].w;
-        let t = clamp((cosAngle - cosOuter) / max(lights.punctualCone[i].x - cosOuter, 1e-4), 0.0, 1.0);
-        attenuation *= t * t;
-    }
-    return attenuation;
-}
+${ATTENUATION}
 #ifdef STANDARD_SHADING
 fn distributionGGX(NoH: f32, alpha: f32) -> f32 {
     let a2 = alpha * alpha;
@@ -316,6 +422,10 @@ struct FragmentIn {
 #ifdef USE_VERTEX_COLORS
     @location(6) color: vec4f,
 #endif
+#ifdef VERTEX_LIGHT
+    @location(7) light: vec3f, @location(8) shadowedLight: vec3f,
+#endif
+${VARYINGS_MARKER}
 };
 #ifdef USE_DETAIL_MAPS
 // Normal of the relief (see the GLSL twin). Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy
@@ -339,6 +449,7 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 @fragment fn fs(in: FragmentIn) -> @location(0) vec4f {
     TIME = frame.timeParams.x;
     CAMERA_POSITION = frame.cameraPosition.xyz;
+    RESOLUTION = frame.timeParams.zw;
     var base = material.color;
 #ifdef USE_TINT
     base = vec4f(base.rgb * in.tint, base.a);
@@ -349,16 +460,15 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 #ifdef USE_PARTICLES
     base *= in.particle;
 #endif
-#ifdef USE_MAP
-#ifdef PREMULTIPLIED_MAP
-    // Row 0 of a render target is its top here and its bottom in WebGL: flip V, so both show the same picture
-    var texel = textureSample(map, mapSampler, vec2f(in.uv.x, 1.0 - in.uv.y));
-    // Render targets hold premultiplied color; the output below multiplies by alpha, so go back to straight alpha
-    texel = vec4f(texel.rgb / max(texel.a, 1e-4), texel.a);
-#else
-    let texel = textureSample(map, mapSampler, in.uv);
+#ifdef USE_SURFACE_HOOK
+    COLOR = base;
+${VARYINGS_IN_MARKER}
 #endif
-    base *= texel;
+#ifdef USE_MAP
+#ifdef USE_SURFACE_HOOK
+    MAP_SIZE = vec2f(textureDimensions(map));
+#endif
+    base *= straightMap(textureSample(map, mapSampler, mapAt(in.uv)));
 #endif
 #ifdef FLAT_SHADED
     // Framebuffer Y runs down, so dpdy has the opposite sign of GLSL's dFdy: the operands swap
@@ -440,6 +550,9 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
     color = lit;
 #else
     var irradiance = ambient;
+#ifdef VERTEX_LIGHT
+    irradiance += in.light + in.shadowedLight * shadow;
+#else
 #ifdef TOON_SHADING
     let toonEdge = length(fwidth(normal));
 #endif
@@ -463,6 +576,7 @@ fn reliefNormal(in: FragmentIn, normal: vec3f) -> vec3f {
 #endif
         irradiance += lights.punctualColor[i].rgb * (lambert * punctualAttenuation(i, dist, toLight));
     }
+#endif
     color *= irradiance;
 #endif
 #endif
@@ -759,19 +873,23 @@ ${SURFACE_HOOK_MARKER}
  * @param hooks WGSL hooks
  */
 export function buildCanvasWgsl(hooks: BrioShaderHooks): WgslSources {
-    const stage = (source: string, hook: string | undefined): string => {
+    const build = (
+        source: string,
+        marker: string,
+        hook: string | undefined,
+    ): { code: string; hookOffset: number } => {
         const defines = new Set<string>();
         if (hook) defines.add("USE_HOOK");
         if (hook && PARAMETERS_STRUCT.test(hook)) defines.add("HOOK_PARAMETERS");
-        return preprocessWgsl(source, defines);
+        return insertHook(preprocessWgsl(source, defines), marker, hook, defines);
     };
-    const vertex = stage(CANVAS_VERTEX, hooks.vertex);
-    const fragment = stage(CANVAS_FRAGMENT, hooks.fragment);
+    const vertex = build(CANVAS_VERTEX, VERTEX_HOOK_MARKER, hooks.vertex);
+    const fragment = build(CANVAS_FRAGMENT, SURFACE_HOOK_MARKER, hooks.fragment);
     return {
-        vertex: vertex.replace(VERTEX_HOOK_MARKER, () => hooks.vertex ?? ""),
-        fragment: fragment.replace(SURFACE_HOOK_MARKER, () => hooks.fragment ?? ""),
-        vertexHookOffset: vertex.split("\n").indexOf(VERTEX_HOOK_MARKER),
-        fragmentHookOffset: fragment.split("\n").indexOf(SURFACE_HOOK_MARKER),
+        vertex: vertex.code,
+        fragment: fragment.code,
+        vertexHookOffset: vertex.hookOffset,
+        fragmentHookOffset: fragment.hookOffset,
     };
 }
 
@@ -821,29 +939,6 @@ struct V {
     return vec4f(faded, color.a) * min(look.x, 1.0) * v.fog.a;
 }`;
 
-/**
- * Selects the lines of `source` for a set of names: `#ifdef X`, `#ifndef X`, `#else` and `#endif`, each on its own line
- * (GLSL variants use the driver's preprocessor, and WGSL has none).
- *
- * @internal
- * @param source WGSL with directives
- * @param defines Names that are defined
- * @returns The WGSL that is left
- */
-export function preprocessWgsl(source: string, defines: ReadonlySet<string>): string {
-    const out: string[] = [];
-    const stack: boolean[] = [];
-    for (const line of source.split("\n")) {
-        const directive = /^\s*#(ifdef|ifndef|else|endif)\b\s*(\w*)/.exec(line);
-        if (!directive) {
-            if (!stack.includes(false)) out.push(line);
-        } else if (directive[1] === "else") stack.push(!stack.pop());
-        else if (directive[1] === "endif") stack.pop();
-        else stack.push(defines.has(directive[2]) === (directive[1] === "ifdef"));
-    }
-    return out.join("\n");
-}
-
 /** WGSL modules of one shader variant, and where the user's hooks start in them. @internal */
 export interface WgslSources {
     vertex: string;
@@ -870,6 +965,7 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_ALPHA_TEST) defines.add("USE_ALPHA_TEST");
     if (features & FEATURE_STANDARD) defines.add("STANDARD_SHADING");
     if (features & FEATURE_TOON) defines.add("TOON_SHADING");
+    if (features & FEATURE_VERTEX_LIGHT) defines.add("VERTEX_LIGHT");
     if (features & FEATURE_SHADOW) defines.add("USE_SHADOW");
     if (features & FEATURE_PREMULTIPLIED_MAP) defines.add("PREMULTIPLIED_MAP");
     if (features & FEATURE_DETAIL_MAPS) defines.add("USE_DETAIL_MAPS");
@@ -877,22 +973,89 @@ export function buildWgslSources(features: number, hooks?: BrioShaderHooks): Wgs
     if (features & FEATURE_VERTEX_COLORS) defines.add("USE_VERTEX_COLORS");
     if (features & FEATURE_SKINNED) defines.add("USE_SKINNING");
     if (features & FEATURE_PARTICLES) defines.add("USE_PARTICLES");
-    if (hooks?.vertex) defines.add("USE_VERTEX_HOOK");
+    if (hooks?.vertex) {
+        defines.add("USE_VERTEX_HOOK");
+        const clips = definesFunction(hooks.vertex, "clip");
+        if (clips) defines.add("CALL_CLIP");
+        // With neither of them, the compiler says what is missing
+        if (!clips || definesFunction(hooks.vertex, "vertex")) defines.add("CALL_VERTEX");
+    }
     if (hooks?.fragment) defines.add("USE_SURFACE_HOOK");
-    if (hooks?.vertex && PARAMETERS_STRUCT.test(hooks.vertex)) defines.add("VERTEX_PARAMETERS");
-    if (hooks?.fragment && PARAMETERS_STRUCT.test(hooks.fragment))
-        defines.add("FRAGMENT_PARAMETERS");
-    const vertex = preprocessWgsl(VERTEX, defines);
-    const fragment = preprocessWgsl(FRAGMENT, defines);
+    const vertex = stage(VERTEX, VERTEX_HOOK_MARKER, hooks?.vertex, "VERTEX", defines);
+    const fragment = stage(FRAGMENT, SURFACE_HOOK_MARKER, hooks?.fragment, "FRAGMENT", defines);
     return {
-        vertex: vertex.replace(VERTEX_HOOK_MARKER, () => hooks?.vertex ?? ""),
-        fragment: fragment.replace(SURFACE_HOOK_MARKER, () => hooks?.fragment ?? ""),
-        vertexHookOffset: vertex.split("\n").indexOf(VERTEX_HOOK_MARKER),
-        fragmentHookOffset: fragment.split("\n").indexOf(SURFACE_HOOK_MARKER),
+        vertex: vertex.code,
+        fragment: fragment.code,
+        vertexHookOffset: vertex.hookOffset,
+        fragmentHookOffset: fragment.hookOffset,
     };
 }
 
+/** One stage of a surface shader, with its hook and the varyings that the hook declares. */
+function stage(
+    source: string,
+    marker: string,
+    hook: string | undefined,
+    name: "VERTEX" | "FRAGMENT",
+    shared: ReadonlySet<string>,
+): { code: string; hookOffset: number } {
+    const defines = new Set(shared);
+    // An include tests this name for what only the fragment stage can read, as the GLSL stages do
+    if (name === "VERTEX") defines.delete("USE_SURFACE_HOOK");
+    if (hook && PARAMETERS_STRUCT.test(hook)) defines.add(`${name}_PARAMETERS`);
+    const varyings = varyingFields(hook);
+    if (varyings.length > 0) defines.add("USE_VARYINGS");
+    const fields = varyings.map(
+        ({ type }, i) => `    @location(${VARYINGS_LOCATION + i}) brio_${i}: ${type},`,
+    );
+    const writes = varyings.map(({ name: field }, i) => `    out.brio_${i} = varyings.${field};`);
+    const reads = varyings.map(({ name: field }, i) => `    varyings.${field} = in.brio_${i};`);
+    const built = insertHook(preprocessWgsl(source, defines), marker, hook, defines);
+    built.code = built.code
+        .replace(VARYINGS_MARKER, () => fields.join("\n"))
+        .replace(VARYINGS_OUT_MARKER, () => writes.join("\n"))
+        .replace(VARYINGS_IN_MARKER, () => reads.join("\n"));
+    return built;
+}
+
+const VARYINGS_STRUCT = /\bstruct\s+BrioVaryings\s*\{([^}]*)\}/;
 const PARAMETERS_STRUCT = /\bstruct\s+BrioParameters\s*\{([^}]*)\}/;
+
+/** Name, type and floats of each field of a struct that a WGSL hook declares for the engine to fill or to carry. */
+function structFields(
+    source: string | undefined,
+    pattern: RegExp,
+    struct: string,
+): { name: string; type: string; size: number }[] {
+    const fields: { name: string; type: string; size: number }[] = [];
+    const code = (source ?? "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const body = pattern.exec(code)?.[1];
+    if (body === undefined) return fields;
+    for (const field of body.split(",")) {
+        const text = field.trim();
+        if (text === "") continue;
+        const match = /^(\w+)\s*:\s*(?:(f32)|vec([234])(?:f|\s*<\s*f32\s*>))$/.exec(text);
+        if (!match) {
+            throw new Error(
+                `${struct} field '${text}' is not supported: use f32, vec2f, vec3f or vec4f.`,
+            );
+        }
+        const size = match[2] ? 1 : Number(match[3]);
+        fields.push({ name: match[1], type: size === 1 ? "f32" : `vec${size}f`, size });
+    }
+    return fields;
+}
+
+/** Fields of the `struct BrioVaryings { ... }` of a hook: what goes from the vertex hook to the fragment hook. */
+function varyingFields(source: string | undefined): { name: string; type: string }[] {
+    const fields = structFields(source, VARYINGS_STRUCT, "BrioVaryings");
+    if (fields.length > MAX_VARYINGS) {
+        throw new Error(
+            `BrioVaryings has ${fields.length} fields, more than the limit of ${MAX_VARYINGS}.`,
+        );
+    }
+    return fields;
+}
 
 /** One field of a hook's `BrioParameters` struct. @internal */
 export interface ParameterField {
@@ -917,24 +1080,12 @@ export const MAX_PARAMETER_FLOATS = 64;
  */
 export function parameterLayout(source: string | undefined): readonly ParameterField[] {
     const fields: ParameterField[] = [];
-    const code = (source ?? "").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-    const body = PARAMETERS_STRUCT.exec(code)?.[1];
-    if (body === undefined) return fields;
     let offset = 0;
-    for (const field of body.split(",")) {
-        const text = field.trim();
-        if (text === "") continue;
-        const match = /^(\w+)\s*:\s*(?:(f32)|vec([234])(?:f|\s*<\s*f32\s*>))$/.exec(text);
-        if (!match) {
-            throw new Error(
-                `BrioParameters field '${text}' is not supported: use f32, vec2f, vec3f or vec4f.`,
-            );
-        }
-        const size = match[2] ? 1 : Number(match[3]);
+    for (const { name, size } of structFields(source, PARAMETERS_STRUCT, "BrioParameters")) {
         // A vec3f aligns like a vec4f, and the next f32 may use its fourth component
         const align = size === 3 ? 4 : size;
         offset = Math.ceil(offset / align) * align;
-        fields.push({ name: match[1], size, offset });
+        fields.push({ name, size, offset });
         offset += size;
     }
     if (offset > MAX_PARAMETER_FLOATS) {

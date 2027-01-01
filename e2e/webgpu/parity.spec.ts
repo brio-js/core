@@ -13,6 +13,11 @@ const SCENES = [
     "standard",
     "toon",
     "toon-maps",
+    "vertex-light",
+    "vertex-light-texture",
+    "retro-snap",
+    "retro-affine",
+    "retro-filter",
     "emissive",
     "wireframe",
     "texture",
@@ -62,6 +67,7 @@ const SCENES = [
     "effect-vignette",
     "effect-grading",
     "effect-pixelate",
+    "effect-dither",
     "effect-custom",
     "effect-scene-stage",
     "effect-fxaa",
@@ -147,6 +153,8 @@ for (const scene of [
     "instances",
     "skinning",
     "custom-shader",
+    "vertex-light",
+    "retro-affine",
     "effect-bloom",
 ]) {
     test(`${scene}: a compatibility-level device draws the same`, async ({ page }, info) => {

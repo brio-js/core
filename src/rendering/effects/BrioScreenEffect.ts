@@ -29,7 +29,7 @@ export interface BrioScreenEffectOptions {
 
 /**
  * An effect over the picture of a 3D camera, written as a shader (`BrioScreenEffect`), for `BrioCamera3D.effects`.
- * `BrioVignette`, `BrioColorGrading` and `BrioPixelate` are ready-made ones.
+ * `BrioVignette`, `BrioColorGrading`, `BrioPixelate` and `BrioDither` are ready-made ones.
  *
  * The shader is a `BrioShader` with `domain: "screen"`, whose docs list what the hook can read. Like any shader it needs a
  * GLSL variant for WebGL2 and a WGSL variant for WebGPU. An effect whose shader or image is still loading, or whose

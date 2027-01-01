@@ -97,6 +97,13 @@ const EXAMPLES: readonly Example[] = [
         hide: true,
         webgl2: "../feature-demos.spec.ts-snapshots/museum-chromium-linux.png",
     },
+    {
+        name: "retro-room",
+        path: "/examples/3d-retro-room/",
+        frames: 30,
+        hide: false,
+        webgl2: "../retro.spec.ts-snapshots/room-chromium-linux.png",
+    },
 ];
 
 /** Fraction of pixels of the shown game canvas that differ by more than 8 levels from an image file. */

@@ -72,7 +72,7 @@ What "a complete game lifecycle" means here, and which packages close each stage
 | WP-18 tone mapping | Done (R-06) | R-06 |
 | WP-19 environment | Fog done; no image-based lighting, no sky | R-05 |
 | WP-20 shadows | One directional map with PCF | R-07 |
-| WP-21, WP-22 shader API | `surface()` and `vertex()` hooks, `TIME`, parameters, hot reload | R-04 |
+| WP-21, WP-22 shader API | `surface()`, `vertex()` and `clip()` hooks, varyings, texture access, includes, parameters, hot reload | R-04 |
 | WP-23 canvas domain, shader lab | Done | T-01, G-04 |
 | WP-24 to WP-28 animation | Scene tree done (A-02); skinning, clips and state machines open | A-02 to A-06 |
 | WP-29 tweens, sprite animator | Done (D-13); state machine with WP-27 | T-06 |
@@ -336,7 +336,7 @@ and `"toon"` came after v0.7.0. `TANGENT` waits for the vertex attributes of R-0
 - The tests compare each map with a plain material that must look the same, and WebGPU with WebGL2, instead of golden images
   of sample assets, whose license would have to be checked.
 
-#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material)
+#### R-04 Shader API completion and program cache `[~]` (variants, `onCompile`, error material, `clip()`, varyings, texture access, includes)
 
 P1, L. Depends on R-01. Design: WP-15, WP-21, WP-22. Decision DL-02 (confirmed) for the shader variants. Stones: new `shaders`, `rendering`, `assets`.
 
@@ -353,7 +353,20 @@ Accept: as in WP-21, plus a test that a clip hook moves vertices and that a shad
 
 Done (2026-12-31): `shader.onCompile()`, with the hook and line of each error on both GPU backends, and a shader whose new
 source fails keeps drawing with the last one that compiled. Listeners run in a microtask, because WebGL2 compiles in the
-middle of a draw. The error material existed already. Everything else in the list is open.
+middle of a draw. The error material existed already.
+
+Done (2027-01-01), as far as R-13 needed it: the `clip()` hook, `RESOLUTION`, `UV`, varyings, the texture of the material in
+the fragment hook (`COLOR`, `MAP_SIZE`, `sampleMap()`, `sampleMapLevel()`) and includes. Decisions:
+- `RESOLUTION` is the size of the picture that the camera draws, as in the `"screen"` domain, and there is no `VIEWPORT`:
+  clip space goes over that picture, so a split screen needs no offset.
+- Varyings follow each language: GLSL keeps the word `varying`, and WGSL declares `struct BrioVaryings`, like
+  `BrioParameters`. At most 6, because a compatibility device has 15 locations and the engine uses 9.
+- Included code is placed before the hook as a source of its own, so line numbers of errors stay those of the hook. A name
+  with the prefix `brio_` is accepted only if an include of the hook brings it.
+- Includes come from a registry and not from files: a relative `#include "./file"` would need a second round of loading.
+
+Open: texture parameters on `BrioShader`, `vertex()` in the shadow pass, and the rest of the list. `clip()` does not belong
+in the shadow pass: it works in the space of the camera.
 
 #### R-05 Environment lighting and sky `[ ]`
 
@@ -616,7 +629,7 @@ Tests: `tests/game/LightSnapshots.test.ts`. Decisions taken:
 - A save writes lights as JSON with their name, type, settings and object. A missing light is made again without a
   warning, because it has no state besides its settings. The save format stays the same: `lights` is an optional field.
 
-#### R-13 Low-fidelity rendering kit `[ ]`
+#### R-13 Low-fidelity rendering kit `[x]`
 
 P1, S. Depends on R-04, R-06, Q-01. Tier: opt-in module plus recipe. Design: render study section 7.
 
@@ -626,6 +639,14 @@ P1, S. Depends on R-04, R-06, Q-01. Tier: opt-in module plus recipe. Design: ren
 - `examples/3d-retro-room`: original low-polygon content, readable code.
 
 Accept: one golden per technique; the example runs on WebGL2 and degrades on Canvas2D with one warning.
+
+Done on 2027-01-01: `shading: "vertex"`, `<brio/retro>` (`src/assets/ShaderIncludes.ts`), `BrioDither` and
+`examples/3d-retro-room`. Tests: `tests/assets/ShaderIncludes.test.ts`, `e2e/retro.spec.ts` (a golden per technique, the room
+with everything on and off, Canvas2D), 6 parity scenes and the room on WebGPU. Decisions:
+- The lights of `"vertex"` go through two varyings: the light with a shadow is apart, so each pixel can still cut it off.
+  Ambient light stays per pixel, so occlusion maps work.
+- The include is part of the core and not a module of its own: shader code names it in a string, so nothing would import it.
+- Each feature of the GPU backends is reported once on Canvas2D: the room says it about effects and about `renderScale`.
 
 ### Track A: animation, skinning, rigging
 

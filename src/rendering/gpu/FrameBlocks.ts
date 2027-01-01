@@ -29,6 +29,8 @@ export const PASS_TONE_MAPPING = 11;
 export const PASS_ENCODE = 13;
 /** Offset of the view-projection matrix in `BrioPass`. @internal */
 export const PASS_VIEW_PROJ = 16;
+/** First float of the size of the picture in pixels (2), which the backend writes. @internal */
+export const PASS_RESOLUTION = 14;
 
 /**
  * Writes `environment` into a `BrioLights` block.
