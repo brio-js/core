@@ -22,9 +22,14 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Textures of a shader** (R-04): the hooks of a `"surface"` shader can declare up to 4 textures, and `material.parameters` or
   `game.shaderGlobals` give them a `BrioTexture`. `// @linear` reads heights, masks and noise without color conversion.
 - Built-ins of `"surface"` shaders: `UV2` in both hooks and `TANGENT` in the vertex hook.
+- Example `3d-platformer` (X-04): a whole 3D platform game with the movement rules in a file to copy: coyote time, jump buffer,
+  jumps of different heights, wall slides, wall jumps and a dash.
 
 ### Fixed
 
+- A `BrioCharacterBody3D` with a capsule that was put exactly on the floor, without the gap a move leaves, could not walk.
+- The box collider that `model.instantiate()` makes covers the model. It was moved by half the size of the model, because its
+  middle was passed where a collider takes its smallest corner. Code that corrected the place by hand has to drop that.
 - A material that does not blend covers what is behind it whatever the alpha of its texture or of `surface()`, as `alphaMode:
   "opaque"` and `"mask"` say. Translucent pixels of the texture let the page, or the frame before, show through the canvas.
 

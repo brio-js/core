@@ -1,4 +1,5 @@
 import type { BrioStorage, BrioObject3D, BrioTextReveal } from "../src/index";
+import type { IslesProbe } from "./platformer";
 
 /**
  * Values the e2e pages and page scripts put on `window`, so the specs read them with their types. Each page sets only
@@ -29,6 +30,8 @@ declare global {
             groundAt(x: number, z: number): { height: number };
             hero(): BrioObject3D;
         };
+        /** The platform game example. */
+        isles?: IslesProbe;
         /** Runs `n` frames of the heap scenario. */
         __run?: (n: number) => void;
     }

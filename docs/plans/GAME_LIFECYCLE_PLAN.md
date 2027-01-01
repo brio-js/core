@@ -1876,7 +1876,7 @@ Done (2027-01-01):
 Open: the public API surface review of "Before 1.0", which is a decision of the maintainers, and with it a smaller start for 2D
 games (`@brio-js/core/3d` or an injected 3D module).
 
-#### X-04 Reference examples `[ ]`
+#### X-04 Reference examples `[~]` (`claude/elegant-mendel-olod79`)
 
 P1, L. Depends on the shortest paths of section 4. Replaces WP-49 to WP-51.
 
@@ -1888,6 +1888,8 @@ Four examples, each with original or license-checked content recorded in its fol
 - `2d-visual-novel`: DOM interface, dialogue, saves, touch.
 
 The shader lab of WP-23 came with G-04.
+
+Done on 2027-01-01, `3d-platformer` (Lamp Isles): seven islands that each ask for one more thing (walk, steps, jump, moving floor, slope, wall jumps, dash), the movement recipes in `mover.js` with the reason of each, the level as data, `CONTENT.md` with the origin of everything. `e2e/platformer.spec.ts` plays it to the gate with a pilot that has only a gamepad, then replays the recorded input on a new page with pictures on the way, and the robot and the camera end on the same numbers. Found on the way and repaired: a capsule put exactly on a floor could not walk, and the collider of `model.instantiate()` was moved by half its size.
 
 #### X-05 Input injection and replay `[x]`
 
