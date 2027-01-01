@@ -712,7 +712,7 @@ must, M. Fixes D-11. Depends on WP-35. Stones: `assets`, `rendering`.
 
 Accept: a 500 by 500 map scrolls with draw cost tied to the screen, not map size; test with a Tiled fixture.
 
-#### WP-39 2D lights `[ ]`
+#### WP-39 2D lights `[x]`
 
 should, M. Depends on WP-35, WP-23. Stones: `rendering`, `objects`.
 
@@ -733,7 +733,7 @@ must, M. Depends on WP-35; 3D part needs WP-14. Stone: new `particles`.
 
 Accept: 10,000 particles at target frame time on the benchmark machine; no allocation once running.
 
-#### WP-41 UI `[ ]`
+#### WP-41 UI `[x]`
 
 must, L. Depends on WP-36, WP-37. Stone: new `ui`.
 

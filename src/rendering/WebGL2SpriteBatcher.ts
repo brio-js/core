@@ -6,11 +6,19 @@ import {
     imageHeight,
     imageWidth,
     isDynamicImage,
+    NORMAL_SLOT,
     packSprite,
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
 } from "./gpu/SpritePacking";
 import { textureBytes, type GpuMemory } from "./gpu/GpuMemory";
+import {
+    sameSpriteLights,
+    SPRITE_LIGHT_FLOATS,
+    spriteLightFloats,
+    spriteLightsGlsl,
+    UNLIT_SPRITES,
+} from "./gpu/SpriteLights";
 import { WebGL2CanvasShaders, type CanvasProgram } from "./WebGL2CanvasShaders";
 import { uploadShaderParameters } from "./WebGL2ShaderParameters";
 
@@ -72,17 +80,83 @@ ${reads.join("\n")}
 }`;
 }
 
+/** The vertex shader of batches with lights: the plain one, with the place and the axes of the image for the normals. */
+const LIT_VERTEX_SHADER = SPRITE_VERTEX_SHADER.replace(
+    "flat out int vSlot;",
+    `flat out int vSlot;
+out highp vec2 vAt;
+flat out highp vec4 vAxes;
+flat out int vLook;`,
+)
+    .replace(
+        `aLook.y < ${ADDITIVE_SLOT}.0 ? 1.0 : 0.0`,
+        `(int(aLook.y) & ${ADDITIVE_SLOT}) == 0 ? 1.0 : 0.0`,
+    )
+    .replace(
+        "    gl_Position",
+        `    vAt = p;
+    vAxes = vec4(normalize(aEdges.xy), normalize(aEdges.zw));
+    vLook = int(aLook.y);
+    gl_Position`,
+    );
+
+/** Lines that read the texture of the slot of the sprite from `images` into `into`. */
+function readSlot(images: string, into: string): string {
+    return Array.from({ length: SPRITE_TEXTURE_SLOTS }, (_, i) => {
+        const test = i === SPRITE_TEXTURE_SLOTS - 1 ? "else" : `if (vSlot == ${i})`;
+        const read = `${into} = texture(${images}[${i}], uv);`;
+        return `    ${i > 0 && test !== "else" ? "else " : ""}${test} ${read}`;
+    }).join("\n");
+}
+
+/** One program for every batch with lights: the shorter one of a single image would hardly be seen next to them. */
+const LIT_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform sampler2D uImages[${SPRITE_TEXTURE_SLOTS}];
+uniform sampler2D uNormals[${SPRITE_TEXTURE_SLOTS}];
+${spriteLightsGlsl("u_")}
+in highp vec2 vUv;
+flat in highp vec4 vUvClamp;
+flat in mediump vec4 vColor;
+flat in int vSlot;
+in highp vec2 vAt;
+flat in highp vec4 vAxes;
+flat in int vLook;
+out vec4 fragColor;
+void main() {
+    vec2 uv = clamp(vUv, vUvClamp.xy, max(vUvClamp.xy, vUvClamp.zw));
+    vec4 color;
+${readSlot("uImages", "color")}
+    // An additive sprite is light itself
+    if ((vLook & ${ADDITIVE_SLOT}) == 0) {
+        vec3 normal = vec3(0.0);
+        if ((vLook & ${NORMAL_SLOT}) != 0) {
+            vec4 relief;
+        ${readSlot("uNormals", "relief").replaceAll("\n", "\n        ")}
+            vec3 n = relief.xyz * 2.0 - 1.0;
+            // Green points up, and the axis of the image down
+            normal = normalize(vec3(n.x * vAxes.xy - n.y * vAxes.zw, max(n.z, 0.01)));
+        }
+        color.rgb = min(color.rgb * u_lightAt(vAt, normal), color.a);
+    }
+    fragColor = color * vColor;
+}`;
+
 /** Shader sources of the sprite programs, for the offline GLSL check. */
-export const SPRITE_SHADERS = [1, SPRITE_TEXTURE_SLOTS].map((slots) => ({
-    vertex: SPRITE_VERTEX_SHADER,
-    fragment: spriteFragmentShader(slots),
-}));
+export const SPRITE_SHADERS = [
+    ...[1, SPRITE_TEXTURE_SLOTS].map((slots) => ({
+        vertex: SPRITE_VERTEX_SHADER,
+        fragment: spriteFragmentShader(slots),
+    })),
+    { vertex: LIT_VERTEX_SHADER, fragment: LIT_FRAGMENT_SHADER },
+];
 
 /** A linked sprite program and its uniforms. */
 interface SpriteProgram {
     readonly program: WebGLProgram;
     readonly uInvSize: WebGLUniformLocation | null;
     readonly uHalfTexel: WebGLUniformLocation | null;
+    readonly uLights: WebGLUniformLocation | null;
 }
 
 /** GPU copy of a sprite image. */
@@ -106,6 +180,8 @@ interface SpriteTexture {
     version: number;
     /** Slot of the texture in the batch being filled, `-1` outside it. */
     slot: number;
+    /** Whether the batch being filled reads it as a normal map. */
+    relief: boolean;
 }
 
 /** What `#textureOf()` found for an image. */
@@ -134,6 +210,21 @@ export class WebGL2SpriteBatcher {
     /** Programs for batches of one image and of several. */
     #single: SpriteProgram | null = null;
     #multi: SpriteProgram | null = null;
+    /** Program for batches with lights, built with the first one. */
+    #lit: SpriteProgram | null = null;
+    #litFailed: boolean = false;
+    /** Lights of the sprites being added, and whether there are any. */
+    readonly #lights = new Float32Array(SPRITE_LIGHT_FLOATS);
+    #hasLights: boolean = false;
+    /** Bound where a batch with lights has no image: a unit may hold a texture its samplers cannot read. */
+    #blank: WebGLTexture | null = null;
+    /** Normal maps of the sprites in the buffer, by the slot of their image. */
+    readonly #normals: (SpriteTexture | undefined)[] = new Array<SpriteTexture | undefined>(
+        SPRITE_TEXTURE_SLOTS,
+    ).fill(undefined);
+    /** Normal map of the last sprite with one, and the image it came from. */
+    #currentNormals: SpriteTexture | undefined;
+    #lastNormals: SpriteImage | undefined;
     #failed = false;
     #vao: WebGLVertexArrayObject | null = null;
     #buffer: WebGLBuffer | null = null;
@@ -242,25 +333,112 @@ export class WebGL2SpriteBatcher {
             this.#material = material;
             this.#program = program;
         }
+        const relief =
+            this.#hasLights && sprite.normals && !program
+                ? this.#reliefOf(gl, sprite.normals)
+                : undefined;
         if (this.#count === SPRITE_BATCH_CAPACITY) this.flush(gl);
-        if (entry.slot >= 0 && entry.smooth !== sprite.smooth) this.flush(gl);
+        if (
+            entry.slot >= 0 &&
+            (entry.smooth !== sprite.smooth || this.#normals[entry.slot] !== relief)
+        ) {
+            this.flush(gl);
+        }
         if (entry.slot < 0) {
             if (this.#slotCount === (program ? 1 : SPRITE_TEXTURE_SLOTS)) this.flush(gl);
             entry.slot = this.#slotCount;
             entry.smooth = sprite.smooth;
+            this.#normals[this.#slotCount] = relief;
+            if (relief) {
+                relief.relief = true;
+                relief.smooth = sprite.smooth;
+            }
             this.#slots[this.#slotCount++] = entry;
         }
 
-        packSprite(this.#data, this.#count, sprite, entry.width, entry.height, entry.slot);
+        packSprite(
+            this.#data,
+            this.#count,
+            sprite,
+            entry.width,
+            entry.height,
+            relief ? entry.slot + NORMAL_SLOT : entry.slot,
+        );
         this.#count++;
         return true;
+    }
+
+    /**
+     * Sets the lights of the sprites added from now on.
+     *
+     * @param lights Block of `gpu/SpriteLights.ts`, copied, or `undefined` for none
+     */
+    public setLights(gl: WebGL2RenderingContext, lights: Float32Array | undefined): void {
+        if (lights ? this.#hasLights && sameSpriteLights(lights, this.#lights) : !this.#hasLights)
+            return;
+        this.flush(gl);
+        this.#hasLights = lights !== undefined;
+        if (lights) this.#lights.set(lights);
+    }
+
+    /** Lights of the sprites being added, or `undefined`. */
+    public get lights(): Float32Array | undefined {
+        return this.#hasLights ? this.#lights : undefined;
+    }
+
+    /** The normal map `image`, or `undefined` while it cannot be read. */
+    #reliefOf(gl: WebGL2RenderingContext, image: SpriteImage): SpriteTexture | undefined {
+        const last = this.#currentNormals;
+        if (image === this.#lastNormals && last && !last.stale && !last.dynamic) return last;
+        const found = this.#textureOf(gl, image, -1);
+        if (found === NOT_READY || found === TOO_LARGE) return undefined;
+        this.#lastNormals = image;
+        this.#currentNormals = found;
+        return found;
+    }
+
+    /** The program of batches with lights; the one without them when it cannot be built. */
+    #litProgram(gl: WebGL2RenderingContext): SpriteProgram | null {
+        if (this.#lit || this.#litFailed) return this.#lit ?? this.#multi;
+        this.#lit = this.#link(gl, SPRITE_TEXTURE_SLOTS, true);
+        this.#litFailed = !this.#lit;
+        this.#blank = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.#blank);
+        gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA,
+            1,
+            1,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            new Uint8Array(4),
+        );
+        return this.#lit ?? this.#multi;
+    }
+
+    /** Binds the normal maps of the batch after its images, and gives every other unit a texture that can be read. */
+    #bindRelief(gl: WebGL2RenderingContext, slots: number): void {
+        for (let i = slots; i < SPRITE_TEXTURE_SLOTS; i++) {
+            gl.activeTexture(gl.TEXTURE0 + i);
+            gl.bindTexture(gl.TEXTURE_2D, this.#blank);
+        }
+        for (let i = 0; i < SPRITE_TEXTURE_SLOTS; i++) {
+            const relief = i < slots ? this.#normals[i] : undefined;
+            gl.activeTexture(gl.TEXTURE0 + SPRITE_TEXTURE_SLOTS + i);
+            gl.bindTexture(gl.TEXTURE_2D, relief?.texture ?? this.#blank);
+            if (relief) this.#applyFilter(gl, relief);
+        }
     }
 
     /** Draws the sprites in the buffer with one instanced call. */
     public flush(gl: WebGL2RenderingContext): void {
         const slots = this.#slotCount;
         if (this.#count === 0 || slots === 0) return;
-        const plain = slots === 1 ? this.#single : this.#multi;
+        const lit = this.#hasLights && !this.#program;
+        const plain = lit ? this.#litProgram(gl) : slots === 1 ? this.#single : this.#multi;
         const shaded = this.#program;
         if (!plain) return;
         // Other classes draw between batches (raster planes): nothing about the context is assumed
@@ -277,11 +455,14 @@ export class WebGL2SpriteBatcher {
             entry.slot = -1;
             this.#slots[i] = undefined;
         }
+        if (lit) this.#bindRelief(gl, slots);
+        this.#forgetRelief(slots);
         this.#slotCount = 0;
         if (shaded) this.#setShaderUniforms(gl, shaded);
         else {
             gl.uniform2f(plain.uInvSize, 2 / this.#width, 2 / this.#height);
             gl.uniform2fv(plain.uHalfTexel, this.#halfTexels);
+            if (lit && plain.uLights) this.#setLightUniforms(gl, plain.uLights);
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
         // A new store sized to the batch: the driver never waits for the previous draw that read the old one
@@ -297,6 +478,20 @@ export class WebGL2SpriteBatcher {
         this.#count = 0;
     }
 
+    #forgetRelief(slots: number): void {
+        for (let i = 0; i < slots; i++) {
+            const relief = this.#normals[i];
+            if (relief) relief.relief = false;
+            this.#normals[i] = undefined;
+        }
+    }
+
+    #setLightUniforms(gl: WebGL2RenderingContext, location: WebGLUniformLocation | null): void {
+        const lights = this.#lights;
+        if (this.#hasLights) gl.uniform4fv(location, lights, 0, spriteLightFloats(lights));
+        else gl.uniform4fv(location, UNLIT_SPRITES);
+    }
+
     /** The program of `material`, looked up once per run of sprites that share it. */
     #programOf(gl: WebGL2RenderingContext, material: BrioMaterial): CanvasProgram | undefined {
         if (material === this.#lastMaterial) return this.#lastProgram;
@@ -309,6 +504,7 @@ export class WebGL2SpriteBatcher {
         gl.uniform1f(shaded.time, this.#time);
         gl.uniform2f(shaded.invSize, 2 / this.#width, 2 / this.#height);
         gl.uniform2f(shaded.imageSize, 0.5 / this.#halfTexels[0], 0.5 / this.#halfTexels[1]);
+        this.#setLightUniforms(gl, shaded.lights);
         if (!this.#material) return;
         uploadShaderParameters(
             gl,
@@ -326,10 +522,13 @@ export class WebGL2SpriteBatcher {
             if (entry) entry.slot = -1;
             this.#slots[i] = undefined;
         }
+        this.#forgetRelief(this.#slotCount);
         this.#slotCount = 0;
         this.#count = 0;
         this.#current = undefined;
         this.#lastImage = undefined;
+        this.#currentNormals = undefined;
+        this.#lastNormals = undefined;
         // Shaders can change between runs
         this.#lastMaterial = undefined;
         this.#lastProgram = undefined;
@@ -341,6 +540,9 @@ export class WebGL2SpriteBatcher {
     public reset(): void {
         this.#single = null;
         this.#multi = null;
+        this.#lit = null;
+        this.#litFailed = false;
+        this.#blank = null;
         this.#failed = false;
         this.#shaders.clear(null);
         this.#vao = null;
@@ -358,6 +560,8 @@ export class WebGL2SpriteBatcher {
             if (this.#vao) gl.deleteVertexArray(this.#vao);
             if (this.#single) gl.deleteProgram(this.#single.program);
             if (this.#multi) gl.deleteProgram(this.#multi.program);
+            if (this.#lit) gl.deleteProgram(this.#lit.program);
+            if (this.#blank) gl.deleteTexture(this.#blank);
             this.#shaders.clear(gl);
         }
         this.reset();
@@ -396,6 +600,7 @@ export class WebGL2SpriteBatcher {
                 run: this.#run,
                 version,
                 slot: -1,
+                relief: false,
             };
             this.#textures.set(image, entry);
             const created = entry;
@@ -405,7 +610,7 @@ export class WebGL2SpriteBatcher {
             });
         }
         // Sprites waiting in the buffer still need the old pixels
-        if (entry.slot >= 0) this.flush(gl);
+        if (entry.slot >= 0 || entry.relief) this.flush(gl);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, entry.texture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -433,6 +638,10 @@ export class WebGL2SpriteBatcher {
         if (this.#lastImage === image) {
             this.#lastImage = undefined;
             this.#current = undefined;
+        }
+        if (this.#lastNormals === image) {
+            this.#lastNormals = undefined;
+            this.#currentNormals = undefined;
         }
         if (this.#owned.delete(entry.texture)) this.#gl?.deleteTexture(entry.texture);
         this.#memory.remove("textures", entry.texture);
@@ -463,14 +672,14 @@ export class WebGL2SpriteBatcher {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, smooth ? gl.LINEAR : gl.NEAREST);
     }
 
-    #link(gl: WebGL2RenderingContext, slots: number): SpriteProgram | null {
+    #link(gl: WebGL2RenderingContext, slots: number, lit: boolean = false): SpriteProgram | null {
         const vs = gl.createShader(gl.VERTEX_SHADER);
         const fs = gl.createShader(gl.FRAGMENT_SHADER);
         const program = gl.createProgram();
         if (!vs || !fs || !program) return null;
-        gl.shaderSource(vs, SPRITE_VERTEX_SHADER);
+        gl.shaderSource(vs, lit ? LIT_VERTEX_SHADER : SPRITE_VERTEX_SHADER);
         gl.compileShader(vs);
-        gl.shaderSource(fs, spriteFragmentShader(slots));
+        gl.shaderSource(fs, lit ? LIT_FRAGMENT_SHADER : spriteFragmentShader(slots));
         gl.compileShader(fs);
         gl.attachShader(program, vs);
         gl.attachShader(program, fs);
@@ -486,10 +695,15 @@ export class WebGL2SpriteBatcher {
         const units = new Int32Array(slots);
         for (let i = 0; i < slots; i++) units[i] = i;
         gl.uniform1iv(gl.getUniformLocation(program, "uImages"), units);
+        if (lit) {
+            for (let i = 0; i < slots; i++) units[i] += slots;
+            gl.uniform1iv(gl.getUniformLocation(program, "uNormals"), units);
+        }
         return {
             program,
             uInvSize: gl.getUniformLocation(program, "uInvSize"),
             uHalfTexel: gl.getUniformLocation(program, "uHalfTexel"),
+            uLights: lit ? gl.getUniformLocation(program, "u_lights") : null,
         };
     }
 

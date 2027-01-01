@@ -6,6 +6,35 @@ While the major version is `0`, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
+Code written for 0.8 needs no change. `@brio-js/xr` needs 0.1.0-beta.6 or later with this version.
+
+### Added
+
+- **2D lights** (T-04): `BrioLight2D` is an object that lights the sprites, texts, shapes, particles, tile maps and raster
+  planes of a layer. `"point"` lights shine around their place, up to 16 per layer and view, and `"global"` ones set the
+  color of the whole layer, as for night. They add, subtract or mix (`blend`). `layerMask` and `layer.lightMask` choose
+  which layers a light reaches; `"ui"` layers take none by default. WebGPU and WebGL2; `Canvas2DBackend` draws global lights
+  only. Without lights nothing changes.
+- **Normal maps of sprites** (T-04): `sprite.normalMap`, `sheet.normalMap` and `atlas.normalMap` give an image a relief that
+  point lights show, also when the sprite is turned or mirrored.
+- **Canvas widgets** (U-02): `BrioUICanvas` draws menus and HUDs in the game itself, with `BrioUIPanel`, `BrioUILabel`,
+  `BrioUIImage`, `BrioUIButton`, `BrioUIProgressBar`, `BrioUISlider` and `BrioUIGroup`, which lays out columns, rows, grids
+  and anchored widgets. A theme sets fonts, colors and nine-slice images. They answer to the mouse, several fingers, and
+  the actions of `game.ui.focusNavigation` for the keyboard and gamepads, and are part of captured frames on every backend.
+  A press on one does not reach `game.mouse`, `game.touch` or the actions of the game.
+- `store.bind(key, map?)` (U-02): the value of a state store as an option of a widget, which follows it.
+
+### Changed
+
+- The example `2d-star-catcher` has a pause button and a pause menu made of canvas widgets.
+
+### Fixed
+
+- A `BrioShape2D` that changes its size in every frame, such as a health bar, no longer reads its colors again each time,
+  which made about 1 KB of garbage per shape and frame.
+
 ## [0.8.0] - 2026-12-31
 
 Most code written for 0.7 needs no change; read "Changed" if a game loads glTF models with vertex colors or morph targets, or
@@ -946,7 +975,8 @@ First public release.
 
 See [`docs/ROADMAP.md`](./docs/ROADMAP.md#known-issues).
 
-[Unreleased]: https://github.com/brio-js/core/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/brio-js/core/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/brio-js/core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/brio-js/core/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/brio-js/core/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/brio-js/core/compare/v0.5.0...v0.6.0

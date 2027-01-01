@@ -6,19 +6,26 @@ import {
     imageHeight,
     imageWidth,
     isDynamicImage,
+    NORMAL_SLOT,
     packSprite,
     SPRITE_BATCH_CAPACITY,
     SPRITE_TEXTURE_SLOTS,
 } from "../gpu/SpritePacking";
 import { textureBytes } from "../gpu/GpuMemory";
+import {
+    sameSpriteLights,
+    SPRITE_LIGHT_FLOATS,
+    spriteLightFloats,
+    UNLIT_SPRITES,
+} from "../gpu/SpriteLights";
 import type { CompilerWatch } from "./CompilerWatch";
-import { GpuArena } from "./GpuArena";
+import { GpuArena, UNIFORM_ALIGNMENT } from "./GpuArena";
 import { pushShaderParameters } from "./ShaderParameters";
 import { SPRITE_LAYOUT, WebGPUCanvasShaders, type CanvasPipeline } from "./WebGPUCanvasShaders";
 import { PREMULTIPLIED_BLEND } from "./WebGPUPipelines";
 import { WebGPUPlaneRenderer } from "./WebGPUPlaneRenderer";
 import type { WebGPUResources } from "./WebGPUResources";
-import { buildSpriteWgsl, MAX_PARAMETER_FLOATS } from "./WebGPUShaders";
+import { buildLitSpriteWgsl, buildSpriteWgsl, MAX_PARAMETER_FLOATS } from "./WebGPUShaders";
 
 /** The pixels of an image on the GPU. A copy that queued sprites read is replaced, never written again. */
 interface ImageCopy {
@@ -69,6 +76,15 @@ interface SpriteBatch {
     group: GPUBindGroup | undefined;
     readonly groupViews: (GPUTextureView | undefined)[];
     readonly groupSmooth: boolean[];
+    /** Whether the batch has lights, and the offset of their block (that of the full colors without them). */
+    lit: boolean;
+    readonly lights: Uint32Array;
+    /** Normal maps by slot. */
+    readonly normals: (ImageCopy | undefined)[];
+    /** Bind group of a batch with lights, and the views it was made of: the images, then their normal maps. */
+    litGroup: GPUBindGroup | undefined;
+    readonly litViews: (GPUTextureView | undefined)[];
+    readonly litSmooth: boolean[];
 }
 
 /** What `#textureOf()` found for an image. */
@@ -108,6 +124,23 @@ export class WebGPUSpriteBatcher {
     /** Pipelines for batches of one image and of several. */
     readonly #single: { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline };
     readonly #multi: { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline };
+    /** Pipeline for batches with lights, built with the first one. */
+    #litPipeline: { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline } | undefined;
+    readonly #canvasLayout: GPUBindGroupLayout;
+    readonly #lightsLayout: GPUBindGroupLayout;
+    /** Blocks of lights of the run, and the bind group over their buffer. */
+    readonly #lightBlocks: GpuArena;
+    #lightsBuffer: GPUBuffer | undefined;
+    #lightsGroup: GPUBindGroup | undefined;
+    /** Lights of the sprites being added, and whether there are any. */
+    readonly #lights = new Float32Array(SPRITE_LIGHT_FLOATS);
+    #hasLights: boolean = false;
+    /** Offset of that block in the run, or `-1` until a batch needs it; the same for the block without lights. */
+    #lightsOffset: number = -1;
+    #unlitOffset: number = -1;
+    /** Normal map of the last sprite with one, and the image it came from. */
+    #currentNormals: SpriteTexture | undefined;
+    #lastNormals: SpriteImage | undefined;
     readonly #planes: WebGPUPlaneRenderer;
     readonly #options: SpriteBatcherOptions;
     readonly #shaders: WebGPUCanvasShaders;
@@ -163,6 +196,17 @@ export class WebGPUSpriteBatcher {
                 },
             ],
         });
+        this.#canvasLayout = canvasLayout;
+        this.#lightBlocks = new GpuArena(device, GPUBufferUsage.UNIFORM, UNIFORM_ALIGNMENT);
+        this.#lightsLayout = device.createBindGroupLayout({
+            entries: [
+                {
+                    binding: 0,
+                    visibility: GPUShaderStage.FRAGMENT,
+                    buffer: { type: "uniform", hasDynamicOffset: true },
+                },
+            ],
+        });
         this.#canvasBuffer = device.createBuffer({
             size: this.#canvasSize.byteLength,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -199,10 +243,18 @@ export class WebGPUSpriteBatcher {
             options.compiler,
             canvasLayout,
             this.#single.layout,
+            this.#lightsLayout,
             format,
             samples,
         );
-        this.#planes = new WebGPUPlaneRenderer(device, resources, canvasLayout, format, samples);
+        this.#planes = new WebGPUPlaneRenderer(
+            device,
+            resources,
+            canvasLayout,
+            this.#lightsLayout,
+            format,
+            samples,
+        );
     }
 
     /** Draw calls the current run needs. */
@@ -228,6 +280,53 @@ export class WebGPUSpriteBatcher {
             size[1] = 2 / height;
             this.#device.queue.writeBuffer(this.#canvasBuffer, 0, size);
         }
+    }
+
+    /**
+     * Sets the lights of the sprites and planes added from now on, in this run and the next ones.
+     *
+     * @param lights Block of `gpu/SpriteLights.ts`, copied, or `undefined` for none
+     */
+    public setLights(lights: Float32Array | undefined): void {
+        if (lights ? this.#hasLights && sameSpriteLights(lights, this.#lights) : !this.#hasLights)
+            return;
+        this.#hasLights = lights !== undefined;
+        this.#lightsOffset = -1;
+        if (lights) this.#lights.set(lights);
+    }
+
+    /** Offset of the block that a new batch reads, copied to the run when it is the first one to need it. */
+    #blockOffset(): number {
+        const known = this.#hasLights ? this.#lightsOffset : this.#unlitOffset;
+        if (known >= 0) return known;
+        const block = this.#hasLights ? this.#lights : UNLIT_SPRITES;
+        const at = this.#lightBlocks.allocate(SPRITE_LIGHT_FLOATS, UNIFORM_ALIGNMENT / 4);
+        const floats = this.#hasLights ? spriteLightFloats(block) : block.length;
+        const data = this.#lightBlocks.data;
+        for (let i = 0; i < floats; i++) data[at + i] = block[i];
+        if (this.#hasLights) this.#lightsOffset = at * 4;
+        else this.#unlitOffset = at * 4;
+        return at * 4;
+    }
+
+    /** The normal map `image`, or `undefined` while it cannot be read. */
+    #reliefOf(image: SpriteImage, smooth: boolean): ImageCopy | undefined {
+        let entry = this.#currentNormals;
+        if (
+            image !== this.#lastNormals ||
+            !entry ||
+            entry.stale ||
+            entry.dynamic ||
+            (smooth && !entry.copy.mipmaps)
+        ) {
+            const found = this.#textureOf(image, -1, smooth);
+            if (found === NOT_READY || found === TOO_LARGE) return undefined;
+            entry = found;
+            this.#lastNormals = image;
+            this.#currentNormals = found;
+        }
+        entry.used = this.#run;
+        return entry.copy;
     }
 
     /**
@@ -258,17 +357,26 @@ export class WebGPUSpriteBatcher {
         const shaded = sprite.material ? this.#pipelineOf(sprite.material) : undefined;
         // Two materials can share a shader, and differ in their parameters
         const material = shaded ? sprite.material : undefined;
+        const lit = this.#hasLights;
+        const relief =
+            lit && sprite.normals && !shaded ? this.#reliefOf(sprite.normals, smooth) : undefined;
         let batch = this.#batchCount > 0 ? this.#batches[this.#batchCount - 1] : undefined;
         if (
             !batch ||
             batch.plane >= 0 ||
             batch.count === SPRITE_BATCH_CAPACITY ||
-            batch.material !== material
+            batch.material !== material ||
+            batch.lit !== lit ||
+            (lit && batch.lights[0] !== this.#lightsOffset)
         ) {
             batch = this.#nextBatch(material, shaded);
         }
         let slot = -1;
         if (entry.batch === this.#serial) slot = smooth ? entry.smoothSlot : entry.nearestSlot;
+        if (slot >= 0 && batch.normals[slot] !== relief) {
+            batch = this.#nextBatch(material, shaded);
+            slot = -1;
+        }
         if (slot < 0) {
             if (batch.slots === (shaded ? 1 : SPRITE_TEXTURE_SLOTS)) {
                 batch = this.#nextBatch(material, shaded);
@@ -280,6 +388,7 @@ export class WebGPUSpriteBatcher {
             }
             slot = batch.slots++;
             batch.copies[slot] = entry.copy;
+            batch.normals[slot] = relief;
             batch.smooth[slot] = smooth;
             if (smooth) entry.smoothSlot = slot;
             else entry.nearestSlot = slot;
@@ -292,7 +401,7 @@ export class WebGPUSpriteBatcher {
             sprite,
             entry.width,
             entry.height,
-            slot,
+            relief ? slot + NORMAL_SLOT : slot,
         );
         batch.count++;
         this.#count++;
@@ -307,7 +416,9 @@ export class WebGPUSpriteBatcher {
     public addPlane(plane: Readonly<RasterPlaneDraw>): boolean {
         const index = this.#planes.add(plane);
         if (index < 0) return false;
-        this.#nextBatch().plane = index;
+        const batch = this.#nextBatch();
+        batch.plane = index;
+        batch.lights[0] = this.#blockOffset();
         return true;
     }
 
@@ -315,6 +426,7 @@ export class WebGPUSpriteBatcher {
     public upload(): void {
         this.#sprites.upload();
         this.#planes.upload();
+        this.#lightBlocks.upload();
         if (!this.#shaded) return;
         this.#parameters.upload();
         const size = this.#canvasSize;
@@ -330,6 +442,7 @@ export class WebGPUSpriteBatcher {
         for (let i = 0; i < this.#batchCount; i++) {
             const batch = this.#batches[i];
             if (batch.plane >= 0) {
+                pass.setBindGroup(2, this.#groupOfLights(), batch.lights, 0, 1);
                 this.#planes.draw(pass, batch.plane);
                 continue;
             }
@@ -339,6 +452,15 @@ export class WebGPUSpriteBatcher {
                 pass.setVertexBuffer(0, this.#sprites.buffer);
                 pass.setBindGroup(1, this.#singleGroupOf(batch));
                 pass.setBindGroup(2, this.#groupOfParameters(), batch.offsets, 0, 2);
+                pass.setBindGroup(3, this.#groupOfLights(), batch.lights, 0, 1);
+                pass.draw(4, batch.count, 0, batch.first);
+                continue;
+            }
+            if (batch.lit) {
+                pass.setPipeline(this.#lit().pipeline);
+                pass.setVertexBuffer(0, this.#sprites.buffer);
+                pass.setBindGroup(1, this.#litGroupOf(batch));
+                pass.setBindGroup(2, this.#groupOfLights(), batch.lights, 0, 1);
                 pass.draw(4, batch.count, 0, batch.first);
                 continue;
             }
@@ -354,7 +476,10 @@ export class WebGPUSpriteBatcher {
     public discard(): void {
         for (let i = 0; i < this.#batchCount; i++) {
             const batch = this.#batches[i];
-            for (let slot = 0; slot < batch.slots; slot++) batch.copies[slot] = undefined;
+            for (let slot = 0; slot < batch.slots; slot++) {
+                batch.copies[slot] = undefined;
+                batch.normals[slot] = undefined;
+            }
             batch.material = undefined;
             batch.shaded = undefined;
         }
@@ -368,6 +493,11 @@ export class WebGPUSpriteBatcher {
         this.#sprites.reset();
         this.#planes.discard();
         this.#parameters.reset();
+        this.#lightBlocks.reset();
+        this.#lightsOffset = -1;
+        this.#unlitOffset = -1;
+        this.#currentNormals = undefined;
+        this.#lastNormals = undefined;
         this.#shaded = false;
         // Shaders can change between runs
         this.#lastMaterial = undefined;
@@ -415,6 +545,14 @@ export class WebGPUSpriteBatcher {
             group: undefined,
             groupViews: new Array<GPUTextureView | undefined>(SPRITE_TEXTURE_SLOTS).fill(undefined),
             groupSmooth: new Array<boolean>(SPRITE_TEXTURE_SLOTS).fill(false),
+            lit: false,
+            lights: new Uint32Array(1),
+            normals: new Array<ImageCopy | undefined>(SPRITE_TEXTURE_SLOTS).fill(undefined),
+            litGroup: undefined,
+            litViews: new Array<GPUTextureView | undefined>(SPRITE_TEXTURE_SLOTS * 2).fill(
+                undefined,
+            ),
+            litSmooth: new Array<boolean>(SPRITE_TEXTURE_SLOTS).fill(false),
         });
         this.#serial++;
         batch.slots = 0;
@@ -423,6 +561,9 @@ export class WebGPUSpriteBatcher {
         batch.plane = -1;
         batch.material = material;
         batch.shaded = shaded;
+        batch.lit = this.#hasLights;
+        // Plain sprites without lights read no block
+        if (batch.lit || shaded) batch.lights[0] = this.#blockOffset();
         if (material && shaded) {
             this.#shaded = true;
             const { parameters } = material;
@@ -441,6 +582,85 @@ export class WebGPUSpriteBatcher {
             );
         }
         return batch;
+    }
+
+    #lit(): { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline } {
+        if (this.#litPipeline) return this.#litPipeline;
+        const device = this.#device;
+        const visibility = GPUShaderStage.FRAGMENT;
+        const layout = device.createBindGroupLayout({
+            entries: Array.from({ length: SPRITE_TEXTURE_SLOTS }, (_, i) => [
+                { binding: i * 2, visibility, texture: {} },
+                { binding: i * 2 + 1, visibility, sampler: {} },
+                { binding: SPRITE_TEXTURE_SLOTS * 2 + i, visibility, texture: {} },
+            ]).flat(),
+        });
+        const module = device.createShaderModule({ code: buildLitSpriteWgsl() });
+        const { format, samples } = this.#options;
+        const pipeline = device.createRenderPipeline({
+            layout: device.createPipelineLayout({
+                bindGroupLayouts: [this.#canvasLayout, layout, this.#lightsLayout],
+            }),
+            vertex: { module, buffers: [SPRITE_LAYOUT] },
+            fragment: { module, targets: [{ format, blend: PREMULTIPLIED_BLEND }] },
+            primitive: { topology: "triangle-strip" },
+            multisample: { count: samples },
+        });
+        this.#litPipeline = { layout, pipeline };
+        return this.#litPipeline;
+    }
+
+    /** The bind group over the lights, made again after their buffer grew. */
+    #groupOfLights(): GPUBindGroup {
+        const { buffer } = this.#lightBlocks;
+        if (this.#lightsGroup && this.#lightsBuffer === buffer) return this.#lightsGroup;
+        this.#lightsBuffer = buffer;
+        this.#lightsGroup = this.#device.createBindGroup({
+            layout: this.#lightsLayout,
+            entries: [{ binding: 0, resource: { buffer, size: SPRITE_LIGHT_FLOATS * 4 } }],
+        });
+        return this.#lightsGroup;
+    }
+
+    /** The bind group of a batch with lights; empty slots hold a white pixel, which no sprite reads. */
+    #litGroupOf(batch: SpriteBatch): GPUBindGroup {
+        const views = batch.litViews;
+        const white = this.#resources.white.view;
+        let same = batch.litGroup !== undefined;
+        for (let i = 0; i < SPRITE_TEXTURE_SLOTS; i++) {
+            const used = i < batch.slots;
+            const view = (used ? batch.copies[i]?.view : undefined) ?? white;
+            const relief = (used ? batch.normals[i]?.view : undefined) ?? white;
+            const smooth = used && batch.smooth[i];
+            if (
+                views[i] === view &&
+                views[SPRITE_TEXTURE_SLOTS + i] === relief &&
+                batch.litSmooth[i] === smooth
+            ) {
+                continue;
+            }
+            views[i] = view;
+            views[SPRITE_TEXTURE_SLOTS + i] = relief;
+            batch.litSmooth[i] = smooth;
+            same = false;
+        }
+        if (!batch.litGroup || !same) batch.litGroup = this.#createLitGroup(batch);
+        return batch.litGroup;
+    }
+
+    #createLitGroup(batch: SpriteBatch): GPUBindGroup {
+        const white = this.#resources.white.view;
+        return this.#device.createBindGroup({
+            layout: this.#lit().layout,
+            entries: batch.litSmooth.flatMap((smooth, i) => [
+                { binding: i * 2, resource: batch.litViews[i] ?? white },
+                { binding: i * 2 + 1, resource: this.#samplerOf(smooth) },
+                {
+                    binding: SPRITE_TEXTURE_SLOTS * 2 + i,
+                    resource: batch.litViews[SPRITE_TEXTURE_SLOTS + i] ?? white,
+                },
+            ]),
+        });
     }
 
     #samplerOf(smooth: boolean): GPUSampler {
@@ -591,6 +811,10 @@ export class WebGPUSpriteBatcher {
         if (this.#lastImage === image) {
             this.#lastImage = undefined;
             this.#current = undefined;
+        }
+        if (this.#lastNormals === image) {
+            this.#lastNormals = undefined;
+            this.#currentNormals = undefined;
         }
         this.#destroy(entry);
     }

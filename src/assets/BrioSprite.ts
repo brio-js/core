@@ -70,6 +70,19 @@ export class BrioSprite {
     #texture: BrioTexture;
     /** Source URI of the sprite image. */
     #src: string;
+    /**
+     * Relief of the image, for `BrioLight2D`: an image with the same layout (a sprite with a `sourceRect` reads the same
+     * rectangle of both), whose colors are the directions of the surface: red to the right, green up, blue to the viewer.
+     * It loads with the sprite.
+     *
+     * @default undefined
+     * @example
+     * ```ts
+     * const wall = new BrioSprite("spr_wall", "./wall.png");
+     * wall.normalMap = new BrioTexture("./wall_normal.png");
+     * ```
+     */
+    public normalMap?: BrioTexture;
     /** Indicates whether this instance was cloned from another `BrioSprite`. */
     #isClone: boolean = false;
     /** Dimensions `{ x, y }` of the loaded image in pixels. */
@@ -145,6 +158,7 @@ export class BrioSprite {
      */
     public shareFrom(other: BrioSprite): void {
         this.#texture = other.#texture;
+        if (this.normalMap) this.normalMap = other.normalMap;
         this.measure();
     }
 
@@ -277,6 +291,7 @@ export class BrioSprite {
         if (targetGameSprite.#size) {
             sprite.#size = create(targetGameSprite.#size.x, targetGameSprite.#size.y);
         }
+        sprite.normalMap = targetGameSprite.normalMap;
         sprite.#isClone = true;
 
         return sprite;

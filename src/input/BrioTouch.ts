@@ -40,10 +40,12 @@ export class BrioTouch {
     readonly #touches = new Map<number, TouchPoint>();
     readonly #mapped: { x: number; y: number } = { x: 0, y: 0 };
     #attached: boolean = false;
-    /** A touch started since the last `endFrame()` (kept even when it already ended). */
-    #startedEdge: boolean = false;
-    /** A touch ended since the last `endFrame()`. */
-    #endedEdge: boolean = false;
+    /** Touches that started since the last `endFrame()` (kept even when they already ended). */
+    readonly #started = new Set<number>();
+    /** Touches that ended since the last `endFrame()`. */
+    readonly #ended = new Set<number>();
+    /** Touches that landed on a canvas widget and are still down: the game does not see them. */
+    readonly #claimed = new Map<number, TouchPoint>();
     #logicalSize: InputLogicalSize | undefined = undefined;
 
     #inputListener?: BrioInputListener;
@@ -86,7 +88,7 @@ export class BrioTouch {
         this.#onTouchEnd = (e: TouchEvent) => {
             for (let i = 0; i < e.changedTouches.length; i++) {
                 const t = e.changedTouches[i];
-                const existing = this.#touches.get(t.identifier);
+                const existing = this.#claimed.get(t.identifier) ?? this.#touches.get(t.identifier);
                 this.#apply("end", t.identifier, existing?.x ?? 0, existing?.y ?? 0);
             }
         };
@@ -170,6 +172,7 @@ export class BrioTouch {
      */
     public releaseAll(): void {
         this.#touches.clear();
+        this.#claimed.clear();
     }
 
     /**
@@ -177,12 +180,12 @@ export class BrioTouch {
      * (start and end between two frames) is still reported once.
      */
     public get isPressed(): boolean {
-        return this.#startedEdge;
+        return this.#started.size > 0;
     }
 
     /** Whether a touch ended during the current frame (latched like `isPressed`). */
     public get isReleased(): boolean {
-        return this.#endedEdge;
+        return this.#ended.size > 0;
     }
 
     /**
@@ -195,8 +198,27 @@ export class BrioTouch {
      * ```
      */
     public endFrame(): void {
-        this.#startedEdge = false;
-        this.#endedEdge = false;
+        this.#started.clear();
+        this.#ended.clear();
+    }
+
+    /**
+     * Hides the touch `id` from the game until it ends: it landed on a canvas widget.
+     *
+     * @internal
+     */
+    public claim(id: number): void {
+        this.#started.delete(id);
+        this.#ended.delete(id);
+        const touch = this.#touches.get(id);
+        if (!touch) return;
+        this.#touches.delete(id);
+        this.#claimed.set(id, touch);
+    }
+
+    /** Whether the touch `id` is down, claimed or not. @internal */
+    public isHeld(id: number): boolean {
+        return this.#touches.has(id) || this.#claimed.has(id);
     }
 
     /** Indicates whether at least one finger is currently touching the screen. */
@@ -280,11 +302,12 @@ export class BrioTouch {
     #apply(type: "start" | "move" | "end", id: number, x: number, y: number): void {
         this.#inputListener?.({ device: "touch", type, id, x, y });
         if (type === "end") {
-            if (this.#touches.delete(id)) this.#endedEdge = true;
+            if (!this.#claimed.delete(id) && this.#touches.delete(id)) this.#ended.add(id);
             return;
         }
-        const existing = this.#touches.get(id);
-        if (existing === undefined) this.#startedEdge = true;
+        if (type === "start") this.#claimed.delete(id);
+        const existing = this.#claimed.get(id) ?? this.#touches.get(id);
+        if (existing === undefined) this.#started.add(id);
         if (existing && type === "move") {
             existing.x = x;
             existing.y = y;

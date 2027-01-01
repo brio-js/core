@@ -38,6 +38,12 @@ export class BrioSpriteSheet {
     readonly #cellHeight: number = 0;
     readonly #columns: number = 0;
     readonly #rows: number = 0;
+    /**
+     * Normal map of the whole sheet, given to the sprites created from now on (`BrioSprite.normalMap`).
+     *
+     * @default undefined
+     */
+    public normalMap?: BrioTexture;
 
     /**
      * Creates a new `BrioSpriteSheet`.
@@ -141,6 +147,7 @@ export class BrioSpriteSheet {
         const rect = this.getCellRect(cellIndex);
         const spr = new BrioSprite(spriteName, this.#texture.src, rect);
         spr.size = { x: rect.width, y: rect.height };
+        spr.normalMap = this.normalMap;
         return spr;
     }
 

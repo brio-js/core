@@ -105,6 +105,50 @@ test.describe("2d-star-catcher", () => {
         await advanceFrames(page, 2);
         expect(await textOf(page, "txt_hud")).toContain("Score 1");
     });
+
+    test("pauses with a menu that the keyboard alone and the mouse can use", async ({ page }) => {
+        await openExample(page, PAGE, { frozen: true });
+        await advanceFrames(page, 2);
+        await startRun(page);
+        const starY = () =>
+            page.evaluate(() => {
+                const play = window.__must(window.__game().activeScene, "active scene");
+                return window.__must(play.objects2D.get("obj_star_0"), "star").transform.position.y;
+            });
+        const press = async (key: string) => {
+            await page.keyboard.press(key);
+            await advanceFrames(page, 2);
+        };
+        await press("Escape");
+        const paused = await starY();
+        await advanceFrames(page, 10);
+        expect(await starY()).toBe(paused);
+
+        // Resume is focused: down to the volume, two steps less, up again and accept
+        await press("ArrowDown");
+        await press("ArrowLeft");
+        await press("ArrowLeft");
+        const volume = await page.evaluate(async () => {
+            const B = (await import("/dist/index.js" as string)) as typeof import("../src/index");
+            return B.BrioAudioMixer.getVolume("master");
+        });
+        expect(volume).toBeCloseTo(0.8);
+        await press("ArrowUp");
+        await press("Enter");
+        await advanceFrames(page, 5);
+        expect(await starY()).toBeGreaterThan(paused);
+
+        // The button at the top right pauses too, and the menu quits with the mouse
+        await page.locator("#game canvas").click({ position: { x: 455, y: 25 } });
+        await advanceFrames(page, 2);
+        const again = await starY();
+        await advanceFrames(page, 5);
+        expect(await starY()).toBe(again);
+        await press("ArrowDown");
+        await press("ArrowDown");
+        await press("Enter");
+        expect(await page.evaluate(() => window.__game().activeScene?.name)).toBe("title");
+    });
 });
 
 test.describe("2d-star-catcher on a high-DPI screen", () => {

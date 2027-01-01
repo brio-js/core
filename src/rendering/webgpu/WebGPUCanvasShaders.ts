@@ -58,6 +58,7 @@ export class WebGPUCanvasShaders {
      * @param compiler Follows what the compiler says about the shaders
      * @param canvasLayout Layout of the canvas uniforms (group 0)
      * @param imageLayout Layout of one image and its sampler (group 1)
+     * @param lightsLayout Layout of the 2D lights (group 3)
      * @param format Format of the canvas
      * @param samples Samples per pixel of the canvas
      */
@@ -66,6 +67,7 @@ export class WebGPUCanvasShaders {
         compiler: CompilerWatch,
         canvasLayout: GPUBindGroupLayout,
         imageLayout: GPUBindGroupLayout,
+        lightsLayout: GPUBindGroupLayout,
         format: GPUTextureFormat,
         samples: number,
     ) {
@@ -81,7 +83,7 @@ export class WebGPUCanvasShaders {
             ],
         });
         this.#layout = device.createPipelineLayout({
-            bindGroupLayouts: [canvasLayout, imageLayout, this.parametersLayout],
+            bindGroupLayouts: [canvasLayout, imageLayout, this.parametersLayout, lightsLayout],
         });
     }
 

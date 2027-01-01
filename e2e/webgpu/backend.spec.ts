@@ -473,11 +473,12 @@ test("compiles every shader variant of the engine", async ({ page }) => {
             await check(name, wgsl[name]);
         }
         for (const slots of [1, 8]) await check(`sprites ${slots}`, wgsl.buildSpriteWgsl(slots));
+        await check("sprites with lights", wgsl.buildLitSpriteWgsl());
         return { modules, messages, combinations: SHADER_FEATURE_COMBINATIONS.length };
     });
     expect(result.messages).toEqual([]);
     expect(result.combinations).toBeGreaterThan(20);
-    expect(result.modules).toBe(result.combinations * 4 + 8);
+    expect(result.modules).toBe(result.combinations * 4 + 9);
 });
 
 test("finish() waits for the GPU and the timer measures its frames", async ({ page }) => {

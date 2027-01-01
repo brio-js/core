@@ -1,3 +1,4 @@
+import type { BrioLight2D } from "./BrioLight2D";
 import type { SelfDrawn2D } from "./SelfDrawn2D";
 import { parseTint } from "../rendering/color";
 import type { BrioPalette } from "../assets/BrioPalette";
@@ -189,6 +190,15 @@ export class BrioObject2D implements VisualSlotOwner {
      * @internal
      */
     public get selfDrawn(): SelfDrawn2D | undefined {
+        return undefined;
+    }
+
+    /**
+     * This object when it is a light of its layer.
+     *
+     * @internal
+     */
+    public get light2D(): BrioLight2D | undefined {
         return undefined;
     }
 

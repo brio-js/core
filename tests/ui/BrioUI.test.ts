@@ -76,6 +76,7 @@ describe("game.ui requests", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            listenToPointers: () => {},
         });
         const done = vi.fn();
         ui.onRequest("fail", () => {
@@ -152,6 +153,7 @@ describe("game.ui notices and stores", () => {
             activeScene: () => undefined,
             openScenes: () => [],
             recordRequest: () => {},
+            listenToPointers: () => {},
         });
         const store = ui.state.define("menu", { defaults: { open: false } });
         const shown = vi.fn();

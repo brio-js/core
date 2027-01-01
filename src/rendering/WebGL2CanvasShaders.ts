@@ -3,6 +3,7 @@ import type { BrioShader, BrioShaderHooks } from "../assets/BrioShader";
 import { BrioConsole } from "../debugging/BrioConsole";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
 import { glslErrors } from "./gpu/ShaderReport";
+import { spriteLightsGlsl } from "./gpu/SpriteLights";
 import type { ParameterLocations } from "./WebGL2ShaderParameters";
 
 /** Built-ins of both hooks. The engine names start with `brio_`, which hooks may not use. */
@@ -58,6 +59,7 @@ in highp vec2 brio_box;
 flat in highp vec4 brio_rect;
 flat in highp vec2 brio_size;
 flat in highp float brio_opacity;
+${spriteLightsGlsl("brio_")}
 out vec4 brio_color;
 vec2 brio_dx;
 vec2 brio_dy;
@@ -82,6 +84,10 @@ void main() {
     vec4 color = sampleSprite(UV);
 ${hooks.fragment ? "    fragment(color);" : ""}
     color = clamp(color, 0.0, 1.0);
+    if (brio_lights[0].w >= 0.0) {
+        vec2 at = vec2(gl_FragCoord.x, 2.0 / brio_invSize.y - gl_FragCoord.y);
+        color.rgb = min(color.rgb * brio_lightAt(at, vec3(0.0)), 1.0);
+    }
     brio_color = vec4(color.rgb * color.a, color.a) * brio_opacity;
 }`,
     };
@@ -93,6 +99,7 @@ export interface CanvasProgram {
     readonly time: WebGLUniformLocation | null;
     readonly invSize: WebGLUniformLocation | null;
     readonly imageSize: WebGLUniformLocation | null;
+    readonly lights: WebGLUniformLocation | null;
     readonly parameters: ParameterLocations;
 }
 
@@ -191,6 +198,7 @@ export class WebGL2CanvasShaders {
             time: gl.getUniformLocation(program, "brio_time"),
             invSize: gl.getUniformLocation(program, "brio_invSize"),
             imageSize: gl.getUniformLocation(program, "brio_imageSize"),
+            lights: gl.getUniformLocation(program, "brio_lights"),
             parameters: new Map(),
         };
     }

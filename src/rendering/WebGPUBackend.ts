@@ -1529,6 +1529,15 @@ export class WebGPUBackend implements RenderBackend {
     }
 
     /**
+     * Sets the lights of the sprites and raster planes drawn from now on.
+     *
+     * @param lights Block described in `gpu/SpriteLights.ts`, copied, or `undefined` for none
+     */
+    public setSpriteLights(lights: Float32Array | undefined): void {
+        this.#state?.sprites.setLights(lights);
+    }
+
+    /**
      * Draws a raster plane in the open run, after the sprites queued before it.
      *
      * @returns `false` when no run is open or its image is larger than the device allows

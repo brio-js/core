@@ -41,6 +41,19 @@ export type BrioStateListener = () => void;
 /** Called with the new value of a key that changed during a frame. */
 export type BrioStateFrameListener<V> = (value: V) => void;
 
+/** A value of a state store that a canvas widget follows, from `store.bind()`. */
+export interface BrioStateBinding<V> {
+    /** The value now. */
+    get(): V;
+    /**
+     * Calls `listener` with the value after each frame that changed it.
+     *
+     * @param listener Receives the new value
+     * @returns A function that stops it
+     */
+    subscribe(listener: (value: V) => void): () => void;
+}
+
 /** Stored form of a persisted state store. */
 interface StoredState {
     readonly version: number;
@@ -308,6 +321,37 @@ export class BrioStateStore<T extends BrioStateValues = BrioStateValues> {
             key,
             listener as BrioStateFrameListener<unknown>,
         );
+    }
+
+    /**
+     * Ties a property of a canvas widget to `key`: the widget shows the value and follows its changes.
+     *
+     * @param key Store key
+     * @param convert Turns the value into what the widget shows
+     * @returns The binding, for an option such as `value` or `text`
+     * @throws Error when `key` is not a key of the store
+     * @example
+     * ```ts
+     * new BrioUIProgressBar({ value: hud.bind("hp"), max: hud.bind("maxHp") });
+     * new BrioUILabel(hud.bind("score", (score) => `Score ${score}`));
+     * ```
+     */
+    public bind<K extends keyof T & string>(key: K): BrioStateBinding<T[K]>;
+    public bind<K extends keyof T & string, V>(
+        key: K,
+        convert: (value: T[K]) => V,
+    ): BrioStateBinding<V>;
+    public bind<K extends keyof T & string>(
+        key: K,
+        convert: (value: T[K]) => unknown = (value) => value,
+    ): BrioStateBinding<unknown> {
+        if (!this.#keys.includes(key)) {
+            throw new Error(`BrioStateStore '${this.#name}': unknown key '${key}'`);
+        }
+        return {
+            get: () => convert(this.#values[key]),
+            subscribe: (listener) => this.subscribeFrame(key, (value) => listener(convert(value))),
+        };
     }
 
     /**

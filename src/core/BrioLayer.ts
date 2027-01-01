@@ -1,5 +1,6 @@
 import type { BrioTileMap } from "../assets/BrioTileMap";
 import { BrioVec2, Vec2 } from "../math/vec2";
+import type { BrioLight2D } from "../objects/BrioLight2D";
 import { BrioObject2D } from "../objects/BrioObject2D";
 import type { BrioRasterPlane } from "../objects/BrioRasterPlane";
 import { applyParentFrame } from "../objects/objectFrame";
@@ -85,6 +86,8 @@ export interface BrioLayerOptions {
     visible?: boolean;
     /** Whether objects of one `depth` are drawn from top to bottom, by their feet (defaults to `false`). */
     ySort?: boolean;
+    /** Bits that choose the 2D lights of the layer (defaults to `1`, or `0`, no light, for `"ui"` layers). */
+    lightMask?: number;
 }
 
 /**
@@ -117,6 +120,9 @@ export class BrioLayer implements LayerProjection2D {
     #dirty: boolean = true;
     #orderDirty: boolean = false;
     readonly #objects: BrioObject2D[] = [];
+    /** The objects that are lights, in the order they were added. */
+    readonly #lights: BrioLight2D[] = [];
+    #lightMask: number = 1;
     readonly #tileMaps: BrioTileMap[] = [];
     /** `version` of each tile map (same index as `#tileMaps`) at the last `clearDirty()`. */
     readonly #tileMapVersions: number[] = [];
@@ -149,6 +155,7 @@ export class BrioLayer implements LayerProjection2D {
         this.#filter = options.filter;
         this.#visible = options.visible ?? true;
         this.#ySort = options.ySort ?? false;
+        this.lightMask = options.lightMask ?? (this.#policy === "ui" ? 0 : 1);
     }
 
     /** Unique name of the layer. */
@@ -248,6 +255,29 @@ export class BrioLayer implements LayerProjection2D {
     public set ySort(value: boolean) {
         this.#ySort = value;
         this.markOrderDirty();
+    }
+
+    /**
+     * Bits that choose the 2D lights of the layer: a `BrioLight2D` reaches it when its `layerMask` has one of them. `0`
+     * keeps the full colors whatever the lights, the default of `"ui"` layers.
+     *
+     * @example
+     * ```ts
+     * // A sky that the lamps of the street do not reach
+     * sky.lightMask = 2;
+     * lamp.layerMask = 1;
+     * ```
+     */
+    public get lightMask(): number {
+        return this.#lightMask >>> 0;
+    }
+    public set lightMask(value: number) {
+        this.#lightMask = value | 0;
+    }
+
+    /** Lights among the objects of this layer (the live list). @internal */
+    public get lights(): readonly BrioLight2D[] {
+        return this.#lights;
     }
 
     /** Controls whether this layer is rendered. */
@@ -416,6 +446,7 @@ export class BrioLayer implements LayerProjection2D {
     public addObject(object: BrioObject2D): void {
         if (!this.#objects.includes(object)) {
             this.#objects.push(object);
+            if (object.light2D) this.#lights.push(object.light2D);
             this.#orderDirty = true;
             this.#dirty = true;
         }
@@ -431,6 +462,7 @@ export class BrioLayer implements LayerProjection2D {
         const idx = this.#objects.indexOf(object);
         if (idx !== -1) {
             this.#objects.splice(idx, 1);
+            if (object.light2D) this.#lights.splice(this.#lights.indexOf(object.light2D), 1);
             this.#dirty = true;
             return true;
         }
