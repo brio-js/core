@@ -125,6 +125,11 @@ const NO_BOUNDS: Readonly<MeshBounds> = {
     maxZ: 0,
 };
 const NO_CAMERAS: readonly BrioCamera3D[] = [];
+const NO_OBJECTS: readonly BrioObject3D[] = [];
+const NO_DEBUG: CompositorDebugOptions = {
+    showRenderBounds: false,
+    showCollisionBounds: false,
+};
 
 /** A sprite of a 3D pass that is drawn on the 2D canvas: its image, matrix, opacity and distance along the view. */
 interface FlatSprite {
@@ -463,6 +468,10 @@ export class BrioCompositor {
     #boundsCount = 0;
     /** Clip-space corners of the box being outlined (x, y, w per corner). */
     readonly #boxCorners = new Float64Array(24);
+    /** Whether the frame is one of `prepareFrame()`, which draws what cannot be seen too. */
+    #preparing: boolean = false;
+    /** Objects of `prepareFrame()` that are in no source. */
+    #prepared: readonly BrioObject3D[] = NO_OBJECTS;
     /** Debug options of the frame being rendered. */
     #debug: CompositorDebugOptions | undefined;
     /** Bounding spheres of meshes, computed once per mesh (positions are treated as immutable). */
@@ -828,6 +837,33 @@ export class BrioCompositor {
                 layers[l].clearDirty();
             }
             sources[s].world.clearAllDirty();
+        }
+    }
+
+    /**
+     * Draws a frame that is not shown, with the objects out of view and the hidden ones too, so that the backend meets every
+     * shader, mesh and texture of `sources`.
+     *
+     * @internal
+     * @param ctx Canvas of the size of the real one, which takes the picture
+     * @param extra Objects that are in no source, such as prefabs
+     */
+    public prepareFrame(
+        ctx: Context2D,
+        width: number,
+        height: number,
+        gameScale: number,
+        sources: readonly CompositorSource[],
+        extra: readonly BrioObject3D[],
+        pixelRatio: number,
+    ): void {
+        this.#preparing = true;
+        this.#prepared = extra;
+        try {
+            this.renderFrame(ctx, width, height, gameScale, sources, NO_DEBUG, pixelRatio);
+        } finally {
+            this.#preparing = false;
+            this.#prepared = NO_OBJECTS;
         }
     }
 
@@ -1653,7 +1689,8 @@ export class BrioCompositor {
         const backend = this.#gpuFrame;
         if (!backend) return;
         this.#gpuFrame = undefined;
-        backend.present();
+        if (this.#preparing) backend.present(true);
+        else backend.present();
         if (backend.capabilities.gpu) this.#stats.composites++;
     }
 
@@ -2176,6 +2213,8 @@ export class BrioCompositor {
         this.#renderObjects3D(source, camera);
         for (let g = 0; g < this.#guests.length; g++)
             this.#renderObjects3D(this.#guests[g], camera);
+        for (let i = 0; i < this.#prepared.length; i++)
+            this.#renderObject3D(this.#prepared[i], camera);
         backend.submit(submission);
         backend.endPass();
         const stats = backend.stats;
@@ -2194,7 +2233,8 @@ export class BrioCompositor {
     }
 
     #renderObjects3D(source: CompositorSource, camera: BrioCamera3D): void {
-        this.#sectors = source.sectors?.beginPass(camera) ? source.sectors : undefined;
+        this.#sectors =
+            !this.#preparing && source.sectors?.beginPass(camera) ? source.sectors : undefined;
         for (let i = 0; i < source.objects3D.length; i++) {
             const obj = source.objects3D[i];
             if (!obj.parent) this.#renderObject3D(obj, camera);
@@ -2264,10 +2304,13 @@ export class BrioCompositor {
         parentLayers: number = 1,
         parentHidden: boolean = false,
     ): void {
-        if (!obj.transform.visibility) return;
+        if (!obj.transform.visibility && !this.#preparing) return;
         // Opacity multiplies down the hierarchy, so fading a model fades its parts (D-06)
-        const opacity = parentOpacity * obj.transform.opacity;
-        if (opacity <= 0) return;
+        let opacity = parentOpacity * obj.transform.opacity;
+        if (opacity <= 0) {
+            if (!this.#preparing) return;
+            opacity = 1;
+        }
         const instanced = obj instanceof BrioInstancedMesh;
         // Parts may be on layers and in sectors of their own, so an object left out does not take them with it
         const layers = obj.renderLayers === 0 ? parentLayers : obj.renderLayers;
@@ -2277,7 +2320,7 @@ export class BrioCompositor {
                 ? sectors.isHidden(obj.sector)
                 : parentHidden;
         this.#cullLimit[0] = 0;
-        const limited = obj.cullDistance > 0 || this.#hasLayerLimits;
+        const limited = (obj.cullDistance > 0 || this.#hasLayerLimits) && !this.#preparing;
         if (limited && !hidden && this.#isTooFar(obj, layers, instanced)) {
             this.#stats.objects3DTooFar++;
             return;
@@ -2341,7 +2384,7 @@ export class BrioCompositor {
     #renderParticles(emitter: SelfDrawn3D, opacity: number, camera: BrioCamera3D): void {
         const sprite = emitter.prepare(this.#spriteAssets);
         if (!sprite) return;
-        if (!BrioCompositor.#sphereInView(camera.frustumPlanes, emitter.sphere, 0)) {
+        if (!this.#inView(camera.frustumPlanes, emitter.sphere, 0)) {
             this.#stats.objects3DCulled++;
             return;
         }
@@ -2651,17 +2694,14 @@ export class BrioCompositor {
         whole[1] = obj.boundsY;
         whole[2] = obj.boundsZ;
         whole[3] = obj.boundsRadius;
-        if (
-            !BrioCompositor.#sphereInView(planes, whole, 0) &&
-            !(casts && this.#reachesShadows(whole, 0))
-        ) {
+        if (!this.#inView(planes, whole, 0) && !(casts && this.#reachesShadows(whole, 0))) {
             flags.fill(0, 0, cells);
         } else {
             for (let k = 0; k < cells; k++) {
                 if (choose && !this.#chooseCell(obj, lod, k)) {
                     flags[k] = 0;
                     this.#stats.objects3DTooFar++;
-                } else if (BrioCompositor.#sphereInView(planes, cellSpheres, k * 4)) {
+                } else if (this.#inView(planes, cellSpheres, k * 4)) {
                     flags[k] = CELL_IN_VIEW;
                     inView++;
                 } else if (casts && this.#reachesShadows(cellSpheres, k * 4)) {
@@ -2965,7 +3005,12 @@ export class BrioCompositor {
             this.#sphere[3] = -1;
             return true;
         }
-        return BrioCompositor.#sphereInView(camera.frustumPlanes, this.#sphere, 0);
+        return this.#inView(camera.frustumPlanes, this.#sphere, 0);
+    }
+
+    /** Whether the sphere at `at` counts as seen: inside the frustum, or in a frame of `prepareFrame()`. */
+    #inView(planes: Float64Array, spheres: Float64Array, at: number): boolean {
+        return this.#preparing || BrioCompositor.#sphereInView(planes, spheres, at);
     }
 
     /**

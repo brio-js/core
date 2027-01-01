@@ -99,9 +99,15 @@ export function createFakeWebGL2(): {
 } {
     const calls: RecordedCall[] = [];
     let nextHandle = 1;
+    const attached = new Map<unknown, unknown[]>();
     const returns: Record<string, (...args: unknown[]) => unknown> = {
         getShaderParameter: () => true,
-        getProgramParameter: () => true,
+        // As in a driver, a program does not link with a shader that did not compile
+        getProgramParameter: (program, name) =>
+            name !== CONSTANTS.LINK_STATUS ||
+            (attached.get(program) ?? []).every(
+                (shader) => returns.getShaderParameter(shader) === true,
+            ),
         getUniformLocation: (_program, name) => ({ uniform: name }),
         getUniformBlockIndex: () => 0,
         getExtension: () => null,
@@ -122,6 +128,11 @@ export function createFakeWebGL2(): {
                 if (!method) {
                     method = vi.fn((...args: unknown[]) => {
                         calls.push({ name: prop, args: args.map(snapshot) });
+                        if (prop === "attachShader") {
+                            const shaders = attached.get(args[0]);
+                            if (shaders) shaders.push(args[1]);
+                            else attached.set(args[0], [args[1]]);
+                        }
                         if (returns[prop]) return returns[prop](...args);
                         if (prop.startsWith("create")) return { handle: nextHandle++, kind: prop };
                         return undefined;

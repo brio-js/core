@@ -1698,10 +1698,14 @@ export class WebGPUBackend implements RenderBackend {
         return context.getCurrentTexture().createView();
     }
 
-    /** Copies the passes drawn since the last `present()` onto the 2D canvas, in one draw. */
-    public present(): void {
+    /**
+     * Copies the passes drawn since the last `present()` onto the 2D canvas, in one draw.
+     *
+     * @param hidden Forgets the picture instead
+     */
+    public present(hidden: boolean = false): void {
         this.#state?.effects.sweep();
-        if (!this.#passes.present(this.#ctx2d, this.#canvas)) return;
+        if (!this.#passes.present(hidden ? null : this.#ctx2d, this.#canvas)) return;
         this.#canvasStale = true;
         if (++this.#healthyFrames >= HEALTHY_FRAMES) {
             this.#healthyFrames = 0;
@@ -1888,6 +1892,18 @@ export class WebGPUBackend implements RenderBackend {
      */
     public async shadersSettled(): Promise<void> {
         await this.#state?.compiler.settled();
+    }
+
+    /** Nothing to prepare: the compiler works beside the page, and answers later than the draws. */
+    public startCompiling(): void {}
+
+    /**
+     * Resolves when the compiler has answered for every shader used so far.
+     *
+     * @param onProgress Receives how many answers came, and how many there will be
+     */
+    public async compiled(onProgress?: (done: number, total: number) => void): Promise<void> {
+        await this.#state?.compiler.settled(onProgress);
     }
 
     /** Frees the device with every resource on it, and the internal canvas. */

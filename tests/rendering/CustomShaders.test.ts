@@ -170,12 +170,13 @@ describe("WebGL2Backend custom shaders", () => {
         shader.onCompile((result) => results.push(result));
         const material = new BrioMaterial("m", { shader, parameters: { uGlow: 0.5 } });
         await draw(backend, material);
+        const good = fake.callsOf("useProgram").at(-1)?.[0];
 
         for (const source of ["BROKEN", "BROKEN again"]) {
             fake.clear();
             shader.fragment = source;
             await draw(backend, material);
-            expect(fake.count("deleteProgram")).toBe(0);
+            expect(fake.callsOf("deleteProgram").map(([program]) => program)).not.toContain(good);
             // Only the custom program has the parameter
             expect(fake.callsOf("uniform1f").some((a) => a[1] === 0.5)).toBe(true);
             expect(fake.count("drawElements")).toBe(1);
@@ -191,6 +192,65 @@ describe("WebGL2Backend custom shaders", () => {
             ok: false,
             errors: [{ hook: "fragment", line: 2, message: "'BROKEN' : syntax error" }],
         });
+    });
+
+    it("compiles ahead of the draws without waiting for the driver", async () => {
+        const backend = await createBackend();
+        const compiling = { COMPLETION_STATUS_KHR: 0x91b1 };
+        fake.stub("getExtension", (name) =>
+            name === "KHR_parallel_shader_compile" ? compiling : null,
+        );
+        const busy = new Map<unknown, number>();
+        fake.stub("getProgramParameter", (program, name) => {
+            if (name !== compiling.COMPLETION_STATUS_KHR) return true;
+            const left = busy.get(program) ?? 2;
+            busy.set(program, left - 1);
+            return left === 0;
+        });
+        const shader = new BrioShader("shd_ahead", { fragment: SURFACE });
+        const material = new BrioMaterial("m", { shader });
+        const results: BrioShaderCompileResult[] = [];
+        shader.onCompile((result) => results.push(result));
+
+        backend.startCompiling();
+        await draw(backend, material);
+        await draw(backend, new BrioMaterial("n"));
+        await draw(backend, material);
+        expect(fake.count("linkProgram")).toBe(2);
+        expect(fake.count("getProgramParameter")).toBe(0);
+        expect(fake.count("drawElements")).toBe(0);
+
+        const progress: [number, number][] = [];
+        await backend.compiled((done, total) => progress.push([done, total]));
+        expect(progress).toEqual([[2, 2]]);
+        expect(results.map(({ ok }) => ok)).toEqual([true]);
+        await draw(backend, material);
+        expect(fake.count("linkProgram")).toBe(2);
+        expect(fake.count("drawElements")).toBe(1);
+        await backend.compiled((done, total) => progress.push([done, total]));
+        expect(progress).toHaveLength(1);
+    });
+
+    it("compiles one program at a time where the driver has no threads, and reports failures", async () => {
+        const backend = await createBackend();
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        const sources = new Map<unknown, string>();
+        fake.stub("shaderSource", (shader, source) => {
+            sources.set(shader, String(source));
+        });
+        fake.stub("getShaderParameter", (shader) => !sources.get(shader)?.includes("BROKEN"));
+        const broken = new BrioMaterial("m", {
+            shader: new BrioShader("shd_broken", { fragment: "BROKEN" }),
+        });
+        backend.startCompiling();
+        await draw(backend, broken);
+        await draw(backend, new BrioMaterial("n", { shading: "unlit" }));
+        const progress: number[] = [];
+        await backend.compiled((done) => progress.push(done));
+        expect(progress).toEqual([1, 2]);
+        expect(consoleError).toHaveBeenCalledTimes(1);
+        await draw(backend, broken);
+        expect(fake.count("drawElements")).toBe(1);
     });
 
     it("reads the log of the GLSL compiler", () => {

@@ -60,9 +60,19 @@ export class CompilerWatch {
             .catch(ignore);
     }
 
-    /** Resolves when the compiler has answered for everything created so far (for tests). */
-    public async settled(): Promise<void> {
-        while (this.#pending.size > 0) await Promise.all(this.#pending);
+    /**
+     * Resolves when the compiler has answered for everything created so far.
+     *
+     * @param onProgress Receives how many answers came, and how many there will be
+     */
+    public async settled(onProgress?: (done: number, total: number) => void): Promise<void> {
+        const pending = this.#pending;
+        if (onProgress) {
+            const total = pending.size;
+            let done = 0;
+            for (const answer of pending) void answer.then(() => onProgress(++done, total));
+        }
+        while (pending.size > 0) await Promise.all(pending);
     }
 }
 

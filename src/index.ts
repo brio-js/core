@@ -160,6 +160,8 @@ export type {
     FullScreenMode,
     LoadProgress,
     BrioCaptureOptions,
+    BrioCompileOptions,
+    BrioCompileProgress,
     BrioFrameDriver,
 } from "./game/BrioGame";
 export type { ComponentStorageLayout } from "./ecs/ComponentStorage";

@@ -574,6 +574,27 @@ export interface BrioFrameDriver {
     cancelFrame(handle: number): void;
 }
 
+/** Options of `game.compileShaders()`. */
+export interface BrioCompileOptions {
+    /**
+     * Name of a loaded scene that is not open yet: its shaders are compiled, in place of those of the open scenes (with the
+     * objects that were added to the game itself).
+     */
+    scene?: string;
+    /** 3D objects that come later, such as prefabs for `game.instantiate()` that are in no scene. */
+    objects?: readonly BrioObject3D[];
+    /** Called as programs are finished, from the first to the last, for a loading screen. */
+    onProgress?: (progress: BrioCompileProgress) => void;
+}
+
+/** How far `game.compileShaders()` is. */
+export interface BrioCompileProgress {
+    /** Programs that are done. */
+    readonly compiled: number;
+    /** Programs that are needed. */
+    readonly total: number;
+}
+
 /** Options of `game.captureFrame()`. */
 export interface BrioCaptureOptions {
     /** Image MIME type (`"image/png"` by default; `"image/jpeg"` and `"image/webp"` where the browser encodes them). */
@@ -2816,6 +2837,7 @@ export class BrioGame {
         this.#ui.layoutSurfaces();
         this.#applyBaseTransform();
 
+        this.#configureCompositor(quality);
         const renderConfig = this.#debugger.render;
         this.#frameDebug.showRenderBounds = renderConfig.showRenderBounds;
         this.#frameDebug.showCollisionBounds = renderConfig.showCollisionBounds;
@@ -2835,21 +2857,6 @@ export class BrioGame {
             scene.joinView(joins && host !== scene ? host : undefined);
             sources.push(scene.compositorSource);
         }
-        const backend = this.#backend3D;
-        if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
-        const shadowResolution = Math.min(1, Math.max(0.125, quality.shadowResolution ?? 1));
-        this.#compositor.shadowScale = quality.shadows === false ? 0 : shadowResolution;
-        this.#compositor.drawnEffects = quality.effects ?? "all";
-        const lod = this.#rendering.lod;
-        this.#compositor.lodEnabled = lod?.enabled !== false;
-        this.#compositor.lodBias = (lod?.bias ?? 1) * (quality.lodBias ?? 1);
-        this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
-        this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
-        const dynamic = this.#rendering.dynamicResolution ? this.#dynamicResolution.scale : 1;
-        this.#compositor.renderScale =
-            (this.#rendering.renderScale ?? 1) * (quality.renderScale ?? 1) * dynamic;
-        this.#compositor.upscale = this.#rendering.upscale ?? "linear";
-
         this.#compositor.renderFrame(
             this.ctx,
             this.#width,
@@ -2893,6 +2900,122 @@ export class BrioGame {
                 ),
             );
         }
+    }
+
+    /** Hands the settings of `game.rendering` and of its quality to the compositor and the backend. */
+    #configureCompositor(quality: BrioQualitySettings): void {
+        const backend = this.#backend3D;
+        if (backend) backend.autoInstancing = this.#rendering.autoInstancing !== false;
+        const shadowResolution = Math.min(1, Math.max(0.125, quality.shadowResolution ?? 1));
+        this.#compositor.shadowScale = quality.shadows === false ? 0 : shadowResolution;
+        this.#compositor.drawnEffects = quality.effects ?? "all";
+        const lod = this.#rendering.lod;
+        this.#compositor.lodEnabled = lod?.enabled !== false;
+        this.#compositor.lodBias = (lod?.bias ?? 1) * (quality.lodBias ?? 1);
+        this.#compositor.lodMaxLevel = lod?.maxLevel ?? 0;
+        this.#compositor.setLayerCullDistances(this.#rendering.layerCullDistances);
+        const dynamic = this.#rendering.dynamicResolution ? this.#dynamicResolution.scale : 1;
+        this.#compositor.renderScale =
+            (this.#rendering.renderScale ?? 1) * (quality.renderScale ?? 1) * dynamic;
+        this.#compositor.upscale = this.#rendering.upscale ?? "linear";
+    }
+
+    /**
+     * Compiles the shaders that the open scenes need, and sends their meshes and textures to the GPU, before they are seen.
+     * Without it this happens in the first frame that draws each of them, and a large scene stops for a moment, when it
+     * opens and again when something new comes into view. Everything in the scene counts, out of view and hidden too;
+     * what changes later does not: another material, a light with a shadow, the first object of a prefab (see `objects`).
+     *
+     * The page goes on meanwhile where the browser compiles in the background. Runs after the lifecycle stages asked for
+     * before it, and those asked for after it wait, so the game starts when all is ready. A shader that fails is reported as
+     * usual, and does not stop the game. Does nothing without a GPU backend.
+     *
+     * @param options Scene to prepare, objects that come later and progress
+     * @returns Resolves when the scene can be drawn without waiting; rejects when the game failed to load
+     * @throws {Error} When `options.scene` is not registered or not loaded
+     * @example
+     * ```ts
+     * game.load(() => [camera, sun, ...level]);
+     * game.compileShaders({ objects: [enemyPrefab] });
+     * game.update(() => {}); // starts once the shaders are ready
+     * ```
+     * @example
+     * ```ts
+     * // A level prepared behind the scene that is on screen
+     * const level = game.scenes.load("level_2", { activate: false });
+     * await level.ready;
+     * await game.compileShaders({
+     *     scene: "level_2",
+     *     onProgress: ({ compiled, total }) => bar.setValue(compiled / total),
+     * });
+     * level.allowActivation();
+     * ```
+     */
+    public compileShaders(options: BrioCompileOptions = {}): Promise<void> {
+        const scene = options.scene === undefined ? undefined : this.#scenes.get(options.scene);
+        if (options.scene !== undefined && !scene?.isLoaded) {
+            throw new Error(
+                `BrioGame.compileShaders: the scene '${options.scene}' is not ${scene ? "loaded; wait for 'ready' of its load" : "registered"}.`,
+            );
+        }
+        this.#chainLifecycle(() => this.#compileShaders(scene, options));
+        return this.ready();
+    }
+
+    async #compileShaders(
+        scene: BrioScene | undefined,
+        { objects = [], onProgress }: BrioCompileOptions,
+    ): Promise<void> {
+        const { canvas } = this;
+        const session = this.#session;
+        const report = (compiled: number, total: number): void => onProgress?.({ compiled, total });
+        for (;;) {
+            const backend = this.#backend3D;
+            if (!this.ctx || !backend?.compiled) return;
+            // The picture must not reach the page, where a loading screen or the scene before may be seen
+            const hidden = document.createElement("canvas");
+            hidden.width = canvas.width;
+            hidden.height = canvas.height;
+            const ctx = hidden.getContext("2d");
+            if (!ctx) return;
+            backend.startCompiling?.();
+            this.#drawHidden(ctx, scene, objects);
+            await backend.compiled(report);
+            if (session !== this.#session) return;
+            // A shader without a variant for this backend moved the game to another one
+            if (backend !== this.#backend3D) continue;
+            // Some drivers finish a program only when it draws
+            this.#drawHidden(ctx, scene, objects);
+            return;
+        }
+    }
+
+    /** Draws everything in `scene`, or in the open ones, on a canvas that is not shown. */
+    #drawHidden(
+        ctx: CanvasRenderingContext2D,
+        scene: BrioScene | undefined,
+        objects: readonly BrioObject3D[],
+    ): void {
+        const ratio = this.pixelRatio;
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        this.#configureCompositor(qualitySettings(this.#rendering.quality));
+        const sources = [this.#source];
+        const base = this.#scenes.base;
+        for (const one of scene ? [scene] : this.#scenes.open) {
+            const host = one.view === "active" && base !== one ? base : undefined;
+            one.joinView(host);
+            if (scene && host) sources.push(host.compositorSource);
+            sources.push(one.compositorSource);
+        }
+        this.#compositor.prepareFrame(
+            ctx,
+            this.#width,
+            this.#height,
+            this.#scale,
+            sources,
+            objects,
+            ratio,
+        );
     }
 
     /**

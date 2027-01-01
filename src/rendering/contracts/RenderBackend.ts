@@ -363,8 +363,10 @@ export interface RenderBackend {
     /**
      * Brings every pass and sprite run ended since the previous `present()` onto the visible canvas, in one composite where the
      * backend draws off-screen. A no-op for backends that draw on the canvas directly.
+     *
+     * @param hidden Forgets the picture instead; only asked of backends with `compiled()`
      */
-    present(): void;
+    present(hidden?: boolean): void;
 
     /** Counters of the last ended pass. */
     readonly stats: RenderBackendStats;
@@ -384,6 +386,20 @@ export interface RenderBackend {
      * (benchmarks, profilers): it stalls the pipeline, so a game never calls it. A no-op for software backends.
      */
     finish(): void;
+
+    /**
+     * Optional: until `compiled()`, the backend only hands over to the compiler what its draws need, and may leave those
+     * draws out. For `game.compileShaders()`, which draws a picture nobody sees between the two calls.
+     */
+    startCompiling?(): void;
+
+    /**
+     * Optional: ends `startCompiling()`.
+     *
+     * @param onProgress Receives how many programs are done, and how many there are
+     * @returns Resolves when everything met since can be drawn without waiting, or was reported as failed
+     */
+    compiled?(onProgress?: (done: number, total: number) => void): Promise<void>;
 
     /**
      * Optional: frees the GPU copy of `resource` (called by `game.unloadAsset()`, and by `game.destroy()` for the

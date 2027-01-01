@@ -1180,6 +1180,15 @@ interface GpuGeometry {
     wireCount: number;
 }
 
+/** A program the driver is working on. */
+interface PendingProgram {
+    readonly features: number;
+    readonly shader: BrioShader | undefined;
+    readonly program: WebGLProgram;
+    readonly vertex: WebGLShader;
+    readonly fragment: WebGLShader;
+}
+
 interface ProgramInfo {
     program: WebGLProgram;
     uWorld: WebGLUniformLocation | null;
@@ -1288,6 +1297,11 @@ function isTimerQueryExtension(value: unknown): value is TimerQueryExtension {
 
 function isAnisotropyExtension(value: unknown): value is EXT_texture_filter_anisotropic {
     return hasNumbers(value, ["TEXTURE_MAX_ANISOTROPY_EXT", "MAX_TEXTURE_MAX_ANISOTROPY_EXT"]);
+}
+
+/** Lets the page work for a moment. */
+function pause(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 4));
 }
 
 /** Whether a program linked (`getProgramParameter` is typed `any`; the status is a boolean). */
@@ -1544,6 +1558,10 @@ export class WebGL2Backend implements RenderBackend {
      * be good.
      */
     readonly #lastPrograms = new Map<number, ProgramInfo>();
+    /** Programs handed to the driver ahead of the draws that need them, by program key. */
+    readonly #pendingPrograms = new Map<number, PendingProgram>();
+    /** Whether draws only hand over the programs they need (`startCompiling()`). */
+    #collecting: boolean = false;
     readonly #emissiveScratch = new Float32Array(3);
 
     /** Shadow maps of the pass, as tiles of one depth texture. */
@@ -1914,6 +1932,47 @@ export class WebGL2Backend implements RenderBackend {
             this.#passes.add(this.#px, this.#py, this.#pw, this.#ph, this.#clearOn2D);
     }
 
+    /** Until `compiled()`, draws hand the programs they need to the driver, and are left out. */
+    public startCompiling(): void {
+        if (this.#gl && !this.#contextLost) this.#collecting = true;
+    }
+
+    /**
+     * Ends `startCompiling()`, and resolves when every program it met can be drawn with or is reported as failed. Where the
+     * driver compiles in threads of its own (`KHR_parallel_shader_compile`), the page goes on meanwhile; elsewhere each
+     * program blocks it on its own, with room for a frame in between.
+     *
+     * @param onProgress Receives how many programs are done, and how many there are
+     */
+    public async compiled(onProgress?: (done: number, total: number) => void): Promise<void> {
+        this.#collecting = false;
+        const pending = this.#pendingPrograms;
+        const total = pending.size;
+        if (total === 0) return;
+        const extension: unknown = this.#gl?.getExtension("KHR_parallel_shader_compile");
+        const status = hasNumbers(extension, ["COMPLETION_STATUS_KHR"])
+            ? extension.COMPLETION_STATUS_KHR
+            : undefined;
+        for (;;) {
+            const gl = this.#gl;
+            if (!gl || this.#contextLost) return;
+            const before = pending.size;
+            for (const { program, features, shader } of pending.values()) {
+                if (status !== undefined) {
+                    const done: unknown = gl.getProgramParameter(program, status);
+                    if (done !== true) continue;
+                }
+                this.#programFor(gl, features, shader);
+                if (status === undefined) break;
+            }
+            if (pending.size < before) onProgress?.(total - pending.size, total);
+            if (pending.size === 0) break;
+            await pause();
+        }
+        // Casters whose program was missing threw the shadow of their plain mesh
+        this.#shadow.invalidate();
+    }
+
     /**
      * Blocks until the GPU has finished the submitted commands; for benchmarks and tools only. A one-pixel readback
      * of the canvas framebuffer waits in every browser, where `gl.finish()` may return before the GPU is done.
@@ -2092,9 +2151,11 @@ export class WebGL2Backend implements RenderBackend {
     /**
      * Copies every pass and sprite run ended since the last call onto the 2D canvas in one `drawImage()`, after erasing the 2D
      * content under the passes that have no opaque clear color. Does nothing with a presentation target.
+     *
+     * @param hidden Forgets the picture instead
      */
-    public present(): void {
-        if (this.#passes.present(this.#ctx2d, this.#glCanvas)) this.#canvasStale = true;
+    public present(hidden: boolean = false): void {
+        if (this.#passes.present(hidden ? null : this.#ctx2d, this.#glCanvas)) this.#canvasStale = true;
         if (this.#gl && !this.#contextLost) this.#effects.sweep(this.#gl);
     }
 
@@ -2650,8 +2711,11 @@ export class WebGL2Backend implements RenderBackend {
                 continue;
             }
             const end = this.#instanceable(item.shader) ? queue.opaqueRunEnd(i) : i + 1;
-            if (end - i >= MIN_AUTO_INSTANCES) this.#drawInstanced(gl, opaque, i, end);
-            else for (let k = i; k < end; k++) this.#draw(gl, opaque[k]);
+            if (end - i >= MIN_AUTO_INSTANCES) {
+                this.#drawInstanced(gl, opaque, i, end);
+                // Seen from elsewhere, one of them may be alone
+                if (this.#collecting) this.#programFor(gl, item.features, item.shader);
+            } else for (let k = i; k < end; k++) this.#draw(gl, opaque[k]);
             i = end;
         }
 
@@ -2855,6 +2919,8 @@ export class WebGL2Backend implements RenderBackend {
         this.#spriteRunOpen = false;
         this.#programs.clear();
         this.#lastPrograms.clear();
+        this.#pendingPrograms.clear();
+        this.#collecting = false;
         this.#lightsUbo = null;
         this.#influencesUbo = null;
         this.#lightsDirty = true;
@@ -3780,13 +3846,24 @@ export class WebGL2Backend implements RenderBackend {
         const key = shader ? features + FEATURE_KEY_SPAN * shader.id : features;
         const cached = this.#programs.get(key);
         if (cached) return cached;
-        if (this.#failedPrograms.has(key)) return this.#substituteFor(gl, key, features, shader);
+        if (this.#failedPrograms.has(key)) {
+            return this.#collecting ? undefined : this.#substituteFor(gl, key, features, shader);
+        }
 
         // A shader error must never throw from a draw (D-07): log it once with the driver's message and draw that
         // variant with what replaces it, so the rest of the frame renders
         let program: WebGLProgram | undefined;
         try {
-            program = this.#linkProgram(gl, features, shader);
+            let pending = this.#pendingPrograms.get(key);
+            if (this.#collecting) {
+                if (!pending) {
+                    pending = this.#startProgram(gl, features, shader);
+                    this.#pendingPrograms.set(key, pending);
+                }
+                return undefined;
+            }
+            if (pending) this.#pendingPrograms.delete(key);
+            program = this.#finishProgram(gl, pending ?? this.#startProgram(gl, features, shader));
         } catch (err) {
             this.#failedPrograms.add(key);
             // The program of its shadow fails with that of its surface: one report is enough
@@ -3972,6 +4049,13 @@ export class WebGL2Backend implements RenderBackend {
         }
         for (const key of this.#failedPrograms) {
             if (Math.floor(key / FEATURE_KEY_SPAN) === shader.id) this.#failedPrograms.delete(key);
+        }
+        for (const [key, { program, vertex, fragment }] of this.#pendingPrograms) {
+            if (Math.floor(key / FEATURE_KEY_SPAN) !== shader.id) continue;
+            gl.deleteProgram(program);
+            gl.deleteShader(vertex);
+            gl.deleteShader(fragment);
+            this.#pendingPrograms.delete(key);
         }
     }
 
@@ -4355,48 +4439,69 @@ export class WebGL2Backend implements RenderBackend {
         return true;
     }
 
-    /** Compiles and links the program of `features`; throws with the info log when it fails. */
-    #linkProgram(gl: WebGL2RenderingContext, features: number, shader?: BrioShader): WebGLProgram {
+    /**
+     * Hands a program to the driver, without asking how it went: the answer would wait for the compiler, which may work
+     * on other programs meanwhile.
+     */
+    #startProgram(
+        gl: WebGL2RenderingContext,
+        features: number,
+        shader: BrioShader | undefined,
+    ): PendingProgram {
         const sources = buildShaderSources(features, shader);
-        const vs = this.#compile(gl, gl.VERTEX_SHADER, sources.vertex);
-        let fs: WebGLShader;
-        try {
-            fs = this.#compile(gl, gl.FRAGMENT_SHADER, sources.fragment);
-        } catch (err) {
-            gl.deleteShader(vs);
-            throw err;
-        }
+        const vertex = this.#startShader(gl, gl.VERTEX_SHADER, sources.vertex);
+        const fragment = this.#startShader(gl, gl.FRAGMENT_SHADER, sources.fragment);
         const program = gl.createProgram();
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
         gl.linkProgram(program);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
-        if (!linked(gl, program)) {
-            const log = gl.getProgramInfoLog(program);
-            gl.deleteProgram(program);
-            throw new GlslCompileError(
-                `WebGL2Backend: program link failed (features ${features}): ${log}`,
-                log,
-            );
-        }
-        return program;
+        return { features, shader, program, vertex, fragment };
     }
 
-    #compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
+    #startShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
         const shader = gl.createShader(type);
         if (!shader)
             throw new Error("WebGL2Backend: the context could not create a shader (was it lost?).");
         gl.shaderSource(shader, source);
         gl.compileShader(shader);
+        return shader;
+    }
+
+    /** The program of `#startProgram()`, once the driver is done with it. Throws when it was refused. */
+    #finishProgram(gl: WebGL2RenderingContext, pending: PendingProgram): WebGLProgram {
+        const { program, vertex, fragment } = pending;
+        try {
+            if (linked(gl, program)) return program;
+            // A program does not link with a shader that did not compile, and only the shader says why
+            for (const shader of [vertex, fragment]) {
+                if (compiled(gl, shader)) continue;
+                const log = gl.getShaderInfoLog(shader);
+                throw new GlslCompileError(
+                    `WebGL2Backend: shader compilation failed: ${log}`,
+                    log,
+                    shader === vertex ? "vertex" : "fragment",
+                );
+            }
+            const log = gl.getProgramInfoLog(program);
+            throw new GlslCompileError(
+                `WebGL2Backend: program link failed (features ${pending.features}): ${log}`,
+                log,
+            );
+        } catch (err) {
+            gl.deleteProgram(program);
+            throw err;
+        } finally {
+            gl.deleteShader(vertex);
+            gl.deleteShader(fragment);
+        }
+    }
+
+    #compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
+        const shader = this.#startShader(gl, type, source);
         if (!compiled(gl, shader)) {
             const log = gl.getShaderInfoLog(shader);
             gl.deleteShader(shader);
-            throw new GlslCompileError(
-                `WebGL2Backend: shader compilation failed: ${log}`,
-                log,
-                type === gl.VERTEX_SHADER ? "vertex" : "fragment",
-            );
+            throw new Error(`WebGL2Backend: shader compilation failed: ${log}`);
         }
         return shader;
     }
