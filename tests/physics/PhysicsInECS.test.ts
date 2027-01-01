@@ -279,7 +279,7 @@ describe("Physics in the ECS (P-01)", () => {
 
         // The slot of a destroyed object goes to the next one without its components
         const slot = before.entityId;
-        game.destroyObject("before");
+        game.destroy(before);
         const next = game.addObject(new BrioObject2D("next"));
         expect(next.entityId).toBe(slot);
         expect(ids(ComponentMask.COLLIDER)).toEqual([crate.entityId]);
