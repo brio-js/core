@@ -36,6 +36,23 @@ describe("BrioGame fixes (game group)", () => {
         vi.restoreAllMocks();
     });
 
+    it("clears the canvas once per frame, whoever asks for it", () => {
+        const recording = createRecordingContext();
+        stubCanvasContext(() => recording.ctx);
+        const game = new BrioGame({ width: 100, height: 100, container });
+        recording.clear();
+        // In the loop it was cleared before update(), whose own drawing stays under the frame
+        game.step(0.1);
+        expect(recording.count("clearRect")).toBe(1);
+        // On its own, for a paused game, nothing of the last picture may be left
+        game.renderFrame();
+        expect(recording.count("clearRect")).toBe(2);
+        vi.spyOn(game, "renderFrame").mockImplementationOnce(() => {});
+        game.step(0.1);
+        game.renderFrame();
+        expect(recording.count("clearRect")).toBe(4);
+    });
+
     it("interpolates correctly while the number of moving objects grows and shrinks (pooled records)", () => {
         const game = new BrioGame({
             width: 100,

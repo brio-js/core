@@ -786,6 +786,8 @@ export class BrioGame {
     #fixedRunning: boolean = false;
     #fixedAccumulator: number = 0;
     #interpolate: boolean = false;
+    /** Whether the frame that runs has cleared the canvas already. */
+    #canvasIsClear: boolean = false;
     /** Transform before the latest fixed step, per object (render interpolation). */
     #previousPositions = new WeakMap<BrioObject2D | BrioObject3D, InterpolatedRecord>();
     /** Objects whose position was replaced by an interpolated one for the current render, with the real value. */
@@ -2456,6 +2458,7 @@ export class BrioGame {
 
         this.#applyBaseTransform();
         this.#renderer.clearScreen();
+        this.#canvasIsClear = true;
 
         // Debug FPS calculation uses the real (unclamped) frame time
         this.#gameLastFPS = this.#renderer.gameLastFPS = rawDeltaTime > 0 ? 1 / rawDeltaTime : 60;
@@ -2511,6 +2514,7 @@ export class BrioGame {
             this.#backend3D?.beginGpuTimer?.();
         }
         this.renderFrame();
+        this.#canvasIsClear = false;
         if (profiling) {
             this.#backend3D?.endGpuTimer?.();
             profile.mark("render", mark);
@@ -2817,7 +2821,8 @@ export class BrioGame {
 
     /**
      * Composes the current frame (game content, then the open scenes) onto the canvas without advancing the simulation.
-     * Called automatically by the `update()` loop; useful for rendering a paused game or for tests.
+     * Called automatically by the `update()` loop; useful for rendering a paused game or for tests. It clears the canvas
+     * first, except in the loop, which did so before `update()`: what that drew on `game.ctx` stays under the frame.
      *
      * @example
      * ```ts
@@ -2836,6 +2841,8 @@ export class BrioGame {
         }
         this.#ui.layoutSurfaces();
         this.#applyBaseTransform();
+        if (!this.#canvasIsClear) this.#renderer.clearScreen();
+        this.#canvasIsClear = false;
 
         this.#configureCompositor(quality);
         const renderConfig = this.#debugger.render;
