@@ -463,7 +463,7 @@ export class BrioSceneManager implements Iterable<[string, BrioScene]> {
     /** The open scenes that are not overlays, as they were before those opened. @internal */
     public captureState(): BrioSceneSetState {
         const scenes = this.#open
-            .filter((scene) => !this.#isOverlay(scene))
+            .filter((scene) => !this.#isOverlay(scene) && !scene.isIncomplete)
             .map((scene) => ({
                 scene,
                 paused:

@@ -130,6 +130,15 @@ A scene written as JSON data: its assets, layers, cameras, lights, objects, pref
 A kind of object named in the `prefabs` of a scene document. An object of the document with `prefab` is a copy of it, whose own
 properties replace those of the prefab. Not to be confused with the object that `game.instantiate()` clones.
 
+### World Cell (`BrioStreamCell`)
+
+Part of a large world that loads and is freed as one. `BrioWorldStreamer` of `@brio-js/core/streaming` opens each as a scene
+next to the one with the camera while a source is near.
+
+### Stream Source (`BrioStreamSource`)
+
+What a world loads around: usually the player or the camera, or a place the player is about to go to.
+
 ## Rendering, Cameras & Composition
 
 **Text (`BrioText`)**:

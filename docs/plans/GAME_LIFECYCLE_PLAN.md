@@ -1831,13 +1831,19 @@ taken here:
 - Not in version 1 of the format: tile maps, particles, instanced and skinned meshes (a model brings its own), shaders, and
   clips and rigs as data. `sceneToDocument()` lists what it leaves out. A kind that is added later does not break old documents.
 
-#### C-07 World streaming `[ ]`
+#### C-07 World streaming `[x]`
 
 P3, L. Depends on C-02, R-10.
 
 - Additive scenes loaded and unloaded by distance to streaming sources, on a grid or by sector links, with a budget per frame for activation work.
 
 Accept: a camera crosses a world of 16 cells with flat memory in `renderStats`.
+
+Done on 2027-01-01: `BrioWorldStreamer` and `gridCells()` in `@brio-js/core/streaming`. The acceptance is `e2e/streaming.spec.ts`:
+there and back over 16 cells with a mesh and a picture each, `renderStats.memory` is the same in every cell that has both
+neighbors. Decisions taken here: the budget counts objects and not milliseconds, so replays stay exact; links belong to the
+cells and not to `BrioSectors`, whose links close with the doors; a cell is hidden and paused until it is complete. Not covered:
+the upload to the GPU happens when a cell is first drawn, in one frame.
 
 ### Track X: tooling and delivery
 

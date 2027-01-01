@@ -28,6 +28,10 @@ const START_BUDGETS = {
         code: 'import { BrioGame } from "@root";\nimport * as all from "@src/documents/index";\nconsole.log(BrioGame, all);',
         budget: 180,
     },
+    "@brio-js/core/streaming and a 3D game": {
+        code: 'import { BrioGame } from "@root";\nimport * as all from "@src/streaming/index";\nconsole.log(BrioGame, all);',
+        budget: 169,
+    },
     "@brio-js/core/meshopt": {
         code: 'import * as all from "@src/assets/plugins/meshopt";\nconsole.log(all);',
         budget: 4.3,

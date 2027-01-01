@@ -806,7 +806,7 @@ export function sceneToDocument(scene: BrioScene): BrioSceneDescription {
     const record =
         records.get(scene) ??
         new SceneRecord({ format: "brio-scene", version: 1, name: scene.name }, scene);
-    const closed = records.has(scene) && !record.assets;
+    const closed = records.has(scene) && !scene.isLoaded;
     if (closed) return { document: structuredClone(record.document), skipped: [] };
     return record.describe();
 }
@@ -835,8 +835,8 @@ export function applySceneDocument(scene: BrioScene, document: unknown): BrioSce
         throw new Error(`applySceneDocument: "${scene.name}" was not made by sceneFromDocument().`);
     }
     const next = accept(document);
-    if (record.assets) return record.apply(next);
-    // The scene did not open yet, and will load the new version; its name and size are already given
+    if (scene.isLoaded) return record.apply(next);
+    // The scene did not open yet, or was unloaded, and will load the new version; its name and size are already given
     const changed = (["name", "maxEntities"] as const).filter(
         (key) => record.document[key] !== next[key],
     );

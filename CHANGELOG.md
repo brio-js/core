@@ -14,6 +14,10 @@ While the major version is `0`, minor releases may include breaking changes.
   change gives the same text. `applySceneDocument()` changes a running scene to a new version of its file and says what only a
   new scene can show. Code still decides what things do, and finds them by name. The JSON Schema for editors and tools is
   `@brio-js/core/scene.schema.json`.
+- **Worlds larger than what is loaded** (C-07), in a separate entry, `@brio-js/core/streaming`. `BrioWorldStreamer` opens the
+  cells of a world near the player and frees the far ones, by distance or by links such as the doors of a building. Each cell
+  is a scene, or one made from a document; its objects are added a few per frame, and it is shown when it is complete.
+  `gridCells()` cuts a world into equal cells, in 2D or 3D.
 - `camera.bounds`, `camera.followLerp` and `camera.deadzone` of a `BrioCamera2D`, and `sectors.describe(name)`, give back what
   `setBounds()`, `follow()` and `define()` were given.
 - Example `3d-scene-document`: a harbor written as JSON that changes while you edit it.

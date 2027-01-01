@@ -110,6 +110,8 @@ export class BrioScene {
 
     /** Whether the scene is drawn while it is open. It keeps running when it is not. */
     public visible: boolean = true;
+    /** Whether its content is being made or taken apart, so checkpoints and saves leave it out. @internal */
+    public isIncomplete: boolean = false;
     /** Place among the open scenes: those of a lower order run and are drawn first. */
     public order: number = 0;
     /**
@@ -339,22 +341,40 @@ export class BrioScene {
                 if (item instanceof BrioLayer) this.addLayer(item);
             }
             for (const item of content) {
-                if (item instanceof BrioCamera2D) this.addCamera2D(item);
-                else if (item instanceof BrioCamera3D) this.addCamera3D(item);
-                else if (item instanceof BrioLight) this.addLight(item);
-                else if (item instanceof BrioTileMap) this.addTileMap(item);
+                const isObject = item instanceof BrioObject2D || item instanceof BrioObject3D;
+                if (!isObject && !(item instanceof BrioLayer)) this.addContent(item);
             }
             for (const item of content) {
-                if (item instanceof BrioObject3D) {
-                    if (!this.#objects3D.has(item.name)) this.addObject3D(item);
-                } else if (item instanceof BrioObject2D) {
-                    if (this.#objects2D.get(item.name) !== item) {
-                        this.addObject2D(item, this.#layerHolding(item)?.name ?? "default");
-                    }
+                if (item instanceof BrioObject2D || item instanceof BrioObject3D) {
+                    this.addContent(item);
                 }
             }
         }
         this.#loaded = true;
+        this.#initialState = this.captureState();
+    }
+
+    /**
+     * Adds content of any kind, as `load()` returns it. What the scene has already stays as it is, and a 2D object that is
+     * in a layer of the scene stays in that layer.
+     *
+     * @internal
+     */
+    public addContent(item: SceneContent): void {
+        if (item instanceof BrioLayer) this.addLayer(item);
+        else if (item instanceof BrioCamera2D) this.addCamera2D(item);
+        else if (item instanceof BrioCamera3D) this.addCamera3D(item);
+        else if (item instanceof BrioLight) this.addLight(item);
+        else if (item instanceof BrioTileMap) this.addTileMap(item);
+        else if (item instanceof BrioObject3D) {
+            if (!this.#objects3D.has(item.name)) this.addObject3D(item);
+        } else if (this.#objects2D.get(item.name) !== item) {
+            this.addObject2D(item, this.#layerHolding(item)?.name ?? "default");
+        }
+    }
+
+    /** Takes the content that the scene has now as the one `restart()` goes back to. @internal */
+    public keepAsInitial(): void {
         this.#initialState = this.captureState();
     }
 

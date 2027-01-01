@@ -65,6 +65,11 @@
             "import": "./dist/documents/index.js",
             "default": "./dist/documents/index.js"
         },
+        "./streaming": {
+            "types": "./dist/streaming/index.d.ts",
+            "import": "./dist/streaming/index.js",
+            "default": "./dist/streaming/index.js"
+        },
         "./scene.schema.json": "./dist/meta/scene.schema.json",
         "./package.json": "./package.json"
     },

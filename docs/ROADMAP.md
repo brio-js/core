@@ -72,6 +72,7 @@ Last updated: 2027-01-01 (v0.11.0).
   action game and a visual novel (X-04).
 - Blend spaces of two values, characters turned by their clips, and poses computed less often for small characters (A-05).
 - Scenes as JSON documents, with a JSON Schema, written back and edited while the game runs (C-06).
+- Worlds that load around the player, cell by cell, with a budget per frame (C-07).
 
 ## Done in v0.11.0
 
