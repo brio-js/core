@@ -26,6 +26,8 @@ While the major version is `0`, minor releases may include breaking changes.
 - **Turning by root motion** (A-05): `animator.setRootMotion({ bone, turn: true })` turns the character with its clip, for
   turns on the spot and walks along a curve; `animator.rootTurn` gives the angle to games that turn a body themselves.
 - **Update rate by size** (A-05): `animator.updateRates` poses characters that are small on screen less often.
+- `world.query()` finds entities with a collider or a body (`ComponentMask.COLLIDER`, `ComponentMask.RIGIDBODY`), which objects
+  set while they have a `collision` or a `body` (P-01).
 - Built-ins of `"surface"` shaders: `UV2` in both hooks and `TANGENT` in the vertex hook.
 - Example `2d-visual-novel` fits the screen of a phone and is read with taps, and a recording of its input has the clicks (X-04).
 - Example `3d-dense-level` (X-04): a walk through a night market of three districts that load on the way, with thousands of

@@ -4,7 +4,9 @@ import type { BrioLOD } from "../assets/BrioLOD";
 import type { BrioMorphTarget } from "../assets/BrioMesh";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
+    ComponentMask,
     type ComponentStorage,
+    PHYSICS_COMPONENTS,
     VISUAL_ASSET_OFFSET,
     VISUAL_FLAGS_OFFSET,
     VISUAL_MATERIAL_OFFSET,
@@ -290,7 +292,14 @@ export class BrioObject3D implements VisualSlotOwner {
     /** Generation of the `ECSWorld` slot captured when `entityId` was assigned. */
     public entityGeneration: number = 0;
     /** Optional 3D collider configuration. */
-    public collision?: Collision3DType;
+    public get collision(): Collision3DType | undefined {
+        return this.#collision;
+    }
+    public set collision(collision: Collision3DType | undefined) {
+        this.#collision = collision;
+        this.#markComponents();
+    }
+    #collision: Collision3DType | undefined;
     /**
      * Plays the skeletal clips of a character whose root is this object. `BrioModel.instantiate()` sets it for models
      * with a skeleton; the game advances it while the object is registered with the game or the active scene.
@@ -525,6 +534,15 @@ export class BrioObject3D implements VisualSlotOwner {
         this.#slotStorage = storage;
         this.#slotEntity = entityId;
         this.#body?.bindECS(storage, entityId, adopt);
+        this.#markComponents();
+    }
+
+    /** Sets in the mask of the entity whether it has a collider and a body, so that systems can query them. */
+    #markComponents(): void {
+        const has =
+            (this.#collision ? ComponentMask.COLLIDER : 0) |
+            (this.#body ? ComponentMask.RIGIDBODY : 0);
+        this.#slotStorage?.changeComponents(this.#slotEntity, has, PHYSICS_COMPONENTS & ~has);
     }
 
     /**
@@ -534,6 +552,7 @@ export class BrioObject3D implements VisualSlotOwner {
      */
     public unbindSlot(): void {
         this.#body?.unbindECS();
+        this.#slotStorage?.changeComponents(this.#slotEntity, 0, PHYSICS_COMPONENTS);
         this.#slotStorage = undefined;
         this.#slotEntity = -1;
     }
@@ -569,6 +588,7 @@ export class BrioObject3D implements VisualSlotOwner {
         }
         this.#body = body;
         if (body && this.#slotStorage) body.bindECS(this.#slotStorage, this.#slotEntity, adopt);
+        this.#markComponents();
     }
 
     #flagBits(current: number): number {

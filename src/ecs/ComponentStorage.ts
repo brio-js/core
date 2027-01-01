@@ -38,6 +38,9 @@ export const TRANSFORM_2D_STRIDE = 16;
 /** Number of `Float32` elements per entity in the 3D transform buffer. */
 export const TRANSFORM_3D_STRIDE = 16;
 
+/** Components an object has because of its `collision` and `body`. */
+export const PHYSICS_COMPONENTS = ComponentMask.COLLIDER | ComponentMask.RIGIDBODY;
+
 /** Number of `Float32` elements per entity in the collider buffer. */
 export const COLLIDER_STRIDE = 8;
 
@@ -228,6 +231,14 @@ export class ComponentStorage {
      * @internal
      */
     public boundBodies: number = 0;
+
+    /**
+     * Called with the entity whose mask `changeComponents()` changed. The world that owns this storage sets it, to keep its
+     * queries up to date.
+     *
+     * @internal
+     */
+    public onMaskChange: ((entityId: number) => void) | undefined = undefined;
 
     /**
      * Allocates contiguous SoA component buffers for up to `capacity` entities.
@@ -472,6 +483,22 @@ export class ComponentStorage {
         this.visual[v + VISUAL_VISIBILITY_OFFSET] = 1; // default visibility = true
         // Defaults of a new 3D object (shadows on); bound objects overwrite the slot with their own state
         this.visual[v + VISUAL_FLAGS_OFFSET] = VisualFlag.CAST_SHADOW | VisualFlag.RECEIVE_SHADOW;
+    }
+
+    /**
+     * Changes the mask of an entity for an object bound to it, which has the storage at hand and not the world.
+     *
+     * @param entityId Entity the object is bound to
+     * @param added `ComponentMask` flags to set
+     * @param removed `ComponentMask` flags to clear
+     * @internal
+     */
+    public changeComponents(entityId: number, added: number, removed: number): void {
+        const before = this.componentMasks[entityId];
+        const after = (before | added) & ~removed;
+        if (after === before) return;
+        this.componentMasks[entityId] = after;
+        this.onMaskChange?.(entityId);
     }
 
     /**

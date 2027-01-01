@@ -8,6 +8,7 @@ import { BrioCollision } from "../../src/math/BrioCollision";
 import { SpatialHash3D, SpatialOctree3D } from "../../src/physics/SpatialHash3D";
 import { BrioStorage } from "../../src/storage/BrioStorage";
 import {
+    ComponentMask,
     RIGIDBODY_FLAGS_OFFSET,
     RIGIDBODY_MASS_OFFSET,
     RIGIDBODY_RESTITUTION_OFFSET,
@@ -246,6 +247,43 @@ describe("Physics in the ECS (P-01)", () => {
         expect(body.restitution).toBe(0.5);
         expect(body.gravity.y).toBe(980);
         expect(run()).toEqual(first);
+    });
+
+    it("marks entities with a collider or a body, so systems can query them", () => {
+        const game = makeGame("hybrid");
+        const world = game.ecsWorld;
+        const ids = (mask: ComponentMask) => world.query(mask).sort();
+        const before = box(new BrioObject2D("before"), 10);
+        before.body = new BrioRigidBody();
+        const plain = game.addObject(new BrioObject2D("plain"));
+        const crate = game.addObject(new BrioObject3D("crate"));
+        expect(ids(ComponentMask.RIGIDBODY)).toEqual([]);
+        game.addObject(before);
+        crate.addCollider3D("box", "solid", { x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 1 });
+        plain.body = new BrioRigidBody();
+        expect(ids(ComponentMask.COLLIDER)).toEqual([before.entityId, crate.entityId].sort());
+        expect(ids(ComponentMask.RIGIDBODY)).toEqual([before.entityId, plain.entityId].sort());
+        expect(world.query(ComponentMask.TRANSFORM_3D | ComponentMask.COLLIDER)).toEqual([
+            crate.entityId,
+        ]);
+
+        // A checkpoint brings both back, also after the query has them
+        game.createCheckpoint();
+        crate.collision = undefined;
+        plain.body = undefined;
+        expect(ids(ComponentMask.COLLIDER)).toEqual([before.entityId]);
+        expect(ids(ComponentMask.RIGIDBODY)).toEqual([before.entityId]);
+        game.restoreCheckpoint();
+        expect(ids(ComponentMask.COLLIDER)).toEqual([before.entityId, crate.entityId].sort());
+        expect(ids(ComponentMask.RIGIDBODY)).toEqual([before.entityId, plain.entityId].sort());
+
+        // The slot of a destroyed object goes to the next one without its components
+        const slot = before.entityId;
+        game.destroyObject("before");
+        const next = game.addObject(new BrioObject2D("next"));
+        expect(next.entityId).toBe(slot);
+        expect(ids(ComponentMask.COLLIDER)).toEqual([crate.entityId]);
+        expect(ids(ComponentMask.RIGIDBODY)).toEqual([plain.entityId]);
     });
 
     it("simulates the bodies of the active scene", async () => {

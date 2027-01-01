@@ -145,7 +145,7 @@ Released in `@brio-js/core` 0.4.0 (cut on `develop` on 2026-12-21, published whe
 Next steps, in this order (the performance track the maintainer asked for, most gain first):
 1. **R-10** grid of static objects, when a game needs it.
 
-Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer),
+Open beside that track: R-11 slices 3 and 4 (Draco, Basis Universal), P-01 slice 2 (colliders in the ECS buffer, which waits for a decision),
 and V-00 phases 0 to 2, which need
 the maintainer's headset.
 
@@ -1641,7 +1641,17 @@ Slice 1 done: `object.body` (opt-in `BrioRigidBody`) is a view of the `rigidBody
 - The step runs over registered roots only (not 3D child parts), with local positions, like `resolveCollision`.
 - `ComponentStorage.boundBodies` decides whether the step runs, so games without bodies pay nothing.
 
-Slice 2 (open): colliders as views of the `collider` buffer, so snapshots carry them and the step reads one buffer; bodies setting `ComponentMask.RIGIDBODY` through the world so systems can query them; the step driven from `world.query` instead of the object lists.
+Slice 2, first part done on 2027-01-01: entities with a `collision` or a `body` have `ComponentMask.COLLIDER` and
+`ComponentMask.RIGIDBODY`, so a system can ask `world.query(ComponentMask.TRANSFORM_2D | ComponentMask.RIGIDBODY)`.
+
+The other two parts were studied and not done, and wait for a maintainer to drop or confirm them:
+- Colliders as views of the buffer. Checkpoints and saves already carry colliders through the objects, and the step reads each
+  one once. A view would break code that keeps the object it assigned (`const c = {...}; object.collision = c; c.enabled =
+  false`), round sizes to 32 bits, and leave out the shapes that do not fit 8 floats (`mesh`, the rotation of a box).
+- The step driven from `world.query`. The result of a query changes order when an entity leaves and is sorted again when a
+  checkpoint is restored, while the order of equal edges decides the result of a step: a replay would differ from the run.
+
+As planned before the study: colliders as views of the `collider` buffer, so snapshots carry them and the step reads one buffer; bodies setting `ComponentMask.RIGIDBODY` through the world so systems can query them; the step driven from `world.query` instead of the object lists.
 
 #### P-02 Queries `[x]`
 

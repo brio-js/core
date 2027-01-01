@@ -12,7 +12,9 @@ import { create } from "../math/vec2";
 import { BrioTransform2D } from "./BrioTransform2D";
 import { BrioAssetIdTable } from "../ecs/BrioAssetIdTable";
 import {
+    ComponentMask,
     type ComponentStorage,
+    PHYSICS_COMPONENTS,
     VISUAL_ASSET_OFFSET,
     VISUAL_MATERIAL_OFFSET,
     type VisualSlotOwner,
@@ -292,7 +294,14 @@ export class BrioObject2D implements VisualSlotOwner {
     public entityGeneration: number = 0;
 
     /** Optional 2D collider configuration (`shape`, `colliderType`, `pos`, `size`, `enabled`). */
-    public collision?: CollisionType;
+    public get collision(): CollisionType | undefined {
+        return this.#collision;
+    }
+    public set collision(collision: CollisionType | undefined) {
+        this.#collision = collision;
+        this.#markComponents();
+    }
+    #collision: CollisionType | undefined;
 
     #body: BrioRigidBody | undefined;
     /** Storage and slot the transform is bound to, so a body attached later binds to the same slot. */
@@ -514,6 +523,15 @@ export class BrioObject2D implements VisualSlotOwner {
         this.#slotStorage = storage;
         this.#slotEntity = entityId;
         this.#body?.bindECS(storage, entityId, adopt);
+        this.#markComponents();
+    }
+
+    /** Sets in the mask of the entity whether it has a collider and a body, so that systems can query them. */
+    #markComponents(): void {
+        const has =
+            (this.#collision ? ComponentMask.COLLIDER : 0) |
+            (this.#body ? ComponentMask.RIGIDBODY : 0);
+        this.#slotStorage?.changeComponents(this.#slotEntity, has, PHYSICS_COMPONENTS & ~has);
     }
 
     /**
@@ -523,6 +541,7 @@ export class BrioObject2D implements VisualSlotOwner {
      */
     public unbindSlot(): void {
         this.#body?.unbindECS();
+        this.#slotStorage?.changeComponents(this.#slotEntity, 0, PHYSICS_COMPONENTS);
         this.#slotStorage = undefined;
         this.#slotEntity = -1;
     }
@@ -558,6 +577,7 @@ export class BrioObject2D implements VisualSlotOwner {
         }
         this.#body = body;
         if (body && this.#slotStorage) body.bindECS(this.#slotStorage, this.#slotEntity, adopt);
+        this.#markComponents();
     }
 
     /**

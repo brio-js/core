@@ -83,6 +83,7 @@ export class ECSWorld {
     ) {
         this.#storage = new ComponentStorage(maxEntities, useSharedMemory, layout);
         this.#generations = new Uint32Array(this.#storage.capacity);
+        this.#storage.onMaskChange = (entityId) => this.#syncQueries(entityId);
     }
 
     /**
