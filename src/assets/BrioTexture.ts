@@ -3,8 +3,11 @@ import { BROWSER_FILES, placeholderImage, type AssetFiles } from "./assetFetch";
 /** Texel sampling of a `BrioTexture` on GPU backends: smooth (`"linear"`, mipmapped) or blocky (`"nearest"`). */
 export type TextureFilter = "linear" | "nearest";
 
-/** Behavior of UVs outside `[0, 1]` on GPU backends: tile the image (`"repeat"`) or stretch its edge (`"clamp"`). */
-export type TextureWrap = "repeat" | "clamp";
+/**
+ * Behavior of UVs outside `[0, 1]` on GPU backends: tile the image (`"repeat"`), tile it with every other copy mirrored
+ * (`"mirror"`) or stretch its edge (`"clamp"`).
+ */
+export type TextureWrap = "repeat" | "mirror" | "clamp";
 
 /** Whether `image` is an `<img>` element (`false` where the DOM is missing, as in a worker). */
 function isImageElement(image: ImageBitmap | HTMLImageElement): image is HTMLImageElement {
@@ -32,6 +35,28 @@ export class BrioTexture {
      * atlases, so neighbor frames do not bleed at the borders). Read once at upload, so set it before the first draw.
      */
     public wrap: TextureWrap = "repeat";
+    /** Wrapping along U, when it is not the one of `wrap`. Read once at upload. */
+    public wrapU?: TextureWrap | undefined;
+    /** Wrapping along V, when it is not the one of `wrap`. Read once at upload. */
+    public wrapV?: TextureWrap | undefined;
+    /**
+     * Sampling of a texture drawn smaller than it is, when it is not the one of `filter`. Read once at upload.
+     *
+     * @example
+     * ```ts
+     * // Blocky up close, without flicker far away
+     * bricks.filter = "nearest";
+     * bricks.minFilter = "linear";
+     * ```
+     */
+    public minFilter?: TextureFilter | undefined;
+    /** Sampling of a texture drawn larger than it is, when it is not the one of `filter`. Read once at upload. */
+    public magFilter?: TextureFilter | undefined;
+    /**
+     * Whether GPU backends make smaller copies of the image for distant surfaces. By default only when it is smooth when
+     * drawn smaller (`minFilter`, or `filter`). Read once at upload.
+     */
+    public mipmaps?: boolean | undefined;
     readonly #src: string;
     readonly #element: HTMLImageElement;
     #bitmap?: ImageBitmap;
@@ -84,6 +109,41 @@ export class BrioTexture {
      */
     public static async fromBlob(label: string, blob: Blob): Promise<BrioTexture> {
         const bitmap = await createImageBitmap(blob, {
+            premultiplyAlpha: "none",
+            colorSpaceConversion: "none",
+        });
+        return new BrioTexture(label, bitmap);
+    }
+
+    /**
+     * Makes a texture from pixels: a lookup table, noise, a height map or anything else a game computes.
+     *
+     * @param label Descriptive identifier stored as `src` (not fetched)
+     * @param data Red, green, blue and alpha of each pixel, from `0` to `255`, in rows from the top; read once
+     * @param width Width in pixels
+     * @param height Height in pixels
+     * @returns Promise resolving to a decoded `BrioTexture`
+     * @throws When `data` does not have `width * height * 4` values
+     * @example
+     * ```ts
+     * const checks = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+     * const floor = await BrioTexture.fromData("floor", checks, 2, 2);
+     * floor.filter = "nearest";
+     * ```
+     */
+    public static async fromData(
+        label: string,
+        data: Uint8ClampedArray | Uint8Array,
+        width: number,
+        height: number,
+    ): Promise<BrioTexture> {
+        if (!(width > 0 && height > 0) || data.length !== width * height * 4) {
+            throw new Error(
+                `BrioTexture.fromData('${label}'): ${width}x${height} pixels need ${width * height * 4} values, got ${data.length}.`,
+            );
+        }
+        const image = new ImageData(new Uint8ClampedArray(data), width, height);
+        const bitmap = await createImageBitmap(image, {
             premultiplyAlpha: "none",
             colorSpaceConversion: "none",
         });

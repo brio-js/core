@@ -13,6 +13,7 @@ import { CSSColor } from "../../tools/base_types";
 import { Mat4, Matrix4 } from "../../math/index";
 import { buildGLTFRig, normalizeInfluences, type GLTFRig } from "./gltfAnimation";
 import { property, readGLTFLights } from "./gltfLights";
+import { applyGLTFSampler, type GLTFSampler } from "./gltfSampler";
 import { readGLTFLevels, type GLTFNodeLevels } from "./gltfLevels";
 import { linearToSrgb } from "../../rendering/color";
 import {
@@ -196,7 +197,8 @@ export interface GLTFDocument extends GLTFExtensible {
     animations?: GLTFAnimation[];
     materials?: GLTFMaterial[];
     meshes?: GLTFMesh[];
-    textures?: { source?: number }[];
+    textures?: { source?: number; sampler?: number }[];
+    samplers?: GLTFSampler[];
     images?: GLTFImage[];
 }
 
@@ -1780,6 +1782,7 @@ export class GLBLoader {
         const image = json.images?.[sourceIndex];
         if (!image) return undefined;
         const key = `image${sourceIndex}`;
+        const sampler = json.samplers?.[json.textures?.[textureIndex]?.sampler ?? -1];
 
         if (image.bufferView !== undefined) {
             const view = json.bufferViews?.[image.bufferView];
@@ -1799,7 +1802,7 @@ export class GLBLoader {
                 return undefined;
             }
             const bytes = new Uint8Array(binBuffer, start, view.byteLength);
-            return { key, bytes, mimeType: image.mimeType ?? "image/png" };
+            return { key, bytes, mimeType: image.mimeType ?? "image/png", sampler };
         }
         if (typeof image.uri === "string") {
             let bytes: Uint8Array | undefined;
@@ -1811,9 +1814,9 @@ export class GLBLoader {
             }
             if (bytes) {
                 const mimeType = image.uri.substring(5, image.uri.indexOf(";")) || "image/png";
-                return { key, bytes, mimeType };
+                return { key, bytes, mimeType, sampler };
             }
-            return { key, uri: image.uri, mimeType: image.mimeType ?? "" };
+            return { key, uri: image.uri, mimeType: image.mimeType ?? "", sampler };
         }
         return undefined;
     }
@@ -1863,7 +1866,12 @@ export class GLBLoader {
                     );
                 }
                 const blob = new Blob([bytes as BlobPart], { type: item.mimeType });
-                return await BrioTexture.fromBlob(`${item.material.name}#${item.key}`, blob);
+                const texture = await BrioTexture.fromBlob(
+                    `${item.material.name}#${item.key}`,
+                    blob,
+                );
+                applyGLTFSampler(texture, item.sampler);
+                return texture;
             } catch (err) {
                 failures.push(
                     `Texture '${item.key}' of material '${item.material.name}' could not be decoded: ${(err as Error)?.message ?? err}`,
@@ -1874,10 +1882,13 @@ export class GLBLoader {
 
         await Promise.all(
             pending.map(async (item) => {
-                let promise = decoded.get(item.key);
+                // Textures of one image that are sampled in another way are others
+                const { wrapS, wrapT, magFilter, minFilter } = item.sampler ?? {};
+                const key = [item.key, wrapS, wrapT, magFilter, minFilter].join();
+                let promise = decoded.get(key);
                 if (!promise) {
                     promise = decode(item);
-                    decoded.set(item.key, promise);
+                    decoded.set(key, promise);
                 }
                 const texture = await promise;
                 if (texture) item.material[item.slot ?? "texture"] = texture;

@@ -69,6 +69,7 @@ Last updated: 2027-01-01 (v0.10.0).
 
 - Shadows of point and spot lights, cascades for directional lights, and shadow maps that are drawn only when something in
   them changes (R-07, without the `vertex()` hooks in the shadow pass and without PCSS).
+- Texture options per axis and per filter, textures from pixels, and the samplers of glTF models (R-02).
 
 ## Done in v0.10.0
 

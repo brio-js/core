@@ -71,6 +71,7 @@ import {
     type SubmittedInstances,
 } from "./gpu/RenderSubmission";
 import { geometryBytes, GpuMemory, textureBytes } from "./gpu/GpuMemory";
+import { textureSampling } from "./gpu/TextureSampling";
 import { SHADOW_BLOCK_FLOATS, ShadowAtlas } from "./gpu/ShadowAtlas";
 import { BONE_ROW_FLOATS, BONE_TEXELS, BONES_PER_ROW, type SkinPalette } from "./gpu/SkinPalette";
 import { loadedShaderOf } from "./gpu/ShaderDomain";
@@ -102,6 +103,9 @@ type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 const LIGHTS_BINDING = 0;
 /** Uniform buffer binding point of the `BrioPass` block (camera position, fog, tone mapping, exposure). */
 const PASS_BINDING = 1;
+/** WebGL names of the wrap modes. */
+const GL_WRAPS = { repeat: "REPEAT", mirror: "MIRRORED_REPEAT", clamp: "CLAMP_TO_EDGE" } as const;
+
 /** Uniform buffer binding point of the `BrioShadows` block. */
 const SHADOWS_BINDING = 2;
 /** Capabilities before `init()` reads the device limits (WebGL2 guarantees 4 color attachments). */
@@ -3399,25 +3403,22 @@ export class WebGL2Backend implements RenderBackend {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-        // "nearest" textures (pixel art) keep a single level: mipmaps would blur them when minified
-        const nearest = texture.filter === "nearest";
-        const levels = nearest
-            ? 1
-            : Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1;
+        const { magLinear, minLinear, mipmaps, anisotropic, wrapU, wrapV } =
+            textureSampling(texture);
+        const levels = mipmaps
+            ? Math.floor(Math.log2(Math.max(texture.width, texture.height))) + 1
+            : 1;
         const format = linear ? gl.RGBA8 : gl.SRGB8_ALPHA8;
         gl.texStorage2D(gl.TEXTURE_2D, levels, format, texture.width, texture.height);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        if (!nearest) gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(
-            gl.TEXTURE_2D,
-            gl.TEXTURE_MIN_FILTER,
-            nearest ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR,
-        );
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, nearest ? gl.NEAREST : gl.LINEAR);
-        const wrap = texture.wrap === "clamp" ? gl.CLAMP_TO_EDGE : gl.REPEAT;
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
-        if (this.#anisotropy && !nearest) {
+        if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+        const smaller = minLinear ? gl.LINEAR : gl.NEAREST;
+        const levelled = minLinear ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_LINEAR;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? levelled : smaller);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magLinear ? gl.LINEAR : gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl[GL_WRAPS[wrapU]]);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl[GL_WRAPS[wrapV]]);
+        if (this.#anisotropy && anisotropic) {
             gl.texParameterf(
                 gl.TEXTURE_2D,
                 this.#anisotropy.ext.TEXTURE_MAX_ANISOTROPY_EXT,
@@ -3425,7 +3426,7 @@ export class WebGL2Backend implements RenderBackend {
             );
         }
         copies.set(texture, handle);
-        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, !nearest));
+        this.#memory.set("textures", handle, textureBytes(texture.width, texture.height, mipmaps));
         return handle;
     }
 

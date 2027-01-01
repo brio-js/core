@@ -23,6 +23,8 @@ const SCENES = [
     "texture",
     "texture-nearest",
     "texture-clamp",
+    "texture-options",
+    "texture-data",
     "alpha-test",
     "transparent",
     "material-maps",

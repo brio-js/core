@@ -57,8 +57,16 @@ async function createArt() {
 
 const art = await createArt();
 
-function texture(options) {
-    return Object.assign(new B.BrioTexture("art", art), options);
+/** Four pixels, one of them half transparent. */
+const checks = await B.BrioTexture.fromData(
+    "checks",
+    new Uint8Array([230, 60, 70, 255, 40, 160, 140, 255, 250, 240, 90, 128, 30, 40, 80, 255]),
+    2,
+    2,
+);
+
+function texture(options, image = art) {
+    return Object.assign(new B.BrioTexture("art", image), options);
 }
 
 function camera(options = {}) {
@@ -94,6 +102,7 @@ function still({
     material = {},
     map,
     floorMap = map,
+    image = undefined,
     shadow = false,
     shadowSize,
     view = {},
@@ -106,12 +115,12 @@ function still({
             B.BrioMesh.createPlane("mesh_plane", 9, 9, 2),
             new B.BrioMaterial("mat", {
                 color: map ? "#ffffff" : "#d08040",
-                ...(map ? { texture: texture(map) } : {}),
+                ...(map ? { texture: texture(map, image?.bitmap) } : {}),
                 ...material,
             }),
             new B.BrioMaterial("mat_floor", {
                 color: "#a8b8a8",
-                ...(floorMap ? { texture: texture(floorMap) } : {}),
+                ...(floorMap ? { texture: texture(floorMap, image?.bitmap) } : {}),
             }),
         ],
         load: () => [
@@ -1210,6 +1219,16 @@ export const scenes = {
     texture: still({ map: {}, material: { shading: "smooth" } }),
     "texture-nearest": still({ map: { filter: "nearest" } }),
     "texture-clamp": still({ map: { wrap: "clamp" } }),
+    // Each axis wraps in its own way, and blocks up close do not flicker on the far part of the floor
+    "texture-options": still({
+        map: { wrapU: "mirror", wrapV: "clamp", magFilter: "nearest" },
+        floorMap: { wrapU: "clamp", wrapV: "mirror", filter: "nearest", minFilter: "linear" },
+    }),
+    "texture-data": still({
+        map: { filter: "nearest", mipmaps: true },
+        floorMap: { mipmaps: false },
+        image: checks,
+    }),
     "alpha-test": still({
         map: { filter: "nearest" },
         material: { alphaCutoff: 0.6, doubleSided: true },

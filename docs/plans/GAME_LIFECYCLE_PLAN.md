@@ -287,7 +287,7 @@ Done (slice 3, branch `feat/r-01-render-targets`):
   200`): `meshes-4k-static` 37.1 and 37.3 ms before, 37.2 and 39.1 ms after; `meshes-1k-split4` 36.75 and 40.0 ms
   before, 37.75 and 38.5 ms after, so no change outside the noise.
 
-#### R-02 Mesh and texture v2 `[~]` (`tangents`, `uvs2` and the texture options open)
+#### R-02 Mesh and texture v2 `[~]` (`tangents` and `uvs2` open)
 
 P1, M. Depends on R-01. Design: WP-13. Stones: `assets`, `rendering`.
 
@@ -305,6 +305,14 @@ Done after v0.7.0: `colors`, `markAttributeDirty()`, `computeNormals()`, `create
 - Colliders do not follow a mesh that changes: a collision mesh sorts its triangles once.
 - The capsule and the torus are written here from their formulas, on one lattice function, and not adapted from three.js.
 - `boundingSphere` stays inside the compositor, which measures it again when positions change.
+
+Done (2027-01-01): the texture options (`wrapU`, `wrapV`, `minFilter`, `magFilter`, `mipmaps`, the wrap mode `"mirror"`),
+`BrioTexture.fromData()` and the samplers of glTF, read and written. Decisions:
+- `filter` and `wrap` stay, as the short way to set both directions; the new options are empty until one of them differs.
+  `gpu/TextureSampling.ts` resolves them once for both backends.
+- No `colorSpace`: the slot of the material says whether an image is color or data (see R-03).
+- `fromData()` makes an `ImageBitmap`, like an image from a file, so a texture works in every place that takes one, 2D
+  sprites included. Floating-point data waits for a use.
 
 #### R-03 Standard material maps and alpha blending `[~]` (vertex tangents open)
 

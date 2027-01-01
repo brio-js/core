@@ -11,6 +11,7 @@ import type { CSSColor } from "../../tools/base_types";
 import type { BrioMaterial } from "../BrioMaterial";
 import type { BrioMesh, BrioMorphTarget } from "../BrioMesh";
 import type { BrioTexture } from "../BrioTexture";
+import { gltfSamplerOf } from "./gltfSampler";
 import type { ParsedModelNode } from "./OBJLoader";
 
 /** What `writeGLB()` writes: the content of a `BrioModel`. */
@@ -171,13 +172,7 @@ async function writeMaterials(
         if (blob) {
             const bytes = new Uint8Array(await blob.arrayBuffer());
             images.push({ bufferView: bin.addView(bytes), mimeType: blob.type });
-            const wrap = texture.wrap === "clamp" ? 33071 : 10497;
-            samplers.push({
-                magFilter: texture.filter === "nearest" ? 9728 : 9729,
-                minFilter: texture.filter === "nearest" ? 9728 : 9987,
-                wrapS: wrap,
-                wrapT: wrap,
-            });
+            samplers.push({ ...gltfSamplerOf(texture) });
             index = textures.push({ source: images.length - 1, sampler: samplers.length - 1 }) - 1;
         } else {
             BrioConsole.report(

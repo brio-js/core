@@ -16,9 +16,16 @@ While the major version is `0`, minor releases may include breaking changes.
   around the camera target.
 - **Shadows that stand still** (R-07): `shadow: { autoUpdate: false }` keeps the shadow of a light as it was drawn until
   `light.updateShadow()`, which draws it again.
+- **Texture options** (R-02): `wrapU` and `wrapV` wrap an image in its own way along each axis, and `"mirror"` is a third
+  wrap mode; `minFilter` and `magFilter` separate how an image looks from afar and up close, and `mipmaps` turns its smaller
+  copies on or off. `filter` and `wrap` still set everything at once.
+- **Textures from pixels** (R-02): `BrioTexture.fromData(label, data, width, height)` for lookup tables, noise and anything
+  else a game computes.
 
 ### Changed
 
+- glTF models keep the samplers of their textures (R-02): an image that the file clamps, mirrors or draws without smoothing
+  looks like that in the game too. Until now every one of them was tiled and smoothed. `toGLB()` writes them back.
 - A shadow map is drawn again only when something in it or its light changed: a scene at rest draws no shadows after its
   first frame, and an object that moves redraws only the maps it is in.
   The map of a directional light follows the camera, so a camera that moves draws it.

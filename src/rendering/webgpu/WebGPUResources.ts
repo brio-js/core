@@ -1,5 +1,5 @@
 import type { BrioMesh, BrioMeshAttribute } from "../../assets/BrioMesh";
-import type { BrioTexture } from "../../assets/BrioTexture";
+import type { BrioTexture, TextureWrap } from "../../assets/BrioTexture";
 import { BrioConsole } from "../../debugging/BrioConsole";
 import {
     isRenderTarget,
@@ -10,6 +10,7 @@ import {
 import { geometryBytes, GpuMemory, textureBytes } from "../gpu/GpuMemory";
 import { wireframeIndices } from "../gpu/InstancePacking";
 import { INSTANCE_FLOATS, type SubmittedInstances } from "../gpu/RenderSubmission";
+import { textureSampling, type TextureSampling } from "../gpu/TextureSampling";
 import { MIPMAP_WGSL } from "./WebGPUShaders";
 
 /** Depth format of the canvas and of render targets. @internal */
@@ -19,6 +20,13 @@ export const COLOR_FORMATS: Readonly<Record<RenderTargetColorFormat, GPUTextureF
     srgba8: "rgba8unorm-srgb",
     rgba8: "rgba8unorm",
     rgba16f: "rgba16float",
+};
+/** Wrap modes, whose places are part of the key of a sampler. */
+const WRAPS: readonly TextureWrap[] = ["repeat", "mirror", "clamp"];
+const ADDRESS_MODES: Readonly<Record<TextureWrap, GPUAddressMode>> = {
+    repeat: "repeat",
+    mirror: "mirror-repeat",
+    clamp: "clamp-to-edge",
 };
 /** Anisotropy of filtered textures: the same limit as WebGL2. */
 const MAX_ANISOTROPY = 8;
@@ -147,6 +155,33 @@ export class WebGPUResources {
                 magFilter: filter,
                 minFilter: filter,
                 mipmapFilter: filter,
+                lodMaxClamp: mipmaps ? 32 : 0,
+                maxAnisotropy: anisotropic ? MAX_ANISOTROPY : 1,
+            });
+            this.#samplers.set(key, sampler);
+        }
+        return sampler;
+    }
+
+    /** The sampler that `texture` asks for, created once per setting. */
+    #samplerOf(sampling: TextureSampling): GPUSampler {
+        const { magLinear, minLinear, mipmaps, anisotropic, wrapU, wrapV } = sampling;
+        // Apart from the keys of `sampler()`, which are below 32
+        const key =
+            32 |
+            (magLinear ? 1 : 0) |
+            (minLinear ? 2 : 0) |
+            (mipmaps ? 4 : 0) |
+            (WRAPS.indexOf(wrapU) << 6) |
+            (WRAPS.indexOf(wrapV) << 8);
+        let sampler = this.#samplers.get(key);
+        if (!sampler) {
+            sampler = this.#device.createSampler({
+                addressModeU: ADDRESS_MODES[wrapU],
+                addressModeV: ADDRESS_MODES[wrapV],
+                magFilter: magLinear ? "linear" : "nearest",
+                minFilter: minLinear ? "linear" : "nearest",
+                mipmapFilter: mipmaps ? "linear" : "nearest",
                 lodMaxClamp: mipmaps ? 32 : 0,
                 maxAnisotropy: anisotropic ? MAX_ANISOTROPY : 1,
             });
@@ -309,21 +344,12 @@ export class WebGPUResources {
             );
             return undefined;
         }
-        // "nearest" textures (pixel art) keep a single level: mipmaps would blur them when minified
-        const smooth = texture.filter !== "nearest";
+        const sampling = textureSampling(texture);
         const format = linear ? "rgba8unorm" : "rgba8unorm-srgb";
-        const copy = this.upload(source, width, height, format, smooth, false);
-        const image = this.#imageOf(
-            copy,
-            this.sampler(
-                smooth ? "linear" : "nearest",
-                texture.wrap === "clamp" ? "clamp-to-edge" : "repeat",
-                smooth,
-                smooth,
-            ),
-        );
+        const copy = this.upload(source, width, height, format, sampling.mipmaps, false);
+        const image = this.#imageOf(copy, this.#samplerOf(sampling));
         copies.set(texture, image);
-        this.memory.set("textures", copy, textureBytes(width, height, smooth));
+        this.memory.set("textures", copy, textureBytes(width, height, sampling.mipmaps));
         return image;
     }
 
